@@ -571,7 +571,7 @@ public class SearchCoordinatorSvcImplTest extends BaseSearchSvc {
 
 		mySvc.registerSearch(myCallingDao, params, "Patient", new CacheControlDirective(), null);
 
-		verify(mySynchronousSearchSvc).executeQuery(any(), any(), any(), any(), any(), any());
+		verify(mySynchronousSearchSvc).executeQuery(any(), any(), any(), any(), any(), any(), any());
 
 	}
 
@@ -587,7 +587,7 @@ public class SearchCoordinatorSvcImplTest extends BaseSearchSvc {
 
 		mySvc.registerSearch(myCallingDao, params, "Patient", new CacheControlDirective(), null);
 
-		verify(mySynchronousSearchSvc).executeQuery(any(), any(), any(), any(), any(), any());
+		verify(mySynchronousSearchSvc).executeQuery(any(), any(), any(), any(), any(), any(), any());
 	}
 
 	@Test
@@ -601,7 +601,7 @@ public class SearchCoordinatorSvcImplTest extends BaseSearchSvc {
 
 		mySvc.registerSearch(myCallingDao, params, "Patient", cacheControlDirective, null);
 
-		verify(mySynchronousSearchSvc).executeQuery(any(), any(), any(), any(), eq(30), any());
+		verify(mySynchronousSearchSvc).executeQuery(any(), any(), any(), any(), any(), eq(30), any());
 	}
 
 	/**

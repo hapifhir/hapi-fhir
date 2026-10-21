@@ -497,7 +497,7 @@ public class SearchCoordinatorSvcImpl implements ISearchCoordinatorSvc<JpaPid> {
 
 			ourLog.debug("Search {} is loading in synchronous mode", searchUuid);
 			return mySynchronousSearchSvc.executeQuery(
-					theParams, theRequestDetails, searchUuid, sb, loadSynchronousUpTo, requestPartitionId);
+					theResourceType, theParams, theRequestDetails, searchUuid, sb, loadSynchronousUpTo, requestPartitionId);
 		}
 
 		/*
