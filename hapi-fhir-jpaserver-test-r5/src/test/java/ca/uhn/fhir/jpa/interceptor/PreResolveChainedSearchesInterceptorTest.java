@@ -53,13 +53,17 @@ class PreResolveChainedSearchesInterceptorTest extends BaseJpaR5Test {
 	@CsvSource(useHeadersInDisplayName = true, textBlock = """
 		CacheAwareSearch, RegisterInterceptor, ExpectSelectCount, ExpectInsertCount, ExpectActualSearchUrl
 		# Tests with interceptor enabled
-		true            , true               , 5                , 2                , ?code=http%3A//code%7C0&subject=Patient/P0
+		true            , true               , 6                , 2                , ?code=http%3A//code%7C0&subject=Patient/P0
 		false           , true               , 4                , 0                , ?code=http%3A//code%7C0&subject=Patient/P0
 		# Tests without interceptor enabled (to make sure we ultimately get the same search results)
-		true            , false              , 3                , 2                , ?code=http%3A//code%7C0&subject.identifier=http%3A//system%7C0
+		true            , false              , 4                , 2                , ?code=http%3A//code%7C0&subject.identifier=http%3A//system%7C0
 		false           , false              , 2                , 0                , ?code=http%3A//code%7C0&subject.identifier=http%3A//system%7C0
 		""")
 	void testSearchOnPatientIdentifier_LeveragesInterceptor(boolean theCacheAwareSearch, boolean theRegisterInterceptor, int theExpectSelectCount, int theExpectInsertCount, String theExpectedActualSearchUrl) {
+		int expectTxCount = theCacheAwareSearch ? 4 : 1;
+		int expectUpdateCount = theCacheAwareSearch ? 1 : 0;
+		int firstPreResolveSelect = theCacheAwareSearch ? 1 : 0;
+
 		createPatient(withId("P0"), withIdentifier("http://system", "0"));
 		createPatient(withId("P1"), withIdentifier("http://system", "1"));
 		createObservation(withId("O0-0"), withSubject("Patient/P0"), withObservationCode("http://code", "0"));
@@ -87,16 +91,17 @@ class PreResolveChainedSearchesInterceptorTest extends BaseJpaR5Test {
 					.selectCount(theExpectSelectCount)
 					.insertCount(theExpectInsertCount)
 					// First query - resolve the identifier to a PID
-					.selectSqlAtIndex(theExpectSelectCount - 4).contains("HFJ_SPIDX_TOKEN")
-					.selectSqlAtIndex(theExpectSelectCount - 4).doesNotContain("JOIN")
+					.selectSqlAtIndex(firstPreResolveSelect).contains("HFJ_SPIDX_TOKEN")
+					.selectSqlAtIndex(firstPreResolveSelect).doesNotContain("JOIN")
 					// Second query - turn the PID into a resource ID so it can go in the search map
 					// (It would be nice if we didn't need to do this, but at least we leverage a cache if available)
-					.selectSqlAtIndex(theExpectSelectCount - 3).contains("FROM HFJ_RESOURCE")
-					.selectSqlAtIndex(theExpectSelectCount - 3).doesNotContain("JOIN")
+					.selectSqlAtIndex(firstPreResolveSelect + 1).contains("FROM HFJ_RESOURCE")
+					.selectSqlAtIndex(firstPreResolveSelect + 1).doesNotContain("JOIN")
 					// Third query - perform the search using the unwrapped ref
-					.selectSqlAtIndex(theExpectSelectCount - 2).countInstances(2, "JOIN")
-					.connectionCount(1)
-					.commitCount(1)
+					.selectSqlAtIndex(firstPreResolveSelect + 2).countInstances(2, "JOIN")
+					.connectionCount(expectTxCount)
+					.commitCount(expectTxCount)
+					.updateCount(expectUpdateCount)
 					.noOtherCounts()
 			);
 		} else {
@@ -104,8 +109,9 @@ class PreResolveChainedSearchesInterceptorTest extends BaseJpaR5Test {
 				onAllThreads()
 					.selectCount(theExpectSelectCount)
 					.insertCount(theExpectInsertCount)
-					.connectionCount(1)
-					.commitCount(1)
+					.connectionCount(expectTxCount)
+					.commitCount(expectTxCount)
+					.updateCount(expectUpdateCount)
 					.noOtherCounts()
 			);
 		}
