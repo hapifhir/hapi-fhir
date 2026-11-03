@@ -187,6 +187,12 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 		myPartitionSettings.setAllPartitionSearchSupported(defaultSettings.isAllPartitionSearchSupported());
 
 		myTransactionService.setTransactionPropagationWhenChangingPartitions(HapiTransactionService.DEFAULT_TRANSACTION_PROPAGATION_WHEN_CHANGING_PARTITIONS);
+
+		JpaStorageSettings defaultStorageSettings = new JpaStorageSettings();
+		myStorageSettings.setResourceServerIdStrategy(defaultStorageSettings.getResourceServerIdStrategy());
+		myStorageSettings.setResourceClientIdStrategy(defaultStorageSettings.getResourceClientIdStrategy());
+		myStorageSettings.setAutoVersionReferenceAtPaths(defaultStorageSettings.getAutoVersionReferenceAtPaths());
+		myFhirContext.getParserOptions().setStripVersionsFromReferences(true);
 	}
 
 
@@ -1136,6 +1142,31 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 					"HAPI-1326: Resource of type Observation has no values placing it in the Patient compartment",
 					e.getMessage());
 		}
+	}
+
+	@Test
+	void transaction_provenanceTargetsPlaceholderPatientAtAutoVersionedPath_versionsTarget() {
+		myStorageSettings.setResourceServerIdStrategy(JpaStorageSettings.IdStrategyEnum.UUID);
+		myStorageSettings.setAutoVersionReferenceAtPaths("Provenance.target");
+		myFhirContext.getParserOptions().setStripVersionsFromReferences(false);
+
+		String patientFullUrl = IdType.newRandomUuid().getValue();
+		Patient patient = new Patient();
+		patient.addIdentifier().setSystem("http://ids").setValue("A");
+		Provenance provenance = new Provenance();
+		// In Patient ID mode, urn:uuid is replaced by a reference to the Patient's FHIR ID (e.g. Patient/123)
+		provenance.addTarget().setReference(patientFullUrl);
+		BundleBuilder bb = new BundleBuilder(myFhirContext);
+		bb.addTransactionUpdateEntry(patient, "Patient?identifier=http://ids|A", patientFullUrl);
+		bb.addTransactionCreateEntry(provenance);
+
+		Bundle response = mySystemDao.transaction(mySrd, bb.getBundleTyped());
+
+		IIdType patientId = new IdType(response.getEntry().get(0).getResponse().getLocation()).toUnqualifiedVersionless();
+		IIdType provenanceId = new IdType(response.getEntry().get(1).getResponse().getLocation()).toUnqualifiedVersionless();
+		Provenance storedProvenance = myProvenanceDao.read(provenanceId, mySrd);
+		assertThat(storedProvenance.getTargetFirstRep().getReference())
+			.isEqualTo(patientId.withVersion("1").getValue());
 	}
 
 	@Test
