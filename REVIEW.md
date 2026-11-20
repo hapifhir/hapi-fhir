@@ -35,6 +35,7 @@ Report at most five Nits per review, and roll the rest into one line.
 - The change has a changelog entry under `hapi-fhir-docs/src/main/resources/ca/uhn/hapi/fhir/changelog/`, with a `type` and `issue` that match the change and a `title` that describes the user-visible effect.
 - A change to behaviour users can see updates the docs under `hapi-fhir-docs/src/main/resources/ca/uhn/hapi/fhir/docs/`: pages it makes untrue, and a new page or section for a new feature, setting or operation.
 - A change users must act on when upgrading has a note in the release's `changelog/<version>/upgrade.md`: what changed and what to do.
+- A removed or changed public signature outside public API either keeps the old one deprecated or comes with the snapshot patch bump that the "Versions" section of `CLAUDE.md` describes.
 - Public methods and constructors annotate reference-type parameters and return values with `@Nullable` or `@Nonnull` from `jakarta.annotation`. A `Nullable` or `Nonnull` imported from anywhere else must become `jakarta.annotation`.
 - A changed test assertion is at least as strong as the one it replaces, and a new test would fail without the production change.
 - A new or changed test sends HTTP requests through `HttpTestRequest`, not new raw `HttpGet`/`HttpPost` requests, even where neighbouring tests still use them, except in the cases `hapi-fhir-docs/src/main/resources/ca/uhn/hapi/fhir/docs/server_plain/testing.md` lists under "What Stays on Raw Apache HttpClient".
