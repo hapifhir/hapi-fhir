@@ -147,6 +147,7 @@ public void method(String theParameter) { // Parameters: the*
 - **NEVER** use `printStackTrace()` or `System.out.println()` - use SLF4J
 - Logger: `private static final Logger ourLog = LoggerFactory.getLogger(ClassName.class);`
 - Avoid swallowing exceptions
+- Start each thrown exception message with `Msg.code(n)`. Don't search the code for an unused number: ask the developer to reserve one on the [Bumping-Error-Code](https://github.com/hapifhir/hapi-fhir/wiki/Bumping-Error-Code) wiki page. Test code doesn't get error codes
 
 **Testing**
 - Use AssertJ assertions (`assertThat()`, `assertThatThrownBy()`)
@@ -174,6 +175,12 @@ public void method(String theParameter) { // Parameters: the*
 - Required for public APIs, especially interface methods
 - Document parameters, return values, and exceptions
 - Single-line Javadoc acceptable for simple methods
+
+**Product names**
+- Don't mention Smile, CDR or CDR issue keys (`GL-NNNN`) in code, comments, docs, changelogs, commit messages, or PR titles and descriptions. The license header is the exception.
+
+**Public API changes**
+- When you change or remove public API (as `REVIEW.md` defines it), keep the old signature, mark it `@Deprecated(since = "<next release>", forRemoval = true)`, name its replacement in the javadoc, and have it call the new code. Remove it in a later release, not in the same change.
 
 ## Testing Methodology
 
