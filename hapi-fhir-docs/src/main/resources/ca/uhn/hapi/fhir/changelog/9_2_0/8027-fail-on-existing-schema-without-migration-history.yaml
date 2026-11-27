@@ -4,7 +4,8 @@ issue: 8027
 title: "Fixed an issue where migrating an existing database without migration history, e.g. one created by
   `hibernate.hbm2ddl.auto` as in the JPA server starter, recorded all migrations as applied without executing
   them, resulting in missing schema elements and runtime SQL errors. The migrator now fails when a HAPI FHIR
-  schema already exists before the migration starts but the migration table contains no successful migrations.
+  schema already exists before the migration starts but the migration table does not record how it was
+  created, i.e. it is empty or only contains other entries.
   This also applies to a schema created by running the DDL script by hand, which was previously accepted
   silently. A new `--baseline-version` option for the `migrate-database` CLI command (e.g.
   `--baseline-version 8.4.0`), and `SchemaMigrator#setBaselineVersion` for servers that migrate at startup,

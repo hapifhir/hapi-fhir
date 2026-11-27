@@ -62,10 +62,6 @@ public class HapiMigrationStorageSvc {
 		return myHapiMigrationDao.fetchSuccessfulMigrationVersions();
 	}
 
-	public boolean hasSuccessfulMigrationVersions() {
-		return myHapiMigrationDao.findAll().stream().anyMatch(t -> t.getSuccess() && t.getVersion() != null);
-	}
-
 	/**
 	 *
 	 * @return the most recent version that was run against the database (used for logging purposes)

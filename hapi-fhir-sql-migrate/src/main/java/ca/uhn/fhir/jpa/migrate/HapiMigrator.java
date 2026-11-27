@@ -116,7 +116,8 @@ public class HapiMigrator {
 	}
 
 	/**
-	 * Sets the version of an existing schema without migration history: the HAPI FHIR version (e.g. {@literal 8.4.0})
+	 * Sets the version of an existing schema whose creation the migration table does not record, because the table is
+	 * empty or only contains other entries: the HAPI FHIR version (e.g. {@literal 8.4.0})
 	 * or full migration version (e.g. {@literal 8.4.0.20250515.2}) whose DDL script or whose server (with
 	 * {@literal hibernate.hbm2ddl.auto}) created the schema, or up to which the migrator had migrated it.
 	 * <p>
@@ -125,8 +126,9 @@ public class HapiMigrator {
 	 * which complement the DDL script and run, and heavyweight migrations, which stay pending as after any other
 	 * migration run. Then the later migrations run.
 	 * <p>
-	 * This is only needed once. The migration fails if the migration table already contains successful migrations, if
-	 * no existing schema is found, or if only some of the schemas that the migration creates exist.
+	 * Migrations that the migration table already records are left as they are. This is only needed once: the migration
+	 * fails if the migration table already records the creation of the schema, if no existing schema is found, or if
+	 * only some of the schemas that the migration creates exist.
 	 *
 	 * @param theBaselineVersion the baseline version, or {@literal null} for none
 	 */
@@ -135,17 +137,17 @@ public class HapiMigrator {
 	}
 
 	/**
-	 * If set to {@literal true}, an existing schema without migration history is assumed to have been created from the
-	 * DDL script of this release, as in earlier releases: all migrations are recorded as applied without being
+	 * If set to {@literal true}, an existing schema whose creation the migration table does not record is assumed to
+	 * have been created from the DDL script of this release, as in earlier releases: all migrations are recorded as applied without being
 	 * executed, except those flagged with {@link TaskFlagEnum#RUN_DURING_SCHEMA_INITIALIZATION}, which complement the
 	 * DDL script and run. Without this setting, such a schema requires a baseline version.
 	 * <p>
-	 * This has no effect if the migration table contains successful migrations, if no schema exists, or if a baseline
-	 * version is set. Unlike a baseline version, it can therefore stay set, e.g. for a server that migrates at startup
+	 * This has no effect if the migration table records the creation of the schema, if no schema exists, or if a
+	 * baseline version is set. Unlike a baseline version, it can therefore stay set, e.g. for a server that migrates at startup
 	 * and whose schema is always created from the DDL script.
 	 *
-	 * @param theExistingSchemaFromCurrentDdl whether an existing schema without migration history was created from the
-	 * 	DDL script of this release
+	 * @param theExistingSchemaFromCurrentDdl whether an existing schema whose creation the migration table does not
+	 * 	record was created from the DDL script of this release
 	 */
 	public void setExistingSchemaFromCurrentDdl(boolean theExistingSchemaFromCurrentDdl) {
 		myExistingSchemaFromCurrentDdl = theExistingSchemaFromCurrentDdl;
@@ -200,7 +202,8 @@ public class HapiMigrator {
 					getDriverType().newConnectionProperties(getDataSource())) {
 				Set<MigrationVersion> appliedMigrationVersions =
 						myHapiMigrationStorageSvc.fetchAppliedMigrationVersions();
-				Set<MigrationVersion> baselineMigrationVersions = applyBaselineIfRequired(connectionProperties);
+				Set<MigrationVersion> baselineMigrationVersions =
+						applyBaselineIfRequired(connectionProperties, appliedMigrationVersions);
 				Set<MigrationVersion> effectiveAppliedMigrationVersions = new HashSet<>(appliedMigrationVersions);
 				effectiveAppliedMigrationVersions.addAll(baselineMigrationVersions);
 				MigrationTaskList newTaskList = myTaskList.diff(effectiveAppliedMigrationVersions);
@@ -260,18 +263,11 @@ public class HapiMigrator {
 		return retval;
 	}
 
-	private Set<MigrationVersion> applyBaselineIfRequired(DriverTypeEnum.ConnectionProperties theConnectionProperties)
+	private Set<MigrationVersion> applyBaselineIfRequired(
+			DriverTypeEnum.ConnectionProperties theConnectionProperties,
+			Set<MigrationVersion> theAppliedMigrationVersions)
 			throws SQLException {
 		boolean baselineRequested = !isBlank(myBaselineVersion);
-		if (myHapiMigrationStorageSvc.hasSuccessfulMigrationVersions()) {
-			if (baselineRequested) {
-				throw new HapiMigrationException(Msg.code(2958)
-						+ "Successful migration history was found in the migration table, so a baseline version "
-						+ "is not needed. Remove the baseline version (--baseline-version) and rerun the migration.");
-			}
-			return Collections.emptySet();
-		}
-
 		Set<String> tableNames = JdbcUtils.getTableNames(theConnectionProperties);
 		List<InitializeSchemaTask> initializeSchemaTasks = new ArrayList<>();
 		for (BaseTask next : myTaskList) {
@@ -289,18 +285,35 @@ public class HapiMigrator {
 				.filter(t -> !hasIndicatorTable(t, tableNames))
 				.map(t -> t.getSchemaInitializationProvider().getSchemaExistsIndicatorTable())
 				.toList();
+		// The migration history only tells which migrations a schema contains if it records how the schema was
+		// created. This is missing if the migration table is empty, or if it only contains other entries.
+		List<String> unrecordedSchemaInitializations = rootTasks.stream()
+				.filter(t -> hasIndicatorTable(t, tableNames))
+				.map(BaseTask::getMigrationVersion)
+				.filter(v -> !theAppliedMigrationVersions.contains(MigrationVersion.fromVersion(v)))
+				.toList();
+
+		if (!theAppliedMigrationVersions.isEmpty() && unrecordedSchemaInitializations.isEmpty()) {
+			if (baselineRequested) {
+				throw new HapiMigrationException(Msg.code(2958)
+						+ "The migration table already records the migrations of this schema, so a baseline version "
+						+ "is not needed. Remove the baseline version (--baseline-version) and rerun the migration.");
+			}
+			return Collections.emptySet();
+		}
 
 		if (!baselineRequested) {
-			boolean anyRootSchemaExists = missingRootSchemas.size() < rootTasks.size();
-			if (!anyRootSchemaExists || myExistingSchemaFromCurrentDdl) {
+			if (unrecordedSchemaInitializations.isEmpty() || myExistingSchemaFromCurrentDdl) {
 				return Collections.emptySet();
 			}
 			throw new HapiMigrationException(Msg.code(2957)
-					+ "Existing HAPI FHIR schema detected, but no successful migration history was found in the "
-					+ "migration table. Specify the HAPI FHIR version that created or last migrated this schema as "
-					+ "baseline version, e.g. the version of the server that created it with hibernate.hbm2ddl.auto, "
-					+ "or " + getLatestRelease() + " for the DDL script of this release. With the CLI, run "
-					+ "migrate-database once with --baseline-version; in code, use SchemaMigrator#setBaselineVersion.");
+					+ "Existing HAPI FHIR schema detected, but the migration table does not record its "
+					+ "initialization (migration " + String.join(", ", unrecordedSchemaInitializations) + "), so the "
+					+ "migrator cannot tell which migrations the schema contains. Specify the HAPI FHIR version that "
+					+ "created or last migrated this schema as baseline version, e.g. the version of the server that "
+					+ "created it with hibernate.hbm2ddl.auto, or " + getLatestRelease() + " for the DDL script of "
+					+ "this release. With the CLI, run migrate-database once with --baseline-version; in code, use "
+					+ "SchemaMigrator#setBaselineVersion.");
 		}
 
 		if (!initializeSchemaTasks.isEmpty() && !anySchemaExists) {
@@ -320,7 +333,10 @@ public class HapiMigrator {
 		int ddlComplementingTasks = 0;
 		int heavyweightTasks = 0;
 		for (BaseTask next : myTaskList) {
-			if (next instanceof InitializeSchemaTask initializeSchemaTask
+			if (theAppliedMigrationVersions.contains(MigrationVersion.fromVersion(next.getMigrationVersion()))) {
+				// Already recorded, e.g. an unrelated entry in an otherwise incomplete migration history
+				continue;
+			} else if (next instanceof InitializeSchemaTask initializeSchemaTask
 					&& initializeSchemaTask.getSchemaInitializationProvider().canInitializeSchema()) {
 				// Its schema exists (checked above). If this task ran, it would mark the schema as initialized, and all
 				// later migrations would be recorded as applied without being executed.

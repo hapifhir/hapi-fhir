@@ -187,9 +187,10 @@ class HapiMigratorIT {
 	}
 
 	/**
-	 * The schema SQL was run before the migrator, and the migration table already contains a successful entry,
-	 * but not for the schema initialization task. As before, the existing schema counts as initialized and the
-	 * remaining migrations are recorded without being executed.
+	 * The schema SQL was run before the migrator, and the migration table already contains a successful entry, but
+	 * not for the schema initialization task. The history does not tell how the schema was created, so the migrator
+	 * fails as for an empty migration table. With existingSchemaFromCurrentDdl, the existing schema counts as
+	 * initialized as in earlier releases, and the remaining migrations are recorded without being executed.
 	 */
 	@Test
 	void testInitializeSchema_preCreatedSchemaWithUnrelatedMigrationHistory() {
@@ -219,10 +220,58 @@ class HapiMigratorIT {
 		schemaInit.addColumn("PID").nonNullable().type(ColumnTypeEnum.LONG);
 		schemaInit.withFlags().runEvenDuringSchemaInitialization();
 
-		MigrationResult outcome = buildMigrator(taskList.toTaskArray()).migrate();
+		assertThatThrownBy(buildMigrator(taskList.toTaskArray())::migrate)
+				.isInstanceOf(HapiMigrationException.class)
+				.hasMessageContaining("does not record its initialization (migration 5.5.0.20250101.1)");
+
+		HapiMigrator migrator = buildMigrator(taskList.toTaskArray());
+		migrator.setExistingSchemaFromCurrentDdl(true);
+		MigrationResult outcome = migrator.migrate();
 		assertThat(toTaskVersionList(outcome))
 				.as(toTaskStatementDescriptions(outcome))
 				.containsExactly("20250101.3");
+	}
+
+	/**
+	 * With an incomplete migration history, a baseline records the migrations that the table doesn't contain yet and
+	 * leaves the existing entries as they are.
+	 */
+	@Test
+	void testBaseline_preCreatedSchemaWithUnrelatedMigrationHistory() {
+		String sql = ClasspathUtil.loadResource("/hapi-migrator-it-init-schema/h2.sql");
+		for (String statement : SqlUtil.splitSqlFileIntoStatements(sql)) {
+			myJdbcTemplate.update(statement);
+		}
+		myMigrationStorageSvc.saveTask(new NopTask("5.5.0", "20240101.1"), 0, true);
+
+		SchemaInitializationProvider schemaInitProvider = new SchemaInitializationProvider(
+			"A schema",
+			"/hapi-migrator-it-init-schema",
+			"HFJ_RES_REINDEX_JOB",
+			true
+		);
+
+		MigrationTaskList taskList = new MigrationTaskList();
+		Builder version = HapiMigrationStorageSvcTest.forVersion(taskList);
+		version.initializeSchema("20250101.1", schemaInitProvider);
+		version.addTableByColumns("20250101.2", TABLE_NAME_NON_SCHEMA_INIT, "PID")
+				.addColumn("PID")
+				.nonNullable()
+				.type(ColumnTypeEnum.LONG);
+
+		HapiMigrator migrator = buildMigrator(taskList.toTaskArray());
+		migrator.addTask(new NopTask("5.5.0", "20240101.1"));
+		migrator.setBaselineVersion("5.5.0");
+		MigrationResult outcome = migrator.migrate();
+
+		assertThat(toTaskVersionList(outcome)).as(toTaskStatementDescriptions(outcome)).isEmpty();
+		assertThat(myMigrationStorageSvc.fetchAppliedMigrationVersions())
+				.extracting(MigrationVersion::getVersion)
+				.containsExactlyInAnyOrder("5.5.0.20240101.1", "5.5.0.20250101.1", "5.5.0.20250101.2");
+		Integer entries = myJdbcTemplate.queryForObject(
+				"SELECT COUNT(*) FROM " + MIGRATION_TABLENAME + " WHERE \"version\" = '5.5.0.20240101.1'",
+				Integer.class);
+		assertThat(entries).isEqualTo(1);
 	}
 
 	/**

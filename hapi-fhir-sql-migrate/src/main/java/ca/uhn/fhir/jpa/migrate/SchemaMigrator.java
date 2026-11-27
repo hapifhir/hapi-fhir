@@ -201,8 +201,8 @@ public class SchemaMigrator {
 
 	/**
 	 * See {@link HapiMigrator#setBaselineVersion(String)}. Only needed once, for the first migration of an existing
-	 * schema without migration history; {@link #migrate()} fails if the migration table already contains successful
-	 * migrations.
+	 * schema whose creation the migration table does not record; {@link #migrate()} fails once the migration table
+	 * records it.
 	 *
 	 * @param theBaselineVersion the baseline version, or {@literal null} for none
 	 */
@@ -213,8 +213,8 @@ public class SchemaMigrator {
 	/**
 	 * See {@link HapiMigrator#setExistingSchemaFromCurrentDdl(boolean)}. Unlike a baseline version, this can stay set.
 	 *
-	 * @param theExistingSchemaFromCurrentDdl whether an existing schema without migration history was created from the
-	 * 	DDL script of this release
+	 * @param theExistingSchemaFromCurrentDdl whether an existing schema whose creation the migration table does not
+	 * 	record was created from the DDL script of this release
 	 */
 	public void setExistingSchemaFromCurrentDdl(boolean theExistingSchemaFromCurrentDdl) {
 		myExistingSchemaFromCurrentDdl = theExistingSchemaFromCurrentDdl;
