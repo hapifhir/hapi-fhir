@@ -25,13 +25,19 @@ Note the arguments:
 
 ## Migrating an Existing Schema Without Migration History
 
-If the database schema was created or migrated outside of HAPI FHIR and therefore does not contain successful entries in `FLY_HFJ_MIGRATION`, specify the HAPI FHIR release that matches the existing schema with `--baseline-version`. The migrator records all migrations through that release as already applied, then executes the remaining migrations. For example, to migrate a database whose schema is already at HAPI FHIR 8.4.0:
+The migrator records every migration it applies in the migration table (`FLY_HFJ_MIGRATION`). If a HAPI FHIR schema already exists but this table contains no successful entries, the migrator cannot tell which migrations the schema already contains, so it fails with error HAPI-2957 before running any migration. This is the case, for example, when the schema was created by Hibernate (`hibernate.hbm2ddl.auto`) or by running the DDL script by hand.
+
+To migrate such a schema, run the migration once with `--baseline-version`, set to the HAPI FHIR release that created or last migrated the schema. The migrator records all migrations up to and including that release as applied, then executes the remaining ones. For example, for a schema that a HAPI FHIR 8.4.0 server created:
 
 ```bash
 ./hapi-fhir-cli migrate-database --baseline-version 8.4.0 -d H2_EMBEDDED -u "jdbc:h2:directory:target/jpaserver_h2_files;create=true" -n "" -p ""
 ```
 
-Use `--baseline-version` only when the existing schema has no successful migration history. Do not use it for an empty database or a database that already contains successful entries in `FLY_HFJ_MIGRATION`.
+* For a schema created from the DDL script of the release you are migrating with, specify that release.
+* Migrations that complement the DDL script, i.e. those that also run when the migrator creates a new schema, are never covered by the baseline and always run.
+* The baseline is only needed once. Afterwards the migration table contains the migration history, and a migration with `--baseline-version` fails, so remove the option.
+* A server that migrates its schema at startup through `SchemaMigrator` can set the baseline with `SchemaMigrator#setBaselineVersion`. Remove this setting after the first successful start.
+* Do not use `--baseline-version` for an empty database: if no existing schema is found, the migration fails.
 
 <a id="database-partition-mode"></a>
 

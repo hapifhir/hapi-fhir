@@ -21,6 +21,7 @@ package ca.uhn.fhir.jpa.migrate;
 
 import ca.uhn.fhir.context.ConfigurationException;
 import ca.uhn.fhir.i18n.Msg;
+import jakarta.annotation.Nullable;
 import org.hibernate.cfg.AvailableSettings;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -81,6 +82,11 @@ public class SchemaMigrator {
 	private List<IHapiMigrationCallback> myCallbacks = Collections.emptyList();
 
 	private final HapiMigrationStorageSvc myHapiMigrationStorageSvc;
+
+	/**
+	 * See {@link HapiMigrator#setBaselineVersion(String)}
+	 */
+	private String myBaselineVersion;
 
 	/**
 	 * Constructor
@@ -179,11 +185,20 @@ public class SchemaMigrator {
 		migrator.setCallbacks(myCallbacks);
 		migrator.setDryRun(myDryRun);
 		migrator.setRunHeavyweightSkippableTasks(myRunHeavyweightMigrationTasks);
+		migrator.setBaselineVersion(myBaselineVersion);
 		return migrator;
 	}
 
 	public void setDriverType(DriverTypeEnum theDriverType) {
 		myDriverType = theDriverType;
+	}
+
+	/**
+	 * See {@link HapiMigrator#setBaselineVersion(String)}. Only needed once, for the first migration of an existing
+	 * schema without migration history.
+	 */
+	public void setBaselineVersion(@Nullable String theBaselineVersion) {
+		myBaselineVersion = theBaselineVersion;
 	}
 
 	public void setCallbacks(List<IHapiMigrationCallback> theCallbacks) {

@@ -3,8 +3,10 @@ package ca.uhn.fhir.jpa.migrate.taskdef;
 import ca.uhn.fhir.jpa.migrate.DriverTypeEnum;
 import ca.uhn.fhir.jpa.migrate.HapiMigrationException;
 import ca.uhn.fhir.jpa.migrate.JdbcUtils;
+import ca.uhn.fhir.jpa.migrate.MigrationResult;
 import ca.uhn.fhir.jpa.migrate.tasks.api.ISchemaInitializationProvider;
 import org.apache.commons.lang3.builder.HashCodeBuilder;
+import org.flywaydb.core.api.MigrationVersion;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
@@ -37,15 +39,16 @@ public class InitializeSchemaTaskTest extends BaseTest {
 
 	@ParameterizedTest(name = "{index}: {0}")
 	@MethodSource("data")
-	public void testExistingIndicatorTableMarksSchemaInitialized(Supplier<TestDatabaseDetails> theTestDatabaseDetails)
+	void testExistingIndicatorTableMarksSchemaInitialized(Supplier<TestDatabaseDetails> theTestDatabaseDetails)
 			throws SQLException {
 		DriverTypeEnum driverType = before(theTestDatabaseDetails);
 		executeSql("create table SOMETABLE (PID bigint not null, TEXTCOL varchar(255))");
 
-		// The migrator rejects a schema that already exists before the migration starts (see
-		// testExistingSchemaWithoutHistory_dryRun_stillRequiresBaseline), so the task only sees an existing
-		// indicator table if it was created earlier in the same migration run. That schema is new, so the task
-		// must still mark it as initialized.
+		// If the schema exists before the migration starts and the migration table has no successful entries, the
+		// migrator does not run this task: without a baseline version it fails, with one it records the task as
+		// applied. The task therefore finds an existing indicator table when the table was created earlier in the
+		// same run, or when the migration table already has other successful entries. As before, the task then
+		// marks the schema as initialized.
 		InitializeSchemaTask task = new InitializeSchemaTask("1", "1", new TestProvider("SOMETABLE", true));
 		task.setDriverType(driverType);
 		task.setConnectionProperties(getConnectionProperties());
@@ -56,7 +59,7 @@ public class InitializeSchemaTaskTest extends BaseTest {
 
 	@ParameterizedTest(name = "{index}: {0}")
 	@MethodSource("data")
-	public void testExistingSchemaWithoutHistory_dryRun_stillRequiresBaseline(
+	void testExistingSchemaWithoutHistory_dryRun_stillRequiresBaseline(
 		Supplier<TestDatabaseDetails> theTestDatabaseDetails) throws SQLException {
 		before(theTestDatabaseDetails);
 		executeSql("create table SOMETABLE (PID bigint not null, TEXTCOL varchar(255))");
@@ -72,7 +75,7 @@ public class InitializeSchemaTaskTest extends BaseTest {
 
 	@ParameterizedTest(name = "{index}: {0}")
 	@MethodSource("data")
-	public void testExistingSchema_invalidBaselineVersion_isRejected(
+	void testExistingSchema_invalidBaselineVersion_isRejected(
 		Supplier<TestDatabaseDetails> theTestDatabaseDetails) throws SQLException {
 		before(theTestDatabaseDetails);
 		executeSql("create table SOMETABLE (PID bigint not null, TEXTCOL varchar(255))");
@@ -83,7 +86,86 @@ public class InitializeSchemaTaskTest extends BaseTest {
 
 		assertThatThrownBy(() -> getMigrator().migrate())
 			.isInstanceOf(HapiMigrationException.class)
-			.hasMessageContaining("Invalid --baseline-version");
+			.hasMessageContaining("Invalid baseline version");
+	}
+
+	/**
+	 * A baseline version older than the schema initialization task must not let that task run against the existing
+	 * schema: it would mark the schema as initialized, and every later migration would be recorded without being
+	 * executed.
+	 */
+	@ParameterizedTest(name = "{index}: {0}")
+	@MethodSource("data")
+	void testExistingSchema_baselineOlderThanSchemaInitialization_executesLaterMigrations(
+		Supplier<TestDatabaseDetails> theTestDatabaseDetails) throws SQLException {
+		before(theTestDatabaseDetails);
+		executeSql("create table SOMETABLE (PID bigint not null, TEXTCOL varchar(255))");
+
+		InitializeSchemaTask task = new InitializeSchemaTask("1", "1", new TestProvider("SOMETABLE", true));
+		NopTask laterTask = new NopTask("1", "2");
+		getMigrator().addTask(task);
+		getMigrator().addTask(laterTask);
+		getMigrator().setBaselineVersion("0.0.0");
+
+		MigrationResult result = getMigrator().migrate();
+
+		assertThat(task.initializedSchema()).isFalse();
+		assertThat(result.succeededTasks).containsExactly(laterTask);
+		assertThat(myHapiMigrationStorageSvc.fetchAppliedMigrationVersions())
+			.extracting(MigrationVersion::getVersion)
+			.containsExactlyInAnyOrder("1.1", "1.2");
+	}
+
+	/**
+	 * A provider that cannot initialize the schema never causes later migrations to be skipped, so its existing
+	 * indicator table does not require a baseline version.
+	 */
+	@ParameterizedTest(name = "{index}: {0}")
+	@MethodSource("data")
+	void testExistingIndicatorTable_providerCannotInitializeSchema_doesNotRequireBaseline(
+		Supplier<TestDatabaseDetails> theTestDatabaseDetails) throws SQLException {
+		before(theTestDatabaseDetails);
+		executeSql("create table SOMETABLE (PID bigint not null, TEXTCOL varchar(255))");
+
+		InitializeSchemaTask task = new InitializeSchemaTask("1", "1", new TestProvider("SOMETABLE", false));
+		NopTask laterTask = new NopTask("1", "2");
+		getMigrator().addTask(task);
+		getMigrator().addTask(laterTask);
+
+		MigrationResult result = getMigrator().migrate();
+
+		assertThat(result.succeededTasks).containsExactly(task, laterTask);
+	}
+
+	@ParameterizedTest(name = "{index}: {0}")
+	@MethodSource("data")
+	void testNoExistingSchema_baselineVersion_isRejected(Supplier<TestDatabaseDetails> theTestDatabaseDetails)
+			throws SQLException {
+		before(theTestDatabaseDetails);
+
+		getMigrator().addTask(new InitializeSchemaTask("1", "1", new TestProvider("SOMETABLE", true)));
+		getMigrator().setBaselineVersion("1.0.0");
+
+		assertThatThrownBy(() -> getMigrator().migrate())
+			.isInstanceOf(HapiMigrationException.class)
+			.hasMessageContaining("no existing HAPI FHIR schema was found");
+		assertThat(JdbcUtils.getTableNames(getConnectionProperties())).doesNotContain("SOMETABLE");
+	}
+
+	@ParameterizedTest(name = "{index}: {0}")
+	@MethodSource("data")
+	void testExistingSchema_baselineVersionNewerThanHapiFhir_isRejected(
+		Supplier<TestDatabaseDetails> theTestDatabaseDetails) throws SQLException {
+		before(theTestDatabaseDetails);
+		executeSql("create table SOMETABLE (PID bigint not null, TEXTCOL varchar(255))");
+
+		getMigrator().addTask(new InitializeSchemaTask("1", "1", new TestProvider("SOMETABLE", true)));
+		getMigrator().setBaselineVersion("84.0.0");
+
+		assertThatThrownBy(() -> getMigrator().migrate())
+			.isInstanceOf(HapiMigrationException.class)
+			.hasMessageContaining("is newer than this HAPI FHIR version");
+		assertThat(myHapiMigrationStorageSvc.fetchAppliedMigrationVersions()).isEmpty();
 	}
 
 	private class TestProvider implements ISchemaInitializationProvider {

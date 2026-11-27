@@ -5,6 +5,7 @@ import ca.uhn.fhir.jpa.migrate.JdbcUtils;
 import ca.uhn.fhir.jpa.migrate.SchemaMigrator;
 import ca.uhn.fhir.jpa.migrate.dao.HapiMigrationDao;
 import ca.uhn.fhir.jpa.migrate.entity.HapiMigrationEntity;
+import ca.uhn.fhir.jpa.migrate.taskdef.MigrationTaskExecutionResultEnum;
 import ca.uhn.fhir.jpa.util.RandomTextUtils;
 import ca.uhn.fhir.system.HapiSystemProperties;
 import com.google.common.base.Charsets;
@@ -227,7 +228,7 @@ public class HapiFlywayMigrateDatabaseCommandTest {
 	}
 
 	@Test
-	public void testMigrateFrom340_whenNoMigrationTableExists_requiresBaseline() throws IOException, SQLException {
+	void testMigrateFrom340_whenNoMigrationTableExists_requiresBaseline() throws IOException, SQLException {
 
 		File location = getLocation("migrator_h2_test_340_dryrun");
 
@@ -251,15 +252,15 @@ public class HapiFlywayMigrateDatabaseCommandTest {
 			"-n", "",
 			"-p", "",
 			"-r"
-			};
+		};
 
-				assertThatThrownBy(() -> App.main(args))
-					.isInstanceOf(CommandFailureException.class)
-					.hasMessageContaining("--baseline-version");
-			}
+		assertThatThrownBy(() -> App.main(args))
+			.isInstanceOf(CommandFailureException.class)
+			.hasMessageContaining("--baseline-version");
+	}
 
 	@Test
-	public void testMigrateFrom340_whenNoMigrationTableExists_withBaselineVersion_executesMigration()
+	void testMigrateFrom340_whenNoMigrationTableExists_withBaselineVersion_executesMigration()
 			throws IOException, SQLException {
 
 		File location = getLocation("migrator_h2_test_340_with_baseline");
@@ -284,11 +285,30 @@ public class HapiFlywayMigrateDatabaseCommandTest {
 
 		assertThat(JdbcUtils.getTableNames(connectionProperties))
 				.contains("HFJ_RES_REINDEX_JOB")
-				.doesNotContain("FLY_HFJ_MIGRATION", "HFJ_SEARCH_PARM");
+				.doesNotContain("HFJ_SEARCH_PARM");
+
+		// The migrations up to 3.4.0 are recorded as baselined, the later ones were executed
+		List<HapiMigrationEntity> migrations = new HapiMigrationDao(
+						connectionProperties.getDataSource(),
+						connectionProperties.getDriverType(),
+						SchemaMigrator.HAPI_FHIR_MIGRATION_TABLENAME)
+				.findAll()
+				.stream()
+				.filter(t -> t.getVersion() != null)
+				.toList();
+		String baselined = MigrationTaskExecutionResultEnum.BASELINED.name();
+		assertThat(migrations)
+				.filteredOn(t -> baselined.equals(t.getResult()))
+				.isNotEmpty()
+				.allSatisfy(t -> assertThat(t.getVersion()).matches("3\\.[34]\\.0\\..*"));
+		assertThat(migrations)
+				.filteredOn(t -> !baselined.equals(t.getResult()))
+				.isNotEmpty()
+				.allSatisfy(t -> assertThat(t.getVersion()).doesNotMatch("3\\.[34]\\.0\\..*"));
 	}
 
 	@Test
-	public void testMigrateFrom340_whenMigrationHistoryExists_rejectsBaselineVersion() throws IOException, SQLException {
+	void testMigrateFrom340_whenMigrationHistoryExists_rejectsBaselineVersion() throws IOException, SQLException {
 
 		File location = getLocation("migrator_h2_test_340_with_history_and_baseline");
 
@@ -312,7 +332,7 @@ public class HapiFlywayMigrateDatabaseCommandTest {
 
 		assertThatThrownBy(() -> App.main(args))
 			.isInstanceOf(CommandFailureException.class)
-			.hasMessageContaining("Remove --baseline-version");
+			.hasMessageContaining("Remove the baseline version");
 	}
 
 	@Nonnull

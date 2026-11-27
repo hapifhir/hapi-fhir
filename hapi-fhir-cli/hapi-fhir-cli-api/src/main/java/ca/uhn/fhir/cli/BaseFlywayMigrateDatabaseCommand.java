@@ -104,7 +104,7 @@ public abstract class BaseFlywayMigrateDatabaseCommand<T extends Enum> extends B
 				null,
 				BASELINE_VERSION,
 				"Version",
-				"The HAPI FHIR version to which this database has previously been migrated. Before running migrations, all migrations up to and including this version are recorded as already applied. This is intended for existing HAPI FHIR schemas without migration history. Example: 8.4.0.");
+				"The HAPI FHIR version that created or last migrated this database schema. Before running migrations, all migrations up to and including this version are recorded as already applied. Only needed once, for an existing HAPI FHIR schema without migration history. For a schema created from the DDL script of this release, use this release. Example: 8.4.0.");
 		addOptionalOption(
 				retVal,
 				null,

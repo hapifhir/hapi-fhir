@@ -3,8 +3,12 @@ type: fix
 issue: 8027
 title: "Fixed an issue where schema migrations on an existing database without migration history could skip
   required tasks, resulting in missing schema elements and runtime SQL errors. The migrator now fails when a
-  HAPI FHIR schema already exists before the migration starts but no migration history is present. A new
-  `--baseline-version` option (e.g. `--baseline-version 8.4.0`) for the `migrate-database` CLI command records the
-  migrations up to the given version as already applied, so that such a schema can be migrated forward.
-  Initializing an empty database is unchanged: the schema is created from the DDL script, and all other
-  migrations are recorded as applied without being executed. Thanks to Patrick Werner for the fix."
+  HAPI FHIR schema already exists before the migration starts but the migration table contains no successful
+  migrations. This also applies to a schema created by running the DDL script by hand, which was previously
+  accepted silently. A new `--baseline-version` option for the `migrate-database` CLI command (e.g.
+  `--baseline-version 8.4.0`), and `SchemaMigrator#setBaselineVersion` for servers that migrate at startup,
+  record the migrations up to the given version as applied, so that such a schema can be migrated forward.
+  Migrations that complement the DDL script always run. For a schema created from the DDL script of the current
+  release, use the current release as baseline version. Initializing an empty database is unchanged: the schema
+  is created from the DDL script, and all other migrations are recorded as applied without being executed.
+  Thanks to Patrick Werner for the fix."

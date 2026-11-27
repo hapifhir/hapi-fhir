@@ -32,16 +32,16 @@ import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.AssertionsForClassTypes.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 public class HapiFhirJpaMigrationTasksTest {
@@ -94,25 +94,26 @@ public class HapiFhirJpaMigrationTasksTest {
 	 * are recorded as applied without being executed.
 	 */
 	@Test
-	public void testMigrate_EmptyDatabase_AllTasks() throws SQLException {
+	void testMigrate_EmptyDatabase_AllTasks() throws SQLException {
 		HapiFhirJpaMigrationTasks tasks = new HapiFhirJpaMigrationTasks(Collections.emptySet());
 		HapiMigrator migrator = new HapiMigrator(MIGRATION_TABLE_NAME, myDataSource, DriverTypeEnum.H2_EMBEDDED);
 		migrator.addAllTasksForUnitTest(tasks.getAllTasks(VersionEnum.values()));
 		migrator.createMigrationTableIfRequired();
 
 		MigrationResult outcome = migrator.migrate();
-		assertEquals(0, outcome.failedTasks.size());
-		for (BaseTask next : outcome.succeededTasks) {
-			assertTrue(
-				next instanceof InitializeSchemaTask || next.hasFlag(TaskFlagEnum.RUN_DURING_SCHEMA_INITIALIZATION),
-				next.getMigrationVersion());
-		}
+		assertThat(outcome.failedTasks).asList().isEmpty();
+		List<String> executedRegularTasks = outcome.succeededTasks.stream()
+			.filter(t -> !(t instanceof InitializeSchemaTask))
+			.filter(t -> !t.hasFlag(TaskFlagEnum.RUN_DURING_SCHEMA_INITIALIZATION))
+			.map(BaseTask::getMigrationVersion)
+			.toList();
+		assertThat(executedRegularTasks).asList().isEmpty();
 		assertThat(new ArrayList<>(JdbcUtils.getColumnNames(myConnection, "BT2_WORK_CHUNK"))).asList()
 			.contains("LAST_HEARTBEAT");
 
 		MigrationResult secondOutcome = migrator.migrate();
-		assertEquals(0, secondOutcome.succeededTasks.size());
-		assertEquals(0, secondOutcome.failedTasks.size());
+		assertThat(secondOutcome.succeededTasks).asList().isEmpty();
+		assertThat(secondOutcome.failedTasks).asList().isEmpty();
 	}
 
 	/**
@@ -121,7 +122,7 @@ public class HapiFhirJpaMigrationTasksTest {
 	 * releases are executed.
 	 */
 	@Test
-	public void testMigrate_ExistingSchemaWithoutMigrationHistory() throws SQLException {
+	void testMigrate_ExistingSchemaWithoutMigrationHistory() throws SQLException {
 		SchemaInitializationProvider schema720 =
 			new SchemaInitializationProvider("HAPI FHIR", "/jpa_h2_schema_720", "HFJ_RESOURCE", true);
 		for (String sql : schema720.getSqlStatements(DriverTypeEnum.H2_EMBEDDED)) {
@@ -134,15 +135,16 @@ public class HapiFhirJpaMigrationTasksTest {
 		migrator.createMigrationTableIfRequired();
 
 		// Without a baseline version, nothing is executed or recorded
-		HapiMigrationException exception = assertThrows(HapiMigrationException.class, migrator::migrate);
-		assertThat(exception.getMessage()).contains("--baseline-version");
+		assertThatThrownBy(migrator::migrate)
+			.isInstanceOf(HapiMigrationException.class)
+			.hasMessageContaining("--baseline-version");
 		// BT2_WORK_CHUNK.LAST_HEARTBEAT was added in 8.8.0
 		assertThat(new ArrayList<>(JdbcUtils.getColumnNames(myConnection, "BT2_WORK_CHUNK"))).asList()
 			.doesNotContain("LAST_HEARTBEAT");
 
 		migrator.setBaselineVersion("7.2.0");
 		MigrationResult outcome = migrator.migrate();
-		assertEquals(0, outcome.failedTasks.size());
+		assertThat(outcome.failedTasks).asList().isEmpty();
 		assertThat(outcome.succeededTasks.size()).isGreaterThan(1);
 		assertThat(new ArrayList<>(JdbcUtils.getColumnNames(myConnection, "BT2_WORK_CHUNK"))).asList()
 			.contains("LAST_HEARTBEAT");
@@ -150,8 +152,55 @@ public class HapiFhirJpaMigrationTasksTest {
 		// The migration history now exists, so a second run (without a baseline version) has nothing to do
 		migrator.setBaselineVersion(null);
 		MigrationResult secondOutcome = migrator.migrate();
-		assertEquals(0, secondOutcome.succeededTasks.size());
-		assertEquals(0, secondOutcome.failedTasks.size());
+		assertThat(secondOutcome.succeededTasks).asList().isEmpty();
+		assertThat(secondOutcome.failedTasks).asList().isEmpty();
+	}
+
+	/**
+	 * A schema created by running the DDL script of this release by hand, then migrated once with this release as
+	 * baseline version, gets the same migrations executed as an empty database: only the tasks that complement the
+	 * DDL script.
+	 */
+	@Test
+	void testMigrate_SchemaCreatedFromDdl_CurrentReleaseAsBaseline() throws SQLException {
+		MigrationTaskList allTasks = new HapiFhirJpaMigrationTasks(Collections.emptySet()).getAllTasks(VersionEnum.values());
+		List<BaseTask> taskList = Arrays.asList(allTasks.toTaskArray());
+		InitializeSchemaTask initializeSchemaTask = taskList.stream()
+			.filter(InitializeSchemaTask.class::isInstance)
+			.map(InitializeSchemaTask.class::cast)
+			.findFirst()
+			.orElseThrow();
+		for (String sql : initializeSchemaTask.getSchemaInitializationProvider().getSqlStatements(DriverTypeEnum.H2_EMBEDDED)) {
+			myJdbcTemplate.execute(sql);
+		}
+
+		HapiMigrator migrator = new HapiMigrator(MIGRATION_TABLE_NAME, myDataSource, DriverTypeEnum.H2_EMBEDDED);
+		migrator.addAllTasksForUnitTest(allTasks);
+		migrator.createMigrationTableIfRequired();
+
+		// Without a baseline version, the migrator refuses to run
+		assertThatThrownBy(migrator::migrate)
+			.isInstanceOf(HapiMigrationException.class)
+			.hasMessageContaining("--baseline-version");
+
+		migrator.setBaselineVersion(VersionEnum.latestVersion().getVersionedDocsSlug());
+		MigrationResult outcome = migrator.migrate();
+
+		List<String> ddlComplementingTasks = taskList.stream()
+			.filter(t -> !(t instanceof InitializeSchemaTask))
+			.filter(t -> t.hasFlag(TaskFlagEnum.RUN_DURING_SCHEMA_INITIALIZATION))
+			.filter(t -> !t.isHeavyweightSkippableTask())
+			.map(BaseTask::getMigrationVersion)
+			.toList();
+		assertThat(ddlComplementingTasks).asList().isNotEmpty();
+		assertThat(outcome.failedTasks).asList().isEmpty();
+		assertThat(outcome.succeededTasks.stream().map(BaseTask::getMigrationVersion).toList()).asList()
+			.containsExactlyElementsOf(ddlComplementingTasks);
+
+		// The migration history now exists, so a second run (without a baseline version) has nothing to do
+		migrator.setBaselineVersion(null);
+		MigrationResult secondOutcome = migrator.migrate();
+		assertThat(secondOutcome.succeededTasks).asList().isEmpty();
 	}
 
 	/**
