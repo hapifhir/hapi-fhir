@@ -195,20 +195,21 @@ public class InitializeSchemaTaskTest extends BaseTest {
 
 	/**
 	 * An init task whose provider can't initialize the schema is flagged to run during schema initialization, so a
-	 * fresh installation runs it, and a baseline doesn't cover it. It creates its table if it's missing.
+	 * baseline doesn't cover it. If it belongs to a later release than the baseline version, it runs as in any upgrade
+	 * and creates its missing table.
 	 */
 	@ParameterizedTest(name = "{index}: {0}")
 	@MethodSource("data")
-	void testExistingSchema_baseline_runsInitTaskThatCannotInitializeSchema(
+	void testExistingSchema_baseline_runsLaterInitTaskThatCannotInitializeSchema(
 		Supplier<TestDatabaseDetails> theTestDatabaseDetails) throws SQLException {
 		before(theTestDatabaseDetails);
 		executeSql("create table SOMETABLE (PID bigint not null, TEXTCOL varchar(255))");
 
 		InitializeSchemaTask secondary =
-			new InitializeSchemaTask("1.0.0", "2", new TestProvider("OTHERTABLE", false, "OTHERTABLE"));
+			new InitializeSchemaTask("1.1.0", "1", new TestProvider("OTHERTABLE", false, "OTHERTABLE"));
 		getMigrator().addTask(new InitializeSchemaTask("1.0.0", "1", new TestProvider("SOMETABLE", true)));
+		getMigrator().addTask(new NopTask("1.0.0", "2"));
 		getMigrator().addTask(secondary);
-		getMigrator().addTask(new NopTask("1.0.0", "3"));
 		getMigrator().setBaselineVersion("1.0.0");
 
 		MigrationResult result = getMigrator().migrate();
@@ -217,16 +218,33 @@ public class InitializeSchemaTaskTest extends BaseTest {
 		assertThat(JdbcUtils.getTableNames(getConnectionProperties())).contains("OTHERTABLE");
 		assertThat(myHapiMigrationStorageSvc.fetchAppliedMigrationVersions())
 			.extracting(MigrationVersion::getVersion)
-			.containsExactlyInAnyOrder("1.0.0.1", "1.0.0.2", "1.0.0.3");
+			.containsExactlyInAnyOrder("1.0.0.1", "1.0.0.2", "1.1.0.1");
 	}
 
 	/**
-	 * If only some of the schemas that the migration creates exist, the missing one would be created and marked as
-	 * initialized, and all later migrations would be skipped. A baseline is therefore rejected.
+	 * The baseline version is checked first, so a typo is reported before any problem with the database.
 	 */
 	@ParameterizedTest(name = "{index}: {0}")
 	@MethodSource("data")
-	void testPartiallyExistingSchemas_baselineVersion_isRejected(Supplier<TestDatabaseDetails> theTestDatabaseDetails)
+	void testNoExistingSchema_invalidBaselineVersion_reportsInvalidVersion(
+		Supplier<TestDatabaseDetails> theTestDatabaseDetails) {
+		before(theTestDatabaseDetails);
+
+		getMigrator().addTask(new InitializeSchemaTask("1.0.0", "1", new TestProvider("SOMETABLE", true)));
+		getMigrator().setBaselineVersion("8.4");
+
+		assertThatThrownBy(() -> getMigrator().migrate())
+			.isInstanceOf(HapiMigrationException.class)
+			.hasMessageContaining("Invalid baseline version '8.4'");
+	}
+
+	/**
+	 * With several schemas, a missing one would be created and marked as initialized, and the later migrations of the
+	 * existing ones would be skipped. A baseline is only supported for a single schema initialization task.
+	 */
+	@ParameterizedTest(name = "{index}: {0}")
+	@MethodSource("data")
+	void testSeveralSchemaInitializationTasks_baselineVersion_isRejected(Supplier<TestDatabaseDetails> theTestDatabaseDetails)
 			throws SQLException {
 		before(theTestDatabaseDetails);
 		executeSql("create table SOMETABLE (PID bigint not null, TEXTCOL varchar(255))");
@@ -237,7 +255,7 @@ public class InitializeSchemaTaskTest extends BaseTest {
 
 		assertThatThrownBy(() -> getMigrator().migrate())
 			.isInstanceOf(HapiMigrationException.class)
-			.hasMessageContaining("not all schemas that the migration creates exist (missing: OTHERTABLE)");
+			.hasMessageContaining("only supported for migration tasks with a single schema initialization task, and these have 2");
 		assertThat(JdbcUtils.getTableNames(getConnectionProperties())).doesNotContain("OTHERTABLE");
 		assertThat(myHapiMigrationStorageSvc.fetchAppliedMigrationVersions()).isEmpty();
 	}
