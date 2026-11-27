@@ -117,8 +117,9 @@ public class HapiMigrator {
 	 * Sets the HAPI FHIR version (e.g. {@literal 8.4.0}) or the full migration version (e.g.
 	 * {@literal 8.4.0.20250515.2}) up to which an existing schema without migration history has already been migrated.
 	 * Before running migrations, all migrations up to and including this version are recorded as applied, except those
-	 * flagged with {@link TaskFlagEnum#RUN_DURING_SCHEMA_INITIALIZATION}, which always run. For a schema created from
-	 * the DDL script of this release, use this release. This is only needed once: if the migration table already
+	 * flagged with {@link TaskFlagEnum#RUN_DURING_SCHEMA_INITIALIZATION}, which always run, and those flagged with
+	 * {@link TaskFlagEnum#HEAVYWEIGHT_SKIP_BY_DEFAULT}, which are handled as in any other migration run. For a schema
+	 * created from the DDL script of this release, use this release. This is only needed once: if the migration table already
 	 * contains successful migrations, or if no existing schema is found, the migration fails.
 	 *
 	 * @param theBaselineVersion the baseline version, or {@literal null} for none
@@ -360,6 +361,11 @@ public class HapiMigrator {
 			// that a baselined schema gets them as well, e.g. a schema created by running the DDL script by hand.
 			if (next.hasFlag(TaskFlagEnum.RUN_DURING_SCHEMA_INITIALIZATION)
 					&& !(next instanceof InitializeSchemaTask)) {
+				continue;
+			}
+			// These tasks are optional and are only executed with --enable-heavyweight-migrations. Until then, they
+			// stay pending, as after any other migration run, so a later run with that option can still apply them.
+			if (next.isHeavyweightSkippableTask()) {
 				continue;
 			}
 			if (MigrationVersion.fromVersion(taskVersionToCompare.apply(next)).compareTo(baseline) <= 0) {

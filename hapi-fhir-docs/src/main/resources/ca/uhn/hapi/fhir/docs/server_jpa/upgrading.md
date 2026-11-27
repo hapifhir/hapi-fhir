@@ -35,6 +35,7 @@ To migrate such a schema, run the migration once with `--baseline-version`, set 
 
 * For a schema created from the DDL script of the release you are migrating with, specify that release.
 * Migrations that complement the DDL script, i.e. those that also run when the migrator creates a new schema, are never covered by the baseline and always run.
+* Heavyweight migrations are not covered by the baseline either. As in any other migration, they only run with `--enable-heavyweight-migrations` and otherwise stay pending.
 * The baseline is only needed once. Afterwards the migration table contains the migration history, and a migration with `--baseline-version` fails, so remove the option.
 * A server that migrates its schema at startup through `SchemaMigrator` can set the baseline with `SchemaMigrator#setBaselineVersion`. Remove this setting after the first successful start.
 * Do not use `--baseline-version` for an empty database: if no existing schema is found, the migration fails.

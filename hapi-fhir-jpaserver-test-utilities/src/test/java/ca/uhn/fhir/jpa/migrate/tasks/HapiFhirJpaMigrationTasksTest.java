@@ -6,6 +6,7 @@ import ca.uhn.fhir.jpa.migrate.HapiMigrator;
 import ca.uhn.fhir.jpa.migrate.JdbcUtils;
 import ca.uhn.fhir.jpa.migrate.MigrationResult;
 import ca.uhn.fhir.jpa.migrate.MigrationTaskList;
+import ca.uhn.fhir.jpa.migrate.dao.HapiMigrationDao;
 import ca.uhn.fhir.jpa.migrate.taskdef.BaseTask;
 import ca.uhn.fhir.jpa.migrate.taskdef.InitializeSchemaTask;
 import ca.uhn.fhir.jpa.migrate.tasks.api.TaskFlagEnum;
@@ -14,6 +15,7 @@ import ca.uhn.fhir.test.utilities.LoggingExtension;
 import ca.uhn.fhir.util.VersionEnum;
 import jakarta.annotation.Nonnull;
 import org.apache.commons.dbcp2.BasicDataSource;
+import org.flywaydb.core.api.MigrationVersion;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
@@ -38,6 +40,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import javax.sql.DataSource;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.AssertionsForClassTypes.assertThat;
@@ -158,8 +161,8 @@ public class HapiFhirJpaMigrationTasksTest {
 
 	/**
 	 * A schema created by running the DDL script of this release by hand, then migrated once with this release as
-	 * baseline version, gets the same migrations executed as an empty database: only the tasks that complement the
-	 * DDL script.
+	 * baseline version, gets the same migrations executed as an empty database (only the tasks that complement the
+	 * DDL script), and the same migration history: the heavyweight tasks stay pending in both cases.
 	 */
 	@Test
 	void testMigrate_SchemaCreatedFromDdl_CurrentReleaseAsBaseline() throws SQLException {
@@ -196,6 +199,28 @@ public class HapiFhirJpaMigrationTasksTest {
 		assertThat(outcome.failedTasks).asList().isEmpty();
 		assertThat(outcome.succeededTasks.stream().map(BaseTask::getMigrationVersion).toList()).asList()
 			.containsExactlyElementsOf(ddlComplementingTasks);
+
+		List<MigrationVersion> heavyweightTasks = taskList.stream()
+			.filter(BaseTask::isHeavyweightSkippableTask)
+			.map(t -> MigrationVersion.fromVersion(t.getMigrationVersion()))
+			.toList();
+		assertThat(heavyweightTasks).asList().isNotEmpty();
+		assertThat(new ArrayList<>(fetchSuccessfulMigrationVersions(myDataSource))).asList()
+			.doesNotContainAnyElementsOf(heavyweightTasks);
+
+		BasicDataSource emptyDataSource = newDataSource();
+		try {
+			HapiMigrator emptyDatabaseMigrator =
+				new HapiMigrator(MIGRATION_TABLE_NAME, emptyDataSource, DriverTypeEnum.H2_EMBEDDED);
+			emptyDatabaseMigrator.addAllTasksForUnitTest(
+				new HapiFhirJpaMigrationTasks(Collections.emptySet()).getAllTasks(VersionEnum.values()));
+			emptyDatabaseMigrator.createMigrationTableIfRequired();
+			emptyDatabaseMigrator.migrate();
+			assertThat(fetchSuccessfulMigrationVersions(myDataSource))
+				.isEqualTo(fetchSuccessfulMigrationVersions(emptyDataSource));
+		} finally {
+			emptyDataSource.close();
+		}
 
 		// The migration history now exists, so a second run (without a baseline version) has nothing to do
 		migrator.setBaselineVersion(null);
@@ -360,6 +385,11 @@ public class HapiFhirJpaMigrationTasksTest {
 	@BeforeAll
 	public static void beforeEach() {
 		HapiSystemProperties.enableUnitTestMode();
+	}
+
+	private static Set<MigrationVersion> fetchSuccessfulMigrationVersions(DataSource theDataSource) {
+		return new HapiMigrationDao(theDataSource, DriverTypeEnum.H2_EMBEDDED, MIGRATION_TABLE_NAME)
+			.fetchSuccessfulMigrationVersions();
 	}
 
 	static BasicDataSource newDataSource() {

@@ -330,6 +330,48 @@ class HapiMigratorIT {
 	}
 
 	/**
+	 * Heavyweight tasks are only executed with --enable-heavyweight-migrations. A baseline does not record them as
+	 * applied, so that a later run with that option still executes them, as after any other migration run.
+	 */
+	@Test
+	void testBaseline_heavyweightTasks_stayPending() {
+		String sql = ClasspathUtil.loadResource("/hapi-migrator-it-init-schema/h2.sql");
+		for (String statement : SqlUtil.splitSqlFileIntoStatements(sql)) {
+			myJdbcTemplate.update(statement);
+		}
+
+		SchemaInitializationProvider schemaInitProvider = new SchemaInitializationProvider(
+			"A schema",
+			"/hapi-migrator-it-init-schema",
+			"HFJ_RES_REINDEX_JOB",
+			true
+		);
+
+		MigrationTaskList taskList = new MigrationTaskList();
+		Builder version = HapiMigrationStorageSvcTest.forVersion(taskList);
+		version.initializeSchema("20250101.1", schemaInitProvider);
+		Builder.BuilderAddTableByColumns heavyweight =
+				version.addTableByColumns("20250101.2", TABLE_NAME_NON_SCHEMA_INIT, "PID");
+		heavyweight.addColumn("PID").nonNullable().type(ColumnTypeEnum.LONG);
+		heavyweight.withFlags().heavyweightSkipByDefault();
+
+		HapiMigrator migrator = buildMigrator(taskList.toTaskArray());
+		migrator.setBaselineVersion("5.5.0");
+		MigrationResult outcome = migrator.migrate();
+		assertThat(toTaskVersionList(outcome)).as(toTaskStatementDescriptions(outcome)).isEmpty();
+		assertThat(myMigrationStorageSvc.fetchAppliedMigrationVersions())
+				.extracting(MigrationVersion::getVersion)
+				.containsExactly("5.5.0.20250101.1");
+
+		migrator = buildMigrator(taskList.toTaskArray());
+		migrator.setRunHeavyweightSkippableTasks(true);
+		outcome = migrator.migrate();
+		assertThat(toTaskVersionList(outcome))
+				.as(toTaskStatementDescriptions(outcome))
+				.containsExactly("20250101.2");
+	}
+
+	/**
 	 * The baseline entries are written in one transaction. If writing them fails, none are left behind, so that the
 	 * migration can simply be rerun with the same baseline version.
 	 */
