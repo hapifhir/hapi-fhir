@@ -5,6 +5,8 @@ import ca.uhn.fhir.jpa.migrate.HapiMigrationException;
 import ca.uhn.fhir.jpa.migrate.JdbcUtils;
 import ca.uhn.fhir.jpa.migrate.MigrationResult;
 import ca.uhn.fhir.jpa.migrate.tasks.api.ISchemaInitializationProvider;
+import ca.uhn.fhir.jpa.migrate.tasks.api.TaskFlagEnum;
+import ca.uhn.fhir.util.VersionEnum;
 import org.apache.commons.lang3.builder.HashCodeBuilder;
 import org.flywaydb.core.api.MigrationVersion;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -70,7 +72,8 @@ public class InitializeSchemaTaskTest extends BaseTest {
 
 		assertThatThrownBy(() -> getMigrator().migrate())
 			.isInstanceOf(HapiMigrationException.class)
-			.hasMessageContaining("--baseline-version");
+			.hasMessageContaining("--baseline-version")
+			.hasMessageContaining(VersionEnum.latestVersion().getVersionedDocsSlug() + " for the DDL script of this release");
 	}
 
 	@ParameterizedTest(name = "{index}: {0}")
@@ -164,22 +167,169 @@ public class InitializeSchemaTaskTest extends BaseTest {
 
 		assertThatThrownBy(() -> getMigrator().migrate())
 			.isInstanceOf(HapiMigrationException.class)
-			.hasMessageContaining("is newer than this HAPI FHIR version");
+			.hasMessageContaining("is newer than the newest release known to this migrator");
 		assertThat(myHapiMigrationStorageSvc.fetchAppliedMigrationVersions()).isEmpty();
+	}
+
+	/**
+	 * A task list with its own release numbering, above the HAPI FHIR versions, can still be baselined.
+	 */
+	@ParameterizedTest(name = "{index}: {0}")
+	@MethodSource("data")
+	void testExistingSchema_baselineVersionOfOtherProduct_isAccepted(
+		Supplier<TestDatabaseDetails> theTestDatabaseDetails) throws SQLException {
+		before(theTestDatabaseDetails);
+		executeSql("create table SOMETABLE (PID bigint not null, TEXTCOL varchar(255))");
+
+		getMigrator().addTask(new InitializeSchemaTask("2025.8.0", "1", new TestProvider("SOMETABLE", true)));
+		getMigrator().addTask(new NopTask("2025.8.0", "2"));
+		getMigrator().setBaselineVersion("2025.8.0");
+
+		MigrationResult result = getMigrator().migrate();
+
+		assertThat(result.succeededTasks).isEmpty();
+		assertThat(myHapiMigrationStorageSvc.fetchAppliedMigrationVersions())
+			.extracting(MigrationVersion::getVersion)
+			.containsExactlyInAnyOrder("2025.8.0.1", "2025.8.0.2");
+	}
+
+	/**
+	 * An init task whose provider can't initialize the schema is flagged to run during schema initialization, so a
+	 * fresh installation runs it, and a baseline doesn't cover it. It creates its table if it's missing.
+	 */
+	@ParameterizedTest(name = "{index}: {0}")
+	@MethodSource("data")
+	void testExistingSchema_baseline_runsInitTaskThatCannotInitializeSchema(
+		Supplier<TestDatabaseDetails> theTestDatabaseDetails) throws SQLException {
+		before(theTestDatabaseDetails);
+		executeSql("create table SOMETABLE (PID bigint not null, TEXTCOL varchar(255))");
+
+		InitializeSchemaTask secondary =
+			new InitializeSchemaTask("1.0.0", "2", new TestProvider("OTHERTABLE", false, "OTHERTABLE"));
+		getMigrator().addTask(new InitializeSchemaTask("1.0.0", "1", new TestProvider("SOMETABLE", true)));
+		getMigrator().addTask(secondary);
+		getMigrator().addTask(new NopTask("1.0.0", "3"));
+		getMigrator().setBaselineVersion("1.0.0");
+
+		MigrationResult result = getMigrator().migrate();
+
+		assertThat(result.succeededTasks).containsExactly(secondary);
+		assertThat(JdbcUtils.getTableNames(getConnectionProperties())).contains("OTHERTABLE");
+		assertThat(myHapiMigrationStorageSvc.fetchAppliedMigrationVersions())
+			.extracting(MigrationVersion::getVersion)
+			.containsExactlyInAnyOrder("1.0.0.1", "1.0.0.2", "1.0.0.3");
+	}
+
+	/**
+	 * If only some of the schemas that the migration creates exist, the missing one would be created and marked as
+	 * initialized, and all later migrations would be skipped. A baseline is therefore rejected.
+	 */
+	@ParameterizedTest(name = "{index}: {0}")
+	@MethodSource("data")
+	void testPartiallyExistingSchemas_baselineVersion_isRejected(Supplier<TestDatabaseDetails> theTestDatabaseDetails)
+			throws SQLException {
+		before(theTestDatabaseDetails);
+		executeSql("create table SOMETABLE (PID bigint not null, TEXTCOL varchar(255))");
+
+		getMigrator().addTask(new InitializeSchemaTask("1.0.0", "1", new TestProvider("SOMETABLE", true)));
+		getMigrator().addTask(new InitializeSchemaTask("1.0.0", "2", new TestProvider("OTHERTABLE", true, "OTHERTABLE")));
+		getMigrator().setBaselineVersion("1.0.0");
+
+		assertThatThrownBy(() -> getMigrator().migrate())
+			.isInstanceOf(HapiMigrationException.class)
+			.hasMessageContaining("not all schemas that the migration creates exist (missing: OTHERTABLE)");
+		assertThat(JdbcUtils.getTableNames(getConnectionProperties())).doesNotContain("OTHERTABLE");
+		assertThat(myHapiMigrationStorageSvc.fetchAppliedMigrationVersions()).isEmpty();
+	}
+
+	/**
+	 * A schema counts as existing if the indicator table of any init task exists, also of one whose provider can't
+	 * initialize the schema.
+	 */
+	@ParameterizedTest(name = "{index}: {0}")
+	@MethodSource("data")
+	void testExistingSchemaOfProviderThatCannotInitialize_baselineVersion_isAccepted(
+		Supplier<TestDatabaseDetails> theTestDatabaseDetails) throws SQLException {
+		before(theTestDatabaseDetails);
+		executeSql("create table SOMETABLE (PID bigint not null, TEXTCOL varchar(255))");
+
+		getMigrator().addTask(new InitializeSchemaTask("1.0.0", "1", new TestProvider("SOMETABLE", false)));
+		getMigrator().addTask(new NopTask("1.0.0", "2"));
+		getMigrator().setBaselineVersion("1.0.0");
+
+		getMigrator().migrate();
+
+		assertThat(myHapiMigrationStorageSvc.fetchAppliedMigrationVersions())
+			.extracting(MigrationVersion::getVersion)
+			.containsExactlyInAnyOrder("1.0.0.1", "1.0.0.2");
+	}
+
+	/**
+	 * Without init tasks, the migrator can't detect a schema, so it applies the baseline as given.
+	 */
+	@ParameterizedTest(name = "{index}: {0}")
+	@MethodSource("data")
+	void testNoInitTasks_baselineVersion_isApplied(Supplier<TestDatabaseDetails> theTestDatabaseDetails) {
+		before(theTestDatabaseDetails);
+
+		NopTask laterTask = new NopTask("1.1.0", "1");
+		getMigrator().addTask(new NopTask("1.0.0", "1"));
+		getMigrator().addTask(laterTask);
+		getMigrator().setBaselineVersion("1.0.0");
+
+		MigrationResult result = getMigrator().migrate();
+
+		assertThat(result.succeededTasks).containsExactly(laterTask);
+	}
+
+	/**
+	 * With this setting, an existing schema without migration history counts as created from the current DDL script,
+	 * as in earlier releases: the remaining migrations are recorded without being executed, except those that
+	 * complement the DDL script.
+	 */
+	@ParameterizedTest(name = "{index}: {0}")
+	@MethodSource("data")
+	void testExistingSchema_existingSchemaFromCurrentDdl_skipsMigrationsAsInEarlierReleases(
+		Supplier<TestDatabaseDetails> theTestDatabaseDetails) throws SQLException {
+		before(theTestDatabaseDetails);
+		executeSql("create table SOMETABLE (PID bigint not null, TEXTCOL varchar(255))");
+
+		InitializeSchemaTask task = new InitializeSchemaTask("1.0.0", "1", new TestProvider("SOMETABLE", true));
+		NopTask regularTask = new NopTask("1.0.0", "2");
+		NopTask ddlComplementingTask = new NopTask("1.0.0", "3");
+		ddlComplementingTask.addFlag(TaskFlagEnum.RUN_DURING_SCHEMA_INITIALIZATION);
+		getMigrator().addTask(task);
+		getMigrator().addTask(regularTask);
+		getMigrator().addTask(ddlComplementingTask);
+		getMigrator().setExistingSchemaFromCurrentDdl(true);
+
+		MigrationResult result = getMigrator().migrate();
+
+		assertThat(task.initializedSchema()).isTrue();
+		assertThat(result.succeededTasks).containsExactly(task, ddlComplementingTask);
+		assertThat(myHapiMigrationStorageSvc.fetchAppliedMigrationVersions())
+			.extracting(MigrationVersion::getVersion)
+			.containsExactlyInAnyOrder("1.0.0.1", "1.0.0.2", "1.0.0.3");
 	}
 
 	private class TestProvider implements ISchemaInitializationProvider {
 		private final String mySchemaExistsIndicatorTable;
 		private final boolean myCanInitializeSchema;
+		private final String myCreatedTable;
 
 		private TestProvider(String theSchemaExistsIndicatorTable, boolean theCanInitializeSchema) {
+			this(theSchemaExistsIndicatorTable, theCanInitializeSchema, "SOMETABLE");
+		}
+
+		private TestProvider(String theSchemaExistsIndicatorTable, boolean theCanInitializeSchema, String theCreatedTable) {
 			mySchemaExistsIndicatorTable = theSchemaExistsIndicatorTable;
 			myCanInitializeSchema = theCanInitializeSchema;
+			myCreatedTable = theCreatedTable;
 		}
 
 		@Override
 		public List<String> getSqlStatements(DriverTypeEnum theDriverType) {
-			return Collections.singletonList("create table SOMETABLE (PID bigint not null, TEXTCOL varchar(255))");
+			return Collections.singletonList("create table " + myCreatedTable + " (PID bigint not null, TEXTCOL varchar(255))");
 		}
 
 		@Override

@@ -309,7 +309,7 @@ public abstract class BaseDatabaseVerificationIT extends BaseJpaTest implements 
 			schemaMigrator.setDriverType(myJpaDatabaseContextConfigParamObject.getJpaEmbeddedDatabase().getDriverType());
 			if (isNotBlank(myInitSchemaClasspath)) {
 				// The schema was created from the DDL file above, without migration history
-				schemaMigrator.setBaselineVersion(VersionEnum.latestVersion().getVersionedDocsSlug());
+				schemaMigrator.setExistingSchemaFromCurrentDdl(true);
 			}
 
 			ourLog.info("About to run migration...");

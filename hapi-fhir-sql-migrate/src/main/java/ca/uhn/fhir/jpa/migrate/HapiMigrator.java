@@ -44,6 +44,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import javax.sql.DataSource;
 
 import static org.apache.commons.lang3.StringUtils.isBlank;
@@ -60,6 +61,7 @@ public class HapiMigrator {
 	private final HapiMigrationStorageSvc myHapiMigrationStorageSvc;
 	private List<IHapiMigrationCallback> myCallbacks = Collections.emptyList();
 	private String myBaselineVersion;
+	private boolean myExistingSchemaFromCurrentDdl;
 
 	public HapiMigrator(String theMigrationTableName, DataSource theDataSource, DriverTypeEnum theDriverType) {
 		myDriverType = theDriverType;
@@ -114,18 +116,39 @@ public class HapiMigrator {
 	}
 
 	/**
-	 * Sets the HAPI FHIR version (e.g. {@literal 8.4.0}) or the full migration version (e.g.
-	 * {@literal 8.4.0.20250515.2}) up to which an existing schema without migration history has already been migrated.
-	 * Before running migrations, all migrations up to and including this version are recorded as applied, except those
-	 * flagged with {@link TaskFlagEnum#RUN_DURING_SCHEMA_INITIALIZATION}, which always run, and those flagged with
-	 * {@link TaskFlagEnum#HEAVYWEIGHT_SKIP_BY_DEFAULT}, which are handled as in any other migration run. For a schema
-	 * created from the DDL script of this release, use this release. This is only needed once: if the migration table already
-	 * contains successful migrations, or if no existing schema is found, the migration fails.
+	 * Sets the version of an existing schema without migration history: the HAPI FHIR version (e.g. {@literal 8.4.0})
+	 * or full migration version (e.g. {@literal 8.4.0.20250515.2}) whose DDL script or whose server (with
+	 * {@literal hibernate.hbm2ddl.auto}) created the schema, or up to which the migrator had migrated it.
+	 * <p>
+	 * The schema is then migrated like a fresh installation of that version: migrations up to and including that
+	 * version are recorded as applied, except those flagged with {@link TaskFlagEnum#RUN_DURING_SCHEMA_INITIALIZATION},
+	 * which complement the DDL script and run, and heavyweight migrations, which stay pending as after any other
+	 * migration run. Then the later migrations run.
+	 * <p>
+	 * This is only needed once. The migration fails if the migration table already contains successful migrations, if
+	 * no existing schema is found, or if only some of the schemas that the migration creates exist.
 	 *
 	 * @param theBaselineVersion the baseline version, or {@literal null} for none
 	 */
 	public void setBaselineVersion(@Nullable String theBaselineVersion) {
 		myBaselineVersion = theBaselineVersion;
+	}
+
+	/**
+	 * If set to {@literal true}, an existing schema without migration history is assumed to have been created from the
+	 * DDL script of this release, as in earlier releases: all migrations are recorded as applied without being
+	 * executed, except those flagged with {@link TaskFlagEnum#RUN_DURING_SCHEMA_INITIALIZATION}, which complement the
+	 * DDL script and run. Without this setting, such a schema requires a baseline version.
+	 * <p>
+	 * This has no effect if the migration table contains successful migrations, if no schema exists, or if a baseline
+	 * version is set. Unlike a baseline version, it can therefore stay set, e.g. for a server that migrates at startup
+	 * and whose schema is always created from the DDL script.
+	 *
+	 * @param theExistingSchemaFromCurrentDdl whether an existing schema without migration history was created from the
+	 * 	DDL script of this release
+	 */
+	public void setExistingSchemaFromCurrentDdl(boolean theExistingSchemaFromCurrentDdl) {
+		myExistingSchemaFromCurrentDdl = theExistingSchemaFromCurrentDdl;
 	}
 
 	public DriverTypeEnum getDriverType() {
@@ -249,86 +272,115 @@ public class HapiMigrator {
 			return Collections.emptySet();
 		}
 
-		List<InitializeSchemaTask> existingSchemaTasks =
-				findSchemaInitializationTasksWithExistingSchema(JdbcUtils.getTableNames(theConnectionProperties));
-		if (existingSchemaTasks.isEmpty()) {
-			if (baselineRequested) {
-				throw new HapiMigrationException(Msg.code(9901) + "Baseline version '" + myBaselineVersion
-						+ "' was specified, but no existing HAPI FHIR schema was found. Check the database URL and "
-						+ "schema, or remove the baseline version (--baseline-version) to create a new schema.");
+		Set<String> tableNames = JdbcUtils.getTableNames(theConnectionProperties);
+		List<InitializeSchemaTask> initializeSchemaTasks = new ArrayList<>();
+		for (BaseTask next : myTaskList) {
+			if (next instanceof InitializeSchemaTask initializeSchemaTask) {
+				initializeSchemaTasks.add(initializeSchemaTask);
 			}
-			return Collections.emptySet();
 		}
+		// Only these tasks can mark the schema as initialized, which makes the migrator record all later migrations as
+		// applied without executing them
+		List<InitializeSchemaTask> rootTasks = initializeSchemaTasks.stream()
+				.filter(t -> t.getSchemaInitializationProvider().canInitializeSchema())
+				.toList();
+		boolean anySchemaExists = initializeSchemaTasks.stream().anyMatch(t -> hasIndicatorTable(t, tableNames));
+		List<String> missingRootSchemas = rootTasks.stream()
+				.filter(t -> !hasIndicatorTable(t, tableNames))
+				.map(t -> t.getSchemaInitializationProvider().getSchemaExistsIndicatorTable())
+				.toList();
 
 		if (!baselineRequested) {
+			boolean anyRootSchemaExists = missingRootSchemas.size() < rootTasks.size();
+			if (!anyRootSchemaExists || myExistingSchemaFromCurrentDdl) {
+				return Collections.emptySet();
+			}
 			throw new HapiMigrationException(Msg.code(2957)
 					+ "Existing HAPI FHIR schema detected, but no successful migration history was found in the "
-					+ "migration table. Specify the HAPI FHIR version that created or last migrated this schema "
-					+ "as baseline version (for a schema created from the DDL script of this release, this release): "
-					+ "with the CLI, run migrate-database once with --baseline-version (e.g. --baseline-version 8.4.0); "
-					+ "in code, use SchemaMigrator#setBaselineVersion.");
+					+ "migration table. Specify the HAPI FHIR version that created or last migrated this schema as "
+					+ "baseline version, e.g. the version of the server that created it with hibernate.hbm2ddl.auto, "
+					+ "or " + getLatestRelease() + " for the DDL script of this release. With the CLI, run "
+					+ "migrate-database once with --baseline-version; in code, use SchemaMigrator#setBaselineVersion.");
 		}
 
-		Set<MigrationVersion> baselinedVersions = getTaskVersionsUpToBaseline(myBaselineVersion);
-		// The schema of these tasks already exists. If they ran, they would mark the schema as initialized, and all
-		// later migrations would be recorded as applied without being executed.
-		for (InitializeSchemaTask next : existingSchemaTasks) {
-			baselinedVersions.add(MigrationVersion.fromVersion(next.getMigrationVersion()));
+		if (!initializeSchemaTasks.isEmpty() && !anySchemaExists) {
+			throw new HapiMigrationException(Msg.code(9901) + "Baseline version '" + myBaselineVersion
+					+ "' was specified, but no existing HAPI FHIR schema was found. Check the database URL and "
+					+ "schema, or remove the baseline version (--baseline-version) to create a new schema.");
+		}
+		if (!missingRootSchemas.isEmpty()) {
+			throw new HapiMigrationException(Msg.code(9903) + "Baseline version '" + myBaselineVersion
+					+ "' was specified, but not all schemas that the migration creates exist (missing: "
+					+ String.join(", ", missingRootSchemas) + "). A baseline version only applies to a database "
+					+ "that contains all of them.");
 		}
 
+		Predicate<BaseTask> upToBaseline = newUpToBaselinePredicate(myBaselineVersion);
 		List<BaseTask> baselinedTasks = new ArrayList<>();
+		int ddlComplementingTasks = 0;
+		int heavyweightTasks = 0;
 		for (BaseTask next : myTaskList) {
-			if (baselinedVersions.contains(MigrationVersion.fromVersion(next.getMigrationVersion()))) {
+			if (next instanceof InitializeSchemaTask initializeSchemaTask
+					&& initializeSchemaTask.getSchemaInitializationProvider().canInitializeSchema()) {
+				// Its schema exists (checked above). If this task ran, it would mark the schema as initialized, and all
+				// later migrations would be recorded as applied without being executed.
+				baselinedTasks.add(next);
+			} else if (!upToBaseline.test(next)) {
+				continue;
+			} else if (next.hasFlag(TaskFlagEnum.RUN_DURING_SCHEMA_INITIALIZATION)) {
+				// These tasks complement the DDL script, so a fresh installation runs them after creating the schema.
+				// A baselined schema is migrated like a fresh installation of the baseline version, so they run here
+				// as well, e.g. to drop FK_RESLINK_TARGET from a schema that Hibernate created. If the migrator had
+				// migrated the schema before and only the migration history was lost, they run a second time and
+				// bring the schema to the state of a fresh installation.
+				ddlComplementingTasks++;
+			} else if (next.isHeavyweightSkippableTask()) {
+				// These tasks only run with --enable-heavyweight-migrations. As after any other migration run, they
+				// stay pending, so a later run with that option can still apply them.
+				heavyweightTasks++;
+			} else {
 				baselinedTasks.add(next);
 			}
 		}
+
 		String lastBaselinedVersion = baselinedTasks.stream()
 				.map(t -> MigrationVersion.fromVersion(t.getMigrationVersion()))
 				.max(Comparator.naturalOrder())
 				.map(MigrationVersion::getVersion)
 				.orElse("-");
-
-		if (isDryRun()) {
-			ourLog.info(
-					"Dry run: would record {} migration tasks up to and including {} as baselined (baseline version {})",
-					baselinedTasks.size(),
-					lastBaselinedVersion,
-					myBaselineVersion);
-		} else {
+		if (!isDryRun()) {
 			// All or nothing, so that an interrupted run does not leave a partial migration history behind
 			theConnectionProperties
 					.getTxTemplate()
 					.executeWithoutResult(t -> baselinedTasks.forEach(myHapiMigrationStorageSvc::saveTaskAsBaselined));
-			ourLog.info(
-					"Recorded {} migration tasks up to and including {} as baselined (baseline version {})",
-					baselinedTasks.size(),
-					lastBaselinedVersion,
-					myBaselineVersion);
 		}
-		return baselinedVersions;
-	}
+		ourLog.info(
+				"{} {} migration tasks as baselined (baseline version {}, last baselined task {}). Not baselined, as "
+						+ "after a fresh installation of that version: {} tasks that complement the DDL script, which "
+						+ "run, and {} heavyweight tasks, which stay pending unless heavyweight migrations are enabled.",
+				isDryRun() ? "Dry run: would record" : "Recorded",
+				baselinedTasks.size(),
+				myBaselineVersion,
+				lastBaselinedVersion,
+				ddlComplementingTasks,
+				heavyweightTasks);
 
-	/**
-	 * @return the schema initialization tasks whose schema already exists, i.e. whose indicator table is present.
-	 * 	Only tasks whose provider can initialize the schema are returned, because only those cause the later migrations
-	 * 	to be skipped.
-	 */
-	private List<InitializeSchemaTask> findSchemaInitializationTasksWithExistingSchema(Set<String> theTableNames) {
-		List<InitializeSchemaTask> retVal = new ArrayList<>();
-		for (BaseTask next : myTaskList) {
-			if (next instanceof InitializeSchemaTask initializeSchemaTask
-					&& initializeSchemaTask.getSchemaInitializationProvider().canInitializeSchema()) {
-				String indicatorTable =
-						initializeSchemaTask.getSchemaInitializationProvider().getSchemaExistsIndicatorTable();
-				if (theTableNames.stream().anyMatch(t -> t.equalsIgnoreCase(indicatorTable))) {
-					retVal.add(initializeSchemaTask);
-				}
-			}
+		Set<MigrationVersion> retVal = new HashSet<>();
+		for (BaseTask next : baselinedTasks) {
+			retVal.add(MigrationVersion.fromVersion(next.getMigrationVersion()));
 		}
 		return retVal;
 	}
 
-	private Set<MigrationVersion> getTaskVersionsUpToBaseline(String theBaselineVersion) {
+	private static boolean hasIndicatorTable(InitializeSchemaTask theTask, Set<String> theTableNames) {
+		String indicatorTable = theTask.getSchemaInitializationProvider().getSchemaExistsIndicatorTable();
+		return theTableNames.stream().anyMatch(t -> t.equalsIgnoreCase(indicatorTable));
+	}
+
+	/**
+	 * @return a predicate that is true for the tasks whose version is at or below the baseline version
+	 */
+	private Predicate<BaseTask> newUpToBaselinePredicate(String theBaselineVersion) {
 		String baselineVersion = theBaselineVersion.trim().replace('_', '.');
 		Function<BaseTask, String> taskVersionToCompare;
 		String baselineRelease;
@@ -346,33 +398,30 @@ public class HapiMigrator {
 							+ "'. Expected a product version (e.g. 8.4.0) or a full migration version (e.g. 8.4.0.20250515.2).");
 		}
 
-		String latestRelease = VersionEnum.latestVersion().getVersionedDocsSlug();
-		if (MigrationVersion.fromVersion(baselineRelease).compareTo(MigrationVersion.fromVersion(latestRelease)) > 0) {
+		// The task list may contain releases of another product, so compare with the newest release it contains too
+		MigrationVersion newestRelease = MigrationVersion.fromVersion(getLatestRelease());
+		for (BaseTask next : myTaskList) {
+			MigrationVersion release = MigrationVersion.fromVersion(getReleaseVersion(next));
+			if (release.compareTo(newestRelease) > 0) {
+				newestRelease = release;
+			}
+		}
+		if (MigrationVersion.fromVersion(baselineRelease).compareTo(newestRelease) > 0) {
 			throw new HapiMigrationException(Msg.code(9902) + "Baseline version '" + theBaselineVersion
-					+ "' is newer than this HAPI FHIR version (" + latestRelease
+					+ "' is newer than the newest release known to this migrator (" + newestRelease.getVersion()
 					+ "). Specify the HAPI FHIR version that created or last migrated the existing schema.");
 		}
 
 		MigrationVersion baseline = MigrationVersion.fromVersion(baselineVersion);
-		Set<MigrationVersion> retVal = new HashSet<>();
-		for (BaseTask next : myTaskList) {
-			// These tasks complement the DDL script: they also run when the migrator creates a new schema, and they
-			// are written to run against a schema that already contains their changes. They are never baselined, so
-			// that a baselined schema gets them as well, e.g. a schema created by running the DDL script by hand.
-			if (next.hasFlag(TaskFlagEnum.RUN_DURING_SCHEMA_INITIALIZATION)
-					&& !(next instanceof InitializeSchemaTask)) {
-				continue;
-			}
-			// These tasks are optional and are only executed with --enable-heavyweight-migrations. Until then, they
-			// stay pending, as after any other migration run, so a later run with that option can still apply them.
-			if (next.isHeavyweightSkippableTask()) {
-				continue;
-			}
-			if (MigrationVersion.fromVersion(taskVersionToCompare.apply(next)).compareTo(baseline) <= 0) {
-				retVal.add(MigrationVersion.fromVersion(next.getMigrationVersion()));
-			}
-		}
-		return retVal;
+		return t -> MigrationVersion.fromVersion(taskVersionToCompare.apply(t)).compareTo(baseline) <= 0;
+	}
+
+	/**
+	 * @return the HAPI FHIR release of this migrator, e.g. {@literal 9.2.0}. Pre-release builds already use the
+	 * 	upcoming release.
+	 */
+	private static String getLatestRelease() {
+		return VersionEnum.latestVersion().getVersionedDocsSlug();
 	}
 
 	/**

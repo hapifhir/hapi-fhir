@@ -22,6 +22,7 @@ package ca.uhn.fhir.cli;
 import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.jpa.migrate.DriverTypeEnum;
 import ca.uhn.fhir.jpa.migrate.HapiMigrator;
+import ca.uhn.fhir.util.VersionEnum;
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Options;
 import org.apache.commons.cli.ParseException;
@@ -104,7 +105,12 @@ public abstract class BaseFlywayMigrateDatabaseCommand<T extends Enum> extends B
 				null,
 				BASELINE_VERSION,
 				"Version",
-				"The HAPI FHIR version that created or last migrated this database schema. Before running migrations, all migrations up to and including this version are recorded as already applied. Only needed once, for an existing HAPI FHIR schema without migration history. For a schema created from the DDL script of this release, use this release. Example: 8.4.0.");
+				"Only needed once, for an existing HAPI FHIR schema without migration history: the HAPI FHIR version that "
+						+ "created or last migrated the schema, e.g. the version of the server that created it with "
+						+ "hibernate.hbm2ddl.auto, or "
+						+ VersionEnum.latestVersion().getVersionedDocsSlug()
+						+ " for the DDL script of this release. The schema is then migrated like a fresh "
+						+ "installation of that version. Example: 8.4.0.");
 		addOptionalOption(
 				retVal,
 				null,

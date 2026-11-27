@@ -229,6 +229,49 @@ public class HapiFhirJpaMigrationTasksTest {
 	}
 
 	/**
+	 * A server whose schema is always created from the DDL script of this release can set
+	 * existingSchemaFromCurrentDdl instead of a baseline version, which then behaves as in earlier releases and gives
+	 * the same migration history as an empty database.
+	 */
+	@Test
+	void testMigrate_SchemaCreatedFromDdl_ExistingSchemaFromCurrentDdl() throws SQLException {
+		MigrationTaskList allTasks = new HapiFhirJpaMigrationTasks(Collections.emptySet()).getAllTasks(VersionEnum.values());
+		InitializeSchemaTask initializeSchemaTask = Arrays.stream(allTasks.toTaskArray())
+			.filter(InitializeSchemaTask.class::isInstance)
+			.map(InitializeSchemaTask.class::cast)
+			.findFirst()
+			.orElseThrow();
+		for (String sql : initializeSchemaTask.getSchemaInitializationProvider().getSqlStatements(DriverTypeEnum.H2_EMBEDDED)) {
+			myJdbcTemplate.execute(sql);
+		}
+
+		HapiMigrator migrator = new HapiMigrator(MIGRATION_TABLE_NAME, myDataSource, DriverTypeEnum.H2_EMBEDDED);
+		migrator.addAllTasksForUnitTest(allTasks);
+		migrator.createMigrationTableIfRequired();
+		migrator.setExistingSchemaFromCurrentDdl(true);
+		MigrationResult outcome = migrator.migrate();
+		assertThat(outcome.failedTasks).asList().isEmpty();
+
+		BasicDataSource emptyDataSource = newDataSource();
+		try {
+			HapiMigrator emptyDatabaseMigrator =
+				new HapiMigrator(MIGRATION_TABLE_NAME, emptyDataSource, DriverTypeEnum.H2_EMBEDDED);
+			emptyDatabaseMigrator.addAllTasksForUnitTest(
+				new HapiFhirJpaMigrationTasks(Collections.emptySet()).getAllTasks(VersionEnum.values()));
+			emptyDatabaseMigrator.createMigrationTableIfRequired();
+			emptyDatabaseMigrator.migrate();
+			assertThat(fetchSuccessfulMigrationVersions(myDataSource))
+				.isEqualTo(fetchSuccessfulMigrationVersions(emptyDataSource));
+		} finally {
+			emptyDataSource.close();
+		}
+
+		// The setting can stay: with migration history, it has no effect
+		MigrationResult secondOutcome = migrator.migrate();
+		assertThat(secondOutcome.succeededTasks).asList().isEmpty();
+	}
+
+	/**
 	 * Verify migration task 20240617.4 which creates hashes on the unique combo
 	 * search param table if they aren't already present. Hash columns were only
 	 * added in 7.4.0 so this backfills them.

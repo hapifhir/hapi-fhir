@@ -89,6 +89,11 @@ public class SchemaMigrator {
 	private String myBaselineVersion;
 
 	/**
+	 * See {@link HapiMigrator#setExistingSchemaFromCurrentDdl(boolean)}
+	 */
+	private boolean myExistingSchemaFromCurrentDdl;
+
+	/**
 	 * Constructor
 	 */
 	public SchemaMigrator(
@@ -186,6 +191,7 @@ public class SchemaMigrator {
 		migrator.setDryRun(myDryRun);
 		migrator.setRunHeavyweightSkippableTasks(myRunHeavyweightMigrationTasks);
 		migrator.setBaselineVersion(myBaselineVersion);
+		migrator.setExistingSchemaFromCurrentDdl(myExistingSchemaFromCurrentDdl);
 		return migrator;
 	}
 
@@ -195,10 +201,23 @@ public class SchemaMigrator {
 
 	/**
 	 * See {@link HapiMigrator#setBaselineVersion(String)}. Only needed once, for the first migration of an existing
-	 * schema without migration history.
+	 * schema without migration history; {@link #migrate()} fails if the migration table already contains successful
+	 * migrations.
+	 *
+	 * @param theBaselineVersion the baseline version, or {@literal null} for none
 	 */
 	public void setBaselineVersion(@Nullable String theBaselineVersion) {
 		myBaselineVersion = theBaselineVersion;
+	}
+
+	/**
+	 * See {@link HapiMigrator#setExistingSchemaFromCurrentDdl(boolean)}. Unlike a baseline version, this can stay set.
+	 *
+	 * @param theExistingSchemaFromCurrentDdl whether an existing schema without migration history was created from the
+	 * 	DDL script of this release
+	 */
+	public void setExistingSchemaFromCurrentDdl(boolean theExistingSchemaFromCurrentDdl) {
+		myExistingSchemaFromCurrentDdl = theExistingSchemaFromCurrentDdl;
 	}
 
 	public void setCallbacks(List<IHapiMigrationCallback> theCallbacks) {

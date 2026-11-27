@@ -25,20 +25,23 @@ Note the arguments:
 
 ## Migrating an Existing Schema Without Migration History
 
-The migrator records every migration it applies in the migration table (`FLY_HFJ_MIGRATION`). If a HAPI FHIR schema already exists but this table contains no successful entries, the migrator cannot tell which migrations the schema already contains, so it fails with error HAPI-2957 before running any migration. This is the case, for example, when the schema was created by Hibernate (`hibernate.hbm2ddl.auto`) or by running the DDL script by hand.
+The migrator records every migration it applies in the migration table (`FLY_HFJ_MIGRATION`). If a HAPI FHIR schema already exists but this table contains no successful entries, the migrator cannot tell which migrations the schema already contains, so it fails with error HAPI-2957 before running any migration. This is the case, for example, when a HAPI FHIR server created the schema with `hibernate.hbm2ddl.auto` (as the JPA server starter does by default), or when the DDL script was run by hand.
 
-To migrate such a schema, run the migration once with `--baseline-version`, set to the HAPI FHIR release that created or last migrated the schema. The migrator records all migrations up to and including that release as applied, then executes the remaining ones. For example, for a schema that a HAPI FHIR 8.4.0 server created:
+To migrate such a schema, run the migration once with `--baseline-version`, set to the HAPI FHIR release that created the schema: the version of the server that created it with `hibernate.hbm2ddl.auto`, or the release whose DDL script was used. For example, for a schema that a HAPI FHIR 8.4.0 server created:
 
 ```bash
-./hapi-fhir-cli migrate-database --baseline-version 8.4.0 -d H2_EMBEDDED -u "jdbc:h2:directory:target/jpaserver_h2_files;create=true" -n "" -p ""
+./hapi-fhir-cli migrate-database --baseline-version 8.4.0 -d POSTGRES_9_4 -u "jdbc:postgresql://localhost:5432/hapi" -n "hapi" -p "..."
 ```
 
-* For a schema created from the DDL script of the release you are migrating with, specify that release.
-* Migrations that complement the DDL script, i.e. those that also run when the migrator creates a new schema, are never covered by the baseline and always run.
-* Heavyweight migrations are not covered by the baseline either. As in any other migration, they only run with `--enable-heavyweight-migrations` and otherwise stay pending.
+The schema is then migrated like a fresh installation of that release: the migrations up to and including that release are recorded as applied, and the later ones run.
+
+* Migrations that complement the DDL script, i.e. those that also run when the migrator creates a new schema, are not recorded but run, as they do after a fresh installation.
+* Heavyweight migrations up to that release are not recorded either. As after any other migration, they only run with `--enable-heavyweight-migrations` and otherwise stay pending.
+* If the migrator had migrated the schema before and only the migration table was lost, specify the release up to which it was migrated. The migrations that complement the DDL script run again and bring the schema to the state of a fresh installation. On MS SQL Server, for example, this rebuilds the index `IDX_FORCEDID_TYPE_FID` on the legacy table `HFJ_FORCED_ID`.
 * The baseline is only needed once. Afterwards the migration table contains the migration history, and a migration with `--baseline-version` fails, so remove the option.
-* A server that migrates its schema at startup through `SchemaMigrator` can set the baseline with `SchemaMigrator#setBaselineVersion`. Remove this setting after the first successful start.
 * Do not use `--baseline-version` for an empty database: if no existing schema is found, the migration fails.
+
+A server that migrates its schema at startup through `SchemaMigrator` can set the baseline version with `SchemaMigrator#setBaselineVersion`, and has to remove it after the first successful start. If the schema is always created from the DDL script of the current release before the server starts, `SchemaMigrator#setExistingSchemaFromCurrentDdl(true)` restores the behaviour of earlier releases instead: all migrations are recorded as applied without being executed, except those that complement the DDL script. This setting can stay in place.
 
 <a id="database-partition-mode"></a>
 
