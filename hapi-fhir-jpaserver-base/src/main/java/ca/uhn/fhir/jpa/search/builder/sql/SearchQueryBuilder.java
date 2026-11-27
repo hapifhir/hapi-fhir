@@ -71,6 +71,7 @@ import com.healthmarketscience.sqlbuilder.dbspec.basic.DbSpec;
 import com.healthmarketscience.sqlbuilder.dbspec.basic.DbTable;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import org.hibernate.dialect.DerbyDialect;
 import org.hibernate.dialect.Dialect;
 import org.hibernate.dialect.SQLServerDialect;
 import org.hibernate.dialect.pagination.AbstractLimitHandler;
@@ -565,6 +566,19 @@ public class SearchQueryBuilder {
 
 	public boolean isIncludePartitionIdInJoins() {
 		return mySelectPartitionId && myPartitionSettings.isDatabasePartitionMode();
+	}
+
+	/**
+	 * Does a {@code :not} on the target of a reference, such as {@code Observation?encounter.class:not=AMB},
+	 * use an uncorrelated tuple {@code NOT IN}? See {@link TuplePredicateBuilder#toNotInSubquery}.
+	 * <p>
+	 * In database partition mode, every database that supports tuple {@code IN} syntax does. The others, such as MSSQL
+	 * and Derby, keep a correlated {@code NOT EXISTS}.
+	 */
+	public boolean isUseUncorrelatedNotInForReferenceTargets() {
+		return isIncludePartitionIdInJoins()
+				&& !(myDialect instanceof SQLServerDialect)
+				&& !(myDialect instanceof DerbyDialect);
 	}
 
 	public void addJoin(DbTable theFromTable, DbTable theToTable, DbColumn[] theFromColumn, DbColumn[] theToColumn) {
