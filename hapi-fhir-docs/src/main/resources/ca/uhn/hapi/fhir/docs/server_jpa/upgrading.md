@@ -39,14 +39,16 @@ Which release to specify:
 
 * For a schema created with `hibernate.hbm2ddl.auto`, the version of the first HAPI FHIR server that ran against the database, also if later servers extended the schema with `hibernate.hbm2ddl.auto=update`. Hibernate adds new tables and columns, but does not apply the other changes of the migrations, such as dropped constraints or changed column types; with the first version as baseline, these migrations run.
 * For a schema created from a DDL script, the release of that script.
-* If you don't know the release, choose an older one rather than a newer one. With a release that is too old, migrations run whose changes the schema already contains, and most migrations detect this. With a release that is too new, changes are left out.
+* If the migrator had migrated the schema before and only the migration table was lost, specify the release up to which it was migrated. The migrations that complement the DDL script run again and bring the schema to the state of a fresh installation. On MS SQL Server, for example, this rebuilds the index `IDX_FORCEDID_TYPE_FID` on the legacy table `HFJ_FORCED_ID`.
+* If you don't know the release, both directions have a risk. With a release that is too new, changes are left out. With a release that is too old, migrations run whose changes the schema already contains; most of them detect this, but a few rewrite data (see below).
 
 Some migrations are not recorded as applied up front:
 
 * Migrations that complement the DDL script, i.e. those that also run when the migrator creates a new schema, run and are then recorded, as after a fresh installation.
 * Heavyweight migrations stay pending, as after any other migration. They only run with `--enable-heavyweight-migrations`.
 * Migrations that were added to a release after it had been released run, as a schema of that release may lack them. They check whether the schema already contains their change. A heavyweight one stays pending, as above.
-* If the migrator had migrated the schema before and only the migration table was lost, specify the release up to which it was migrated. The migrations that complement the DDL script run again and bring the schema to the state of a fresh installation. On MS SQL Server, for example, this rebuilds the index `IDX_FORCEDID_TYPE_FID` on the legacy table `HFJ_FORCED_ID`.
+
+All migrations after the baseline version run, also on data that newer servers wrote. A few of them rewrite data, as they did in every upgrade across their release: for example, 6.6.0 drops and re-adds the column `HFJ_REVINFO.REVTSTMP`, so the timestamps of the revisions recorded in `HFJ_REVINFO` are lost, and 7.4.0 sets `HFJ_RES_SEARCH_URL.PARTITION_ID` to -1 for all rows, which is wrong for rows that a partitioned server wrote later. Back up the database before migrating with `--baseline-version`, and check the migration log.
 
 The baseline is only needed once. As soon as a migration run has recorded it, also if a later migration of that run failed, a migration with `--baseline-version` fails, so remove the option. Do not use `--baseline-version` for an empty database: if no existing schema is found, the migration fails.
 

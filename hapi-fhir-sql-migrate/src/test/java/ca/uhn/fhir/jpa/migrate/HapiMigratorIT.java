@@ -124,9 +124,10 @@ class HapiMigratorIT {
 		MigrationResult outcome;
 
 		/*
-		 * Run the migrator for the first time. This should execute 2 tasks: the initial
-		 * schema initialization, and the task set to run even during initialization. Task
-		 * 2 should not run.
+		 * Run the migrator for the first time. On an empty database, it executes the schema
+		 * initialization and the task set to run even during initialization, and skips task 2.
+		 * A pre-created schema without migration history requires a baseline version, and then
+		 * the tasks after the baseline run.
 		 */
 		migrator = buildMigrator(taskList.toTaskArray());
 		if (thePreCreateSchema) {
@@ -240,7 +241,7 @@ class HapiMigratorIT {
 
 	/**
 	 * With an incomplete migration history, a baseline records the migrations that the table doesn't contain yet and
-	 * leaves the existing entries as they are.
+	 * leaves the existing entries of executed migrations as they are.
 	 */
 	@Test
 	void testBaseline_preCreatedSchemaWithUnrelatedMigrationHistory() {
@@ -248,7 +249,13 @@ class HapiMigratorIT {
 		for (String statement : SqlUtil.splitSqlFileIntoStatements(sql)) {
 			myJdbcTemplate.update(statement);
 		}
-		myMigrationStorageSvc.saveTask(new NopTask("5.5.0", "20240101.1"), 0, true);
+		// Executed, unlike the entries that a dry run of HAPI FHIR 8.4.0 to 9.0.x recorded, which a baseline replaces
+		myMigrationStorageSvc.saveTask(new NopTask("5.5.0", "20240101.1"), 5, true);
+		Integer existingPid = myMigrationStorageSvc.fetchRecordedMigrations().stream()
+				.filter(t -> "5.5.0.20240101.1".equals(t.getVersion()))
+				.findFirst()
+				.orElseThrow()
+				.getPid();
 
 		SchemaInitializationProvider schemaInitProvider = new SchemaInitializationProvider(
 			"A schema",
@@ -274,10 +281,12 @@ class HapiMigratorIT {
 		assertThat(myMigrationStorageSvc.fetchAppliedMigrationVersions())
 				.extracting(MigrationVersion::getVersion)
 				.containsExactlyInAnyOrder("5.5.0.20240101.1", "5.5.0.20250101.1", "5.5.0.20250101.2");
-		Integer entries = myJdbcTemplate.queryForObject(
-				"SELECT COUNT(*) FROM " + MIGRATION_TABLENAME + " WHERE \"version\" = '5.5.0.20240101.1'",
-				Integer.class);
-		assertThat(entries).isEqualTo(1);
+		List<HapiMigrationEntity> existingEntries = myMigrationStorageSvc.fetchRecordedMigrations().stream()
+				.filter(t -> "5.5.0.20240101.1".equals(t.getVersion()))
+				.toList();
+		assertThat(existingEntries).hasSize(1);
+		assertThat(existingEntries.get(0).getPid()).isEqualTo(existingPid);
+		assertThat(existingEntries.get(0).getResult()).isNull();
 	}
 
 	/**
