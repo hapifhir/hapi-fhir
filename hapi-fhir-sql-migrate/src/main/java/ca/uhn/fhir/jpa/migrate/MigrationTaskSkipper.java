@@ -45,6 +45,10 @@ public class MigrationTaskSkipper {
 				.map(s -> s.replace("'", ""))
 				.map(s -> s.replace("\"", ""))
 				.filter(StringUtils::isNotBlank)
+				// Same format as BaseTask#getMigrationVersion, which turns the underscores of e.g. 4_1_0.20191214.2
+				// into
+				// periods
+				.map(s -> s.replace('_', '.'))
 				.collect(Collectors.toSet());
 
 		for (BaseTask task : theTasks) {
