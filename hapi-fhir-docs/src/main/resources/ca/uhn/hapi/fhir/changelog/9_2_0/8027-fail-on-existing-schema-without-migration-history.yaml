@@ -11,4 +11,5 @@ title: "Since 8.4.0, migrating an existing database without migration history, e
   servers that migrate at startup, migrate such a schema like a fresh installation of the given version. For a
   server whose schema is always created from the DDL script of the current
   release, `SchemaMigrator#setExistingSchemaFromCurrentDdl` keeps the previous behaviour. Initializing an empty
-  database is unchanged. Thanks to Patrick Werner for the fix."
+  database is unchanged. A dry run no longer records any migration as applied; before, it recorded the migrations
+  that it skipped after initializing a schema. Thanks to Patrick Werner for the fix."

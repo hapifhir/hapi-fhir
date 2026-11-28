@@ -33,7 +33,7 @@ To migrate such a schema, run the migration once with `--baseline-version`, set 
 ./hapi-fhir-cli migrate-database --baseline-version 8.4.0 -d POSTGRES_9_4 -u "jdbc:postgresql://localhost:5432/hapi" -n "hapi" -p "..."
 ```
 
-The schema is then migrated like a fresh installation of that release: the migrations up to and including that release are recorded as applied, and the later ones run. Entries that the migration table already contains are left as they are.
+The schema is then migrated like a fresh installation of that release: the migrations up to and including that release are recorded as applied, and the later ones run. Entries that the migration table already contains are left as they are, except entries that a dry run of HAPI FHIR 8.4.0 to 9.0.x recorded without executing the migrations; these are replaced.
 
 Which release to specify:
 
@@ -45,6 +45,7 @@ Some migrations are not recorded as applied up front:
 
 * Migrations that complement the DDL script, i.e. those that also run when the migrator creates a new schema, run and are then recorded, as after a fresh installation.
 * Heavyweight migrations stay pending, as after any other migration. They only run with `--enable-heavyweight-migrations`.
+* Migrations that were added to a release after it had been released run, as a schema of that release may lack them. They check whether the schema already contains their change.
 * If the migrator had migrated the schema before and only the migration table was lost, specify the release up to which it was migrated. The migrations that complement the DDL script run again and bring the schema to the state of a fresh installation. On MS SQL Server, for example, this rebuilds the index `IDX_FORCEDID_TYPE_FID` on the legacy table `HFJ_FORCED_ID`.
 
 The baseline is only needed once. As soon as a migration run has recorded it, also if a later migration of that run failed, a migration with `--baseline-version` fails, so remove the option. Do not use `--baseline-version` for an empty database: if no existing schema is found, the migration fails.
