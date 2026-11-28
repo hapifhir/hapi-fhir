@@ -21,6 +21,7 @@ package ca.uhn.fhir.jpa.migrate;
 
 import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.jpa.migrate.dao.HapiMigrationDao;
+import ca.uhn.fhir.jpa.migrate.entity.HapiMigrationEntity;
 import ca.uhn.fhir.jpa.migrate.taskdef.BaseTask;
 import ca.uhn.fhir.jpa.migrate.taskdef.InitializeSchemaTask;
 import ca.uhn.fhir.jpa.migrate.tasks.api.TaskFlagEnum;
@@ -38,8 +39,10 @@ import org.slf4j.LoggerFactory;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
@@ -276,13 +279,13 @@ public class HapiMigrator {
 		// Check the baseline version first, so that a typo is reported before any problem with the database
 		Predicate<BaseTask> upToBaseline = baselineRequested ? newUpToBaselinePredicate(myBaselineVersion) : t -> false;
 
-		Set<String> tableNames = JdbcUtils.getTableNames(theConnectionProperties);
 		// Only these tasks can mark the schema as initialized, which makes the migrator record all later migrations as
-		// applied without executing them
+		// applied without executing them. A task skipped with --skip-versions does nothing, so it can't.
 		List<InitializeSchemaTask> rootTasks = new ArrayList<>();
 		for (BaseTask next : myTaskList) {
 			if (next instanceof InitializeSchemaTask initializeSchemaTask
-					&& canInitializeSchema(initializeSchemaTask)) {
+					&& canInitializeSchema(initializeSchemaTask)
+					&& !initializeSchemaTask.isDoNothing()) {
 				rootTasks.add(initializeSchemaTask);
 			}
 		}
@@ -300,12 +303,15 @@ public class HapiMigrator {
 			return theAppliedMigrationVersions;
 		}
 		InitializeSchemaTask rootTask = rootTasks.get(0);
-		boolean schemaExists = hasIndicatorTable(rootTask, tableNames);
+		MigrationVersion rootVersion = MigrationVersion.fromVersion(rootTask.getMigrationVersion());
 		// The migration history only tells which migrations the schema contains if it records how the schema was
 		// created. This is missing if the migration table is empty, or if it only contains other entries.
-		boolean schemaInitializationRecorded =
-				theAppliedMigrationVersions.contains(MigrationVersion.fromVersion(rootTask.getMigrationVersion()));
+		boolean schemaInitializationRecorded = theAppliedMigrationVersions.contains(rootVersion);
+		if (schemaInitializationRecorded && !baselineRequested) {
+			return theAppliedMigrationVersions;
+		}
 
+		boolean schemaExists = hasIndicatorTable(rootTask, JdbcUtils.getTableNames(theConnectionProperties));
 		if (baselineRequested && !schemaExists) {
 			throw new HapiMigrationException(Msg.code(9901) + "Baseline version '" + myBaselineVersion
 					+ "' was specified, but no existing HAPI FHIR schema was found. Check the database URL and "
@@ -320,6 +326,17 @@ public class HapiMigrator {
 			return theAppliedMigrationVersions;
 		}
 
+		// The schema exists, but the migration history doesn't record its creation
+		List<HapiMigrationEntity> recordedMigrations = myHapiMigrationStorageSvc.fetchRecordedMigrations();
+		boolean schemaInitializationFailed = recordedMigrations.stream()
+				.anyMatch(t -> t.getVersion() != null
+						&& rootVersion.equals(MigrationVersion.fromVersion(t.getVersion()))
+						&& !Boolean.TRUE.equals(t.getSuccess()));
+		if (schemaInitializationFailed) {
+			throw new HapiMigrationException(Msg.code(9905) + "The initialization of the HAPI FHIR schema (migration "
+					+ rootTask.getMigrationVersion() + ") failed in an earlier migration run, so the schema may be "
+					+ "incomplete. Drop the schema and migrate again, or restore a backup.");
+		}
 		if (!baselineRequested) {
 			if (myExistingSchemaFromCurrentDdl) {
 				return theAppliedMigrationVersions;
@@ -335,11 +352,28 @@ public class HapiMigrator {
 					+ "schema that is always created from the DDL script of this version.");
 		}
 
-		Set<MigrationVersion> recordedVersions = theAppliedMigrationVersions;
+		// Without the schema initialization in the history, entries of this migrator's regular migrations that were
+		// recorded without being executed come from a dry run of HAPI FHIR 8.4.0 to 9.0.x, which recorded the
+		// migrations it skipped. They are replaced like the missing history.
+		Map<MigrationVersion, BaseTask> tasksByVersion = getTasksByVersion();
+		List<HapiMigrationEntity> entriesToReplace = new ArrayList<>();
+		for (HapiMigrationEntity next : recordedMigrations) {
+			BaseTask task = next.getVersion() != null
+					? tasksByVersion.get(MigrationVersion.fromVersion(next.getVersion()))
+					: null;
+			if (task != null
+					&& Boolean.TRUE.equals(next.getSuccess())
+					&& !task.hasFlag(TaskFlagEnum.RUN_DURING_SCHEMA_INITIALIZATION)
+					&& isRecordedWithoutExecution(next)) {
+				entriesToReplace.add(next);
+			}
+		}
+		Set<MigrationVersion> recordedVersions = getSuccessfulVersions(recordedMigrations, entriesToReplace);
 
 		List<BaseTask> baselinedTasks = new ArrayList<>();
 		int ddlComplementingTasks = 0;
 		int heavyweightTasks = 0;
+		int tasksAddedAfterRelease = 0;
 		MigrationVersion lastBaselinedVersion = null;
 		for (BaseTask next : myTaskList) {
 			MigrationVersion version = MigrationVersion.fromVersion(next.getMigrationVersion());
@@ -367,6 +401,10 @@ public class HapiMigrator {
 				// These tasks only run with --enable-heavyweight-migrations. As after any other migration run, they
 				// stay pending, so a later run with that option can still apply them.
 				heavyweightTasks++;
+			} else if (next.hasFlag(TaskFlagEnum.RUN_DURING_BASELINE)) {
+				// This task was added to its version after that version had been released, so the schema may lack its
+				// change. It checks whether the change already exists, so it runs.
+				tasksAddedAfterRelease++;
 			} else {
 				baselinedTasks.add(next);
 				if (lastBaselinedVersion == null || version.compareTo(lastBaselinedVersion) > 0) {
@@ -377,25 +415,73 @@ public class HapiMigrator {
 
 		if (!isDryRun()) {
 			// All or nothing, so that an interrupted run leaves the migration history as it was
-			theConnectionProperties
-					.getTxTemplate()
-					.executeWithoutResult(t -> baselinedTasks.forEach(myHapiMigrationStorageSvc::saveTaskAsBaselined));
+			theConnectionProperties.getTxTemplate().executeWithoutResult(t -> {
+				if (!entriesToReplace.isEmpty()) {
+					myHapiMigrationStorageSvc.deleteRecordedMigrations(entriesToReplace);
+				}
+				baselinedTasks.forEach(myHapiMigrationStorageSvc::saveTaskAsBaselined);
+			});
+		}
+		if (!entriesToReplace.isEmpty()) {
+			ourLog.info(
+					"{} {} entries of migrations that were recorded without being executed, e.g. by a dry run",
+					isDryRun() ? "Dry run: would replace" : "Replaced",
+					entriesToReplace.size());
 		}
 		ourLog.info(
 				"{} {} migration tasks as baselined (baseline version {}, last migration up to that version {}). Not "
 						+ "baselined, as after a fresh installation of that version: {} tasks that complement the DDL "
-						+ "script, which are executed (those for other databases are recorded as not applicable), and "
-						+ "{} heavyweight tasks, which stay pending unless heavyweight migrations are enabled.",
+						+ "script, which are executed (those for other databases are recorded as not applicable), {} "
+						+ "tasks that were added to their version after it was released, which are executed and detect "
+						+ "whether their change already exists, and {} heavyweight tasks, which stay pending unless "
+						+ "heavyweight migrations are enabled.",
 				isDryRun() ? "Dry run: would record" : "Recorded",
 				baselinedTasks.size(),
 				myBaselineVersion,
 				lastBaselinedVersion != null ? lastBaselinedVersion.getVersion() : "-",
 				ddlComplementingTasks,
+				tasksAddedAfterRelease,
 				heavyweightTasks);
 
 		Set<MigrationVersion> retVal = new HashSet<>(recordedVersions);
 		for (BaseTask next : baselinedTasks) {
 			retVal.add(MigrationVersion.fromVersion(next.getMigrationVersion()));
+		}
+		return retVal;
+	}
+
+	/**
+	 * @return whether the migration was recorded without being executed, as the migrator does for the migrations it
+	 * 	skips after initializing a schema
+	 */
+	private static boolean isRecordedWithoutExecution(HapiMigrationEntity theEntry) {
+		return theEntry.getResult() == null && Integer.valueOf(0).equals(theEntry.getExecutionTime());
+	}
+
+	/**
+	 * @return the versions of the successful entries, except those of the excluded entries
+	 */
+	private static Set<MigrationVersion> getSuccessfulVersions(
+			List<HapiMigrationEntity> theEntries, List<HapiMigrationEntity> theExcludedEntries) {
+		Set<Integer> excludedPids = new HashSet<>();
+		for (HapiMigrationEntity next : theExcludedEntries) {
+			excludedPids.add(next.getPid());
+		}
+		Set<MigrationVersion> retVal = new HashSet<>();
+		for (HapiMigrationEntity next : theEntries) {
+			if (next.getVersion() != null
+					&& Boolean.TRUE.equals(next.getSuccess())
+					&& !excludedPids.contains(next.getPid())) {
+				retVal.add(MigrationVersion.fromVersion(next.getVersion()));
+			}
+		}
+		return retVal;
+	}
+
+	private Map<MigrationVersion, BaseTask> getTasksByVersion() {
+		Map<MigrationVersion, BaseTask> retVal = new HashMap<>();
+		for (BaseTask next : myTaskList) {
+			retVal.put(MigrationVersion.fromVersion(next.getMigrationVersion()), next);
 		}
 		return retVal;
 	}
@@ -426,7 +512,7 @@ public class HapiMigrator {
 			baselineRelease = baselineVersion.replaceFirst("^(\\d+\\.\\d+\\.\\d+)\\..*$", "$1");
 		} else {
 			throw new HapiMigrationException(
-					Msg.code(2962) + "Invalid baseline version '" + theBaselineVersion
+					Msg.code(9904) + "Invalid baseline version '" + theBaselineVersion
 							+ "'. Expected a product version (e.g. 8.4.0) or a full migration version (e.g. 8.4.0.20250515.2).");
 		}
 
@@ -498,7 +584,8 @@ public class HapiMigrator {
 	}
 
 	private void recordTaskAsCompletedIfNotDryRun(BaseTask theNext, long theExecutionMillis, boolean theSuccess) {
-		if (!theNext.isDryRun()) {
+		// The migrator's setting, since a task that is skipped after initializing the schema never gets it
+		if (!isDryRun()) {
 			myHapiMigrationStorageSvc.saveTask(theNext, Math.toIntExact(theExecutionMillis), theSuccess);
 		}
 	}

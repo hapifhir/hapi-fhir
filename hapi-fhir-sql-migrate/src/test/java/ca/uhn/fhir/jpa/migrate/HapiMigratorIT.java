@@ -2,6 +2,7 @@ package ca.uhn.fhir.jpa.migrate;
 
 import ca.uhn.fhir.interceptor.api.HookParams;
 import ca.uhn.fhir.jpa.migrate.dao.HapiMigrationDao;
+import ca.uhn.fhir.jpa.migrate.entity.HapiMigrationEntity;
 import ca.uhn.fhir.jpa.migrate.taskdef.BaseTask;
 import ca.uhn.fhir.jpa.migrate.taskdef.ColumnTypeEnum;
 import ca.uhn.fhir.jpa.migrate.taskdef.NopTask;
@@ -341,6 +342,125 @@ class HapiMigratorIT {
 		assertThatThrownBy(migrator::migrate)
 				.isInstanceOf(HapiMigrationException.class)
 				.hasMessageContaining("Remove the baseline version");
+	}
+
+	/**
+	 * A migration that was added to its version after that version had been released may be missing from a schema of
+	 * that version, so a baseline runs it.
+	 */
+	@Test
+	void testBaseline_taskAddedAfterRelease_isExecuted() {
+		MigrationTaskList taskList = createExistingSchemaTasks();
+		taskList.toTaskArray()[1].addFlag(TaskFlagEnum.RUN_DURING_BASELINE);
+
+		HapiMigrator migrator = buildMigrator(taskList.toTaskArray());
+		migrator.setBaselineVersion("5.5.0");
+		MigrationResult outcome = migrator.migrate();
+
+		assertThat(toTaskVersionList(outcome)).as(toTaskStatementDescriptions(outcome)).containsExactly("20250101.2");
+	}
+
+	/**
+	 * A dry run doesn't record anything, also not the migrations that it skips after initializing the schema.
+	 */
+	@Test
+	void testDryRun_emptyDatabase_recordsNothing() {
+		SchemaInitializationProvider schemaInitProvider = new SchemaInitializationProvider(
+			"A schema",
+			"/hapi-migrator-it-init-schema",
+			"HFJ_RES_REINDEX_JOB",
+			true
+		);
+		MigrationTaskList taskList = new MigrationTaskList();
+		Builder version = HapiMigrationStorageSvcTest.forVersion(taskList);
+		version.initializeSchema("20250101.1", schemaInitProvider);
+		version.addTableByColumns("20250101.2", TABLE_NAME_NON_SCHEMA_INIT, "PID")
+				.addColumn("PID")
+				.nonNullable()
+				.type(ColumnTypeEnum.LONG);
+
+		HapiMigrator migrator = buildMigrator(taskList.toTaskArray());
+		migrator.setDryRun(true);
+		migrator.migrate();
+
+		assertThat(myMigrationStorageSvc.fetchAppliedMigrationVersions()).isEmpty();
+	}
+
+	/**
+	 * Without the schema initialization in the history, entries of migrations that were recorded without being
+	 * executed come from a dry run of HAPI FHIR 8.4.0 to 9.0.x. A baseline replaces them, so the later ones run.
+	 */
+	@Test
+	void testBaseline_entriesOfEarlierDryRun_areReplaced() {
+		MigrationTaskList taskList = createExistingSchemaTasks();
+		NopTask laterTask = new NopTask("6.0.0", "20250201.1");
+		taskList.add(laterTask);
+		myMigrationStorageSvc.saveTask(taskList.toTaskArray()[1], 0, true);
+		myMigrationStorageSvc.saveTask(laterTask, 0, true);
+
+		HapiMigrator migrator = buildMigrator(taskList.toTaskArray());
+		migrator.setBaselineVersion("5.5.0");
+		MigrationResult outcome = migrator.migrate();
+
+		assertThat(outcome.succeededTasks).extracting(BaseTask::getMigrationVersion).containsExactly("6.0.0.20250201.1");
+		assertThat(myMigrationStorageSvc.fetchRecordedMigrations())
+				.filteredOn(t -> t.getVersion() != null)
+				.extracting(HapiMigrationEntity::getVersion)
+				.containsExactlyInAnyOrder("5.5.0.20250101.1", "5.5.0.20250101.2", "6.0.0.20250201.1");
+	}
+
+	/**
+	 * If the schema initialization failed in an earlier run, the schema may be incomplete, which a baseline can't fix.
+	 */
+	@Test
+	void testExistingSchema_failedSchemaInitialization_isReported() {
+		MigrationTaskList taskList = createExistingSchemaTasks();
+		myMigrationStorageSvc.saveTask(taskList.toTaskArray()[0], 5, false);
+
+		HapiMigrator migrator = buildMigrator(taskList.toTaskArray());
+		migrator.setBaselineVersion("5.5.0");
+		assertThatThrownBy(migrator::migrate)
+				.isInstanceOf(HapiMigrationException.class)
+				.hasMessageContaining("failed in an earlier migration run");
+	}
+
+	/**
+	 * A schema initialization skipped with --skip-versions does nothing, so it can't skip the later migrations, and the
+	 * existing schema is migrated as before.
+	 */
+	@Test
+	void testExistingSchema_skippedSchemaInitialization_migratesAsBefore() {
+		MigrationTaskList taskList = createExistingSchemaTasks();
+		taskList.toTaskArray()[0].addFlag(TaskFlagEnum.DO_NOTHING);
+
+		MigrationResult outcome = buildMigrator(taskList.toTaskArray()).migrate();
+
+		assertThat(toTaskVersionList(outcome)).as(toTaskStatementDescriptions(outcome)).containsExactly("20250101.2");
+	}
+
+	/**
+	 * Creates the schema SQL and returns the tasks: the schema initialization 5.5.0.20250101.1 and a regular migration
+	 * 5.5.0.20250101.2 that creates a table.
+	 */
+	private MigrationTaskList createExistingSchemaTasks() {
+		String sql = ClasspathUtil.loadResource("/hapi-migrator-it-init-schema/h2.sql");
+		for (String statement : SqlUtil.splitSqlFileIntoStatements(sql)) {
+			myJdbcTemplate.update(statement);
+		}
+		SchemaInitializationProvider schemaInitProvider = new SchemaInitializationProvider(
+			"A schema",
+			"/hapi-migrator-it-init-schema",
+			"HFJ_RES_REINDEX_JOB",
+			true
+		);
+		MigrationTaskList taskList = new MigrationTaskList();
+		Builder version = HapiMigrationStorageSvcTest.forVersion(taskList);
+		version.initializeSchema("20250101.1", schemaInitProvider);
+		version.addTableByColumns("20250101.2", TABLE_NAME_NON_SCHEMA_INIT, "PID")
+				.addColumn("PID")
+				.nonNullable()
+				.type(ColumnTypeEnum.LONG);
+		return taskList;
 	}
 
 	/**

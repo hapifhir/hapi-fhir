@@ -27,6 +27,7 @@ import ca.uhn.fhir.jpa.migrate.taskdef.MigrationTaskExecutionResultEnum;
 import jakarta.annotation.Nonnull;
 import org.flywaydb.core.api.MigrationVersion;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
@@ -62,6 +63,24 @@ public class HapiMigrationStorageSvc {
 	@Nonnull
 	public Set<MigrationVersion> fetchAppliedMigrationVersions() {
 		return myHapiMigrationDao.fetchSuccessfulMigrationVersions();
+	}
+
+	/**
+	 * @return all entries of the migration table except the record that the table was created
+	 */
+	@Nonnull
+	public List<HapiMigrationEntity> fetchRecordedMigrations() {
+		return myHapiMigrationDao.findAll();
+	}
+
+	/**
+	 * Deletes the given entries of the migration table
+	 *
+	 * @return the number of deleted entries
+	 */
+	public int deleteRecordedMigrations(@Nonnull List<HapiMigrationEntity> theEntries) {
+		return myHapiMigrationDao.deleteByInstalledRanks(
+				theEntries.stream().map(HapiMigrationEntity::getPid).toList());
 	}
 
 	/**

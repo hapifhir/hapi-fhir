@@ -40,6 +40,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import javax.sql.DataSource;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -151,6 +152,9 @@ public class HapiFhirJpaMigrationTasksTest {
 		assertThat(outcome.succeededTasks.size()).isGreaterThan(1);
 		assertThat(new ArrayList<>(JdbcUtils.getColumnNames(myConnection, "BT2_WORK_CHUNK"))).asList()
 			.contains("LAST_HEARTBEAT");
+		// Filed under 7.0.0, but released only in 7.4.0, so a 7.2.0 schema lacks them
+		assertThat(new ArrayList<>(JdbcUtils.getColumnNames(myConnection, "BT2_WORK_CHUNK"))).asList()
+			.contains("NEXT_POLL_TIME", "POLL_ATTEMPTS");
 
 		// The migration history now exists, so a second run (without a baseline version) has nothing to do
 		migrator.setBaselineVersion(null);
@@ -161,8 +165,9 @@ public class HapiFhirJpaMigrationTasksTest {
 
 	/**
 	 * A schema created by running the DDL script of this release by hand, then migrated once with this release as
-	 * baseline version, gets the same migrations executed as an empty database (only the tasks that complement the
-	 * DDL script), and the same migration history: the heavyweight tasks stay pending in both cases.
+	 * baseline version, gets the same migration history as an empty database: the heavyweight tasks stay pending in
+	 * both cases. Executed are the tasks that complement the DDL script, as for an empty database, and the tasks that
+	 * were added to their version after it was released, which detect that their change already exists.
 	 */
 	@Test
 	void testMigrate_SchemaCreatedFromDdl_CurrentReleaseAsBaseline() throws SQLException {
@@ -189,16 +194,17 @@ public class HapiFhirJpaMigrationTasksTest {
 		migrator.setBaselineVersion(VersionEnum.latestVersion().getVersionedDocsSlug());
 		MigrationResult outcome = migrator.migrate();
 
-		List<String> ddlComplementingTasks = taskList.stream()
+		List<String> executedTasks = taskList.stream()
 			.filter(t -> !(t instanceof InitializeSchemaTask))
-			.filter(t -> t.hasFlag(TaskFlagEnum.RUN_DURING_SCHEMA_INITIALIZATION))
+			.filter(t -> t.hasFlag(TaskFlagEnum.RUN_DURING_SCHEMA_INITIALIZATION)
+				|| t.hasFlag(TaskFlagEnum.RUN_DURING_BASELINE))
 			.filter(t -> !t.isHeavyweightSkippableTask())
 			.map(BaseTask::getMigrationVersion)
 			.toList();
-		assertThat(ddlComplementingTasks).asList().isNotEmpty();
+		assertThat(executedTasks).asList().isNotEmpty();
 		assertThat(outcome.failedTasks).asList().isEmpty();
 		assertThat(outcome.succeededTasks.stream().map(BaseTask::getMigrationVersion).toList()).asList()
-			.containsExactlyElementsOf(ddlComplementingTasks);
+			.containsExactlyElementsOf(executedTasks);
 
 		List<MigrationVersion> heavyweightTasks = taskList.stream()
 			.filter(BaseTask::isHeavyweightSkippableTask)
@@ -269,6 +275,24 @@ public class HapiFhirJpaMigrationTasksTest {
 		// The setting can stay: with migration history, it has no effect
 		MigrationResult secondOutcome = migrator.migrate();
 		assertThat(secondOutcome.succeededTasks).asList().isEmpty();
+	}
+
+	/**
+	 * Every migration that was added to its version after that version had been released exists and is flagged, so a
+	 * baseline runs it.
+	 */
+	@Test
+	void testMigrationsAddedAfterRelease_areFlagged() {
+		List<BaseTask> tasks = Arrays.asList(
+			new HapiFhirJpaMigrationTasks(Collections.emptySet()).getAllTasks(VersionEnum.values()).toTaskArray());
+
+		assertThat(tasks.stream()
+				.filter(t -> t.hasFlag(TaskFlagEnum.RUN_DURING_BASELINE))
+				.map(t -> MigrationVersion.fromVersion(t.getMigrationVersion()))
+				.collect(Collectors.toSet()))
+			.isEqualTo(HapiFhirJpaMigrationTasks.MIGRATIONS_ADDED_AFTER_RELEASE.stream()
+				.map(MigrationVersion::fromVersion)
+				.collect(Collectors.toSet()));
 	}
 
 	/**

@@ -26,6 +26,7 @@ import ca.uhn.fhir.jpa.entity.Search;
 import ca.uhn.fhir.jpa.entity.TermCodeSystemVersion;
 import ca.uhn.fhir.jpa.migrate.DriverTypeEnum;
 import ca.uhn.fhir.jpa.migrate.taskdef.ArbitrarySqlTask;
+import ca.uhn.fhir.jpa.migrate.taskdef.BaseTask;
 import ca.uhn.fhir.jpa.migrate.taskdef.CalculateHashesTask;
 import ca.uhn.fhir.jpa.migrate.taskdef.CalculateOrdinalDatesTask;
 import ca.uhn.fhir.jpa.migrate.taskdef.ColumnTypeEnum;
@@ -51,6 +52,7 @@ import ca.uhn.fhir.jpa.model.entity.SearchParamPresentEntity;
 import ca.uhn.fhir.jpa.model.entity.StorageSettings;
 import ca.uhn.fhir.util.ClasspathUtil;
 import ca.uhn.fhir.util.VersionEnum;
+import org.flywaydb.core.api.MigrationVersion;
 import org.intellij.lang.annotations.Language;
 
 import java.util.Arrays;
@@ -136,6 +138,89 @@ public class HapiFhirJpaMigrationTasks extends BaseMigrationTasks<VersionEnum> {
 		init880();
 		init8_10_0();
 		init8_12_0();
+
+		flagMigrationsAddedAfterRelease();
+	}
+
+	/**
+	 * Migrations that were added to a version after that version had been released, determined by comparing the
+	 * migrations of each release tag from 5.0.0 to 9.0.0 with this class. A schema created by such a version may lack
+	 * them, so a baseline version runs them instead of recording them as applied (see
+	 * {@link TaskFlagEnum#RUN_DURING_BASELINE}). All of them detect whether their change already exists. When adding a
+	 * migration to a version that has already been released, add it here.
+	 */
+	static final List<String> MIGRATIONS_ADDED_AFTER_RELEASE = List.of(
+			// 5.0.1, released in 5.1.0
+			"5.0.1.20200517.1",
+			"5.0.1.20200517.2",
+			"5.0.1.20200517.3",
+			"5.0.1.20200517.4",
+			"5.0.1.20200517.5",
+			// 5.1.0, released in 5.2.0
+			"5.1.0.20200910.1",
+			"5.1.0.20200910.2",
+			"5.1.0.20200910.3",
+			"5.1.0.20200923.1",
+			"5.1.0.20200923.2",
+			"5.1.0.20200923.3",
+			"5.1.0.20200923.4",
+			"5.1.0.20201028.1",
+			"5.1.0.20201028.2",
+			"5.1.0.20201028.3",
+			// 5.2.0, released in 5.3.0
+			"5.2.0.20201029.1",
+			"5.2.0.20201029.2",
+			"5.2.0.20201029.3",
+			// 5.5.0, released in 5.6.0
+			"5.5.0.20210908.1",
+			"5.5.0.20210915.1",
+			"5.5.0.20211003.1",
+			"5.5.0.20211003.2",
+			"5.5.0.20211003.3",
+			// 5.7.0, released in 6.0.0
+			"5.7.0.20220324.1",
+			"5.7.0.20220324.2",
+			// 6.0.0, released in 6.1.0
+			"6.0.0.20220613.1",
+			// 6.2.0, released in 6.2.5
+			"6.2.0.20230110.1",
+			"6.2.0.20230110.2",
+			// 6.2.0, released in 6.4.3 to 6.4.6 and from 7.0.1
+			"6.2.0.20230397.1",
+			"6.2.0.20230397.2",
+			// 6.3.0, released in 6.4.5
+			"6.3.0.20230503.1",
+			// 6.6.0, released in 6.10.0
+			"6.6.0.20230315.1",
+			// 6.8.0, released in 6.8.7, 6.8.8 and from 7.2.0
+			"6.8.0.20240227.1",
+			"6.8.0.20240227.2",
+			"6.8.0.20240227.3",
+			"6.8.0.20240227.4",
+			"6.8.0.20240227.5",
+			"6.8.0.20240227.6",
+			"6.8.0.20240227.7",
+			// 7.0.0, released in 7.4.0
+			"7.0.0.20240321.1",
+			"7.0.0.20240322.1",
+			"7.0.0.20240322.2",
+			// 7.6.0, released in 7.6.1
+			"7.6.0.20241102.10",
+			"7.6.0.20241102.20",
+			// 8.2.0, released in 8.4.0
+			"8.2.0.20250625.01",
+			// 8.8.0, released in 8.8.2
+			"8.8.0.20260407.60");
+
+	private void flagMigrationsAddedAfterRelease() {
+		Set<MigrationVersion> versions = MIGRATIONS_ADDED_AFTER_RELEASE.stream()
+				.map(MigrationVersion::fromVersion)
+				.collect(Collectors.toSet());
+		for (BaseTask next : getAllTasks(VersionEnum.values())) {
+			if (versions.contains(MigrationVersion.fromVersion(next.getMigrationVersion()))) {
+				next.addFlag(TaskFlagEnum.RUN_DURING_BASELINE);
+			}
+		}
 	}
 
 	protected void init8_12_0() {
