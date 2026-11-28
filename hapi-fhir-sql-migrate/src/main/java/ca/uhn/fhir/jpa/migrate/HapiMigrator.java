@@ -407,9 +407,11 @@ public class HapiMigrator {
 
 		List<HapiMigrationEntity> entriesToReplace;
 		if (schemaInitializationRecorded) {
-			// The run that recorded the migrations without executing them is replaced. The entries of other runs,
-			// which executed their migrations, are kept.
-			entriesToReplace = runThatSkipped;
+			// The run that recorded the migrations without executing them is replaced, together with this migrator's
+			// entries of later runs. Otherwise the skipped migrations would execute after the newer migrations that
+			// those runs executed, and could undo their changes, e.g. shrink a column again. As for a schema without
+			// migration history, all migrations after the baseline version then run in order.
+			entriesToReplace = getEntriesFromRunOn(runThatSkipped, recordedMigrations);
 		} else {
 			// Without the schema initialization in the history, entries of this migrator's regular migrations that
 			// were recorded without being executed come from a dry run of HAPI FHIR 8.4.0 to 9.0.x, which recorded
@@ -485,10 +487,11 @@ public class HapiMigrator {
 		if (schemaInitializationRecorded) {
 			ourLog.info(
 					"{} {} entries of the migration run that recorded the migrations without executing them "
-							+ "(installed_by {})",
+							+ "(installed_by {}) and of later migration runs",
 					isDryRun() ? "Dry run: would replace" : "Replaced",
 					entriesToReplace.size(),
-					entriesToReplace.get(0).getInstalledBy());
+					// The schema initialization of that run, as the other entries aren't sorted
+					runThatSkipped.get(0).getInstalledBy());
 		} else if (!entriesToReplace.isEmpty()) {
 			ourLog.info(
 					"{} {} entries of migrations that were recorded without being executed, e.g. by a dry run",
@@ -527,7 +530,7 @@ public class HapiMigrator {
 	 * <p>
 	 * The run ends where the entries of another version of the migrator start (installed_by), or at the first regular
 	 * migration that was executed or failed, which a later run executed whose version records the same installed_by
-	 * (a patch release records a later version, e.g. 8.6.1 records V8_8_0 like 8.8.0). A run that executed the
+	 * (a patch release can record a later version, e.g. 8.10.1 records V8_12_0 like 8.12.0). A run that executed the
 	 * migrations, as earlier versions did, therefore ends at its first regular migration, which accessed the database
 	 * and so normally has a result or took at least a millisecond, and is not reported. A schema created from the DDL
 	 * script of the
@@ -562,12 +565,10 @@ public class HapiMigrator {
 		retVal.add(entries.get(rootIndex));
 		int regularMigrations = 0;
 
-		// The entries of a dry run right before the run
+		// The entries of a dry run right before the run, also of another version: every run records the schema
+		// initialization first, so this migrator's entries before it were recorded by a dry run
 		for (int i = rootIndex - 1; i >= 0; i--) {
 			HapiMigrationEntity next = entries.get(i);
-			if (!Objects.equals(next.getInstalledBy(), installedBy)) {
-				break;
-			}
 			BaseTask task = tasksByVersion.get(MigrationVersion.fromVersion(next.getVersion()));
 			if (task == null) {
 				// Another migrator's entry
@@ -620,6 +621,25 @@ public class HapiMigrator {
 		// The migration table has a result column since 8.0.0. Without any result, the run is older: from 7.4.0 on, a
 		// fresh installation recorded the migrations after creating the schema like this too, which is correct.
 		return regularMigrations > 0 && anyResult ? retVal : List.of();
+	}
+
+	/**
+	 * @return this migrator's entries from the first entry of the run on, by installed_rank
+	 */
+	private List<HapiMigrationEntity> getEntriesFromRunOn(
+			List<HapiMigrationEntity> theRun, List<HapiMigrationEntity> theRecordedMigrations) {
+		int firstPid =
+				theRun.stream().mapToInt(HapiMigrationEntity::getPid).min().orElseThrow();
+		Map<MigrationVersion, BaseTask> tasksByVersion = getTasksByVersion();
+		List<HapiMigrationEntity> retVal = new ArrayList<>();
+		for (HapiMigrationEntity next : theRecordedMigrations) {
+			if (next.getVersion() != null
+					&& next.getPid() >= firstPid
+					&& tasksByVersion.containsKey(MigrationVersion.fromVersion(next.getVersion()))) {
+				retVal.add(next);
+			}
+		}
+		return retVal;
 	}
 
 	/**

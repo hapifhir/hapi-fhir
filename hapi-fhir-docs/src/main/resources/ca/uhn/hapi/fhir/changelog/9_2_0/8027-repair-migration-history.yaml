@@ -5,5 +5,5 @@ title: "HAPI FHIR 8.4.0 to 9.0.x recorded all migrations as applied without exec
   already existed when the migrator first ran against a database without migration history, e.g. a schema
   created by `hibernate.hbm2ddl.auto` in the JPA server starter. The migrator now detects such a migration
   history and logs a warning. Running the migration once with `--baseline-version`, set to the version that
-  created the schema, repairs the database: the entries that were recorded without executing the migrations
-  are replaced, and the missing migrations run."
+  created the schema, repairs the database: the migration history from that run on is replaced, and all
+  migrations after that version run in order."

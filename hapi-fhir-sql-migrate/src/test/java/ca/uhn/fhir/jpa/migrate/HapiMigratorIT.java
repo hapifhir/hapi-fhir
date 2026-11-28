@@ -44,7 +44,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
-import static org.assertj.core.api.Assertions.tuple;
 
 @SuppressWarnings("SqlDialectInspection")
 class HapiMigratorIT {
@@ -608,6 +607,7 @@ class HapiMigratorIT {
 	@ValueSource(strings = {"\"result\" = 'APPLIED'", "\"execution_time\" = 5"})
 	void testHistoryOfRunThatExecutedMigrations_isNotDetected(String theExecutedEntry) {
 		MigrationTaskList taskList = createSchemaAndHistoryOfReleaseThatSkippedAllMigrations("V8_6_0");
+		assertRunThatSkippedAllMigrationsIsReported(taskList);
 		myJdbcTemplate.update("UPDATE " + MIGRATION_TABLENAME + " SET " + theExecutedEntry
 				+ " WHERE \"version\" = '5.5.0.20250101.2'");
 
@@ -651,11 +651,12 @@ class HapiMigratorIT {
 	}
 
 	/**
-	 * Only the entries that the release recorded without executing the migrations are replaced. Entries of later runs,
-	 * which executed their migrations, are kept, so those migrations don't run again.
+	 * This migrator's entries of later runs are replaced too, so that the migrations that were recorded without being
+	 * executed don't run after newer ones: all migrations after the baseline version run in version order, also those
+	 * that a later run had already executed.
 	 */
 	@Test
-	void testHistoryOfReleaseThatSkippedAllMigrations_baseline_keepsEntriesOfLaterRuns() {
+	void testHistoryOfReleaseThatSkippedAllMigrations_baseline_replacesEntriesOfLaterRuns() {
 		MigrationTaskList taskList = createSchemaAndHistoryOfReleaseThatSkippedAllMigrations("V8_4_0");
 		NopTask laterTask = new NopTask("6.0.0", "20250301.1");
 		taskList.add(laterTask);
@@ -670,32 +671,32 @@ class HapiMigratorIT {
 
 		assertThat(outcome.succeededTasks)
 				.extracting(BaseTask::getMigrationVersion)
-				.containsExactly("5.5.0.20250101.3", "6.0.0.20250201.1");
+				.containsExactly("5.5.0.20250101.3", "6.0.0.20250201.1", "6.0.0.20250301.1");
 		assertThat(myMigrationStorageSvc.fetchRecordedMigrations())
 				.filteredOn(t -> "6.0.0.20250301.1".equals(t.getVersion()))
-				.extracting(HapiMigrationEntity::getInstalledBy, HapiMigrationEntity::getResult)
-				.containsExactly(tuple("V8_10_0", "APPLIED"));
+				.extracting(HapiMigrationEntity::getInstalledBy)
+				.doesNotContain("V8_10_0");
 	}
 
 	/**
-	 * A later run whose version records the same installed_by, e.g. 8.8.0 after 8.6.1, which records V8_8_0 too, ends
-	 * the run that skipped all migrations at its first executed or failed migration. That run is still reported, and a
-	 * baseline only replaces its entries.
+	 * A later run whose version records the same installed_by, e.g. 8.12.0 after 8.10.1, which records V8_12_0 too,
+	 * ends the run that skipped all migrations at its first executed or failed migration, so that run is still
+	 * reported. A baseline replaces it together with the later entries.
 	 */
 	@ParameterizedTest
 	@ValueSource(strings = {"\"result\" = 'APPLIED', \"execution_time\" = 5", "\"success\" = false"})
 	void testHistoryOfReleaseThatSkippedAllMigrations_laterRunWithSameInstalledBy_isDetected(String theLaterEntry) {
-		MigrationTaskList taskList = createSchemaAndHistoryOfReleaseThatSkippedAllMigrations("V8_8_0");
+		MigrationTaskList taskList = createSchemaAndHistoryOfReleaseThatSkippedAllMigrations("V8_12_0");
 		NopTask laterTask = new NopTask("6.0.0", "20250301.1");
 		taskList.add(laterTask);
 		myMigrationStorageSvc.saveTask(laterTask, 0, true);
-		myJdbcTemplate.update("UPDATE " + MIGRATION_TABLENAME + " SET \"installed_by\" = 'V8_8_0', " + theLaterEntry
+		myJdbcTemplate.update("UPDATE " + MIGRATION_TABLENAME + " SET \"installed_by\" = 'V8_12_0', " + theLaterEntry
 				+ " WHERE \"version\" = '6.0.0.20250301.1'");
 
 		buildMigrator(taskList.toTaskArray()).migrate();
 		assertThat(myLogbackTestExtension.findLogEventWithFormattedMessage(
 						"recorded all migrations as applied without executing them, because the schema already "
-								+ "existed (installed_by V8_8_0)"))
+								+ "existed (installed_by V8_12_0)"))
 				.isPresent();
 
 		HapiMigrator migrator = buildMigrator(taskList.toTaskArray());
@@ -704,22 +705,25 @@ class HapiMigratorIT {
 
 		assertThat(outcome.succeededTasks)
 				.extracting(BaseTask::getMigrationVersion)
-				.containsExactly("5.5.0.20250101.3", "6.0.0.20250201.1");
+				.containsExactly("5.5.0.20250101.3", "6.0.0.20250201.1", "6.0.0.20250301.1");
 		assertThat(myMigrationStorageSvc.fetchRecordedMigrations())
-				.filteredOn(t -> "6.0.0.20250301.1".equals(t.getVersion()) && "V8_8_0".equals(t.getInstalledBy()))
-				.hasSize(1);
+				.filteredOn(t -> "V8_12_0".equals(t.getInstalledBy()))
+				.isEmpty();
 	}
 
 	/**
 	 * A dry run of these versions right before the run recorded the regular migrations without executing them, but
 	 * not the schema initialization. The run recorded the schema initialization after them, and executed the task that
-	 * complements the DDL script. Both are reported and replaced together.
+	 * complements the DDL script. Both are reported and replaced together, also if the dry run used another version,
+	 * e.g. 8.10.0 for the dry run and 8.10.1, which records V8_12_0, for the run.
 	 */
-	@Test
-	void testHistoryOfDryRunAndReleaseThatSkippedAllMigrations_isDetectedAndReplaced() {
+	@ParameterizedTest
+	@ValueSource(strings = {"V8_10_0", "V8_12_0"})
+	void testHistoryOfDryRunAndReleaseThatSkippedAllMigrations_isDetectedAndReplaced(String theInstalledByOfRun) {
 		MigrationTaskList taskList = createSchemaAndHistoryOfReleaseThatSkippedAllMigrations("V8_10_0");
-		myJdbcTemplate.update("UPDATE " + MIGRATION_TABLENAME + " SET \"installed_rank\" = \"installed_rank\" + 100 "
-				+ "WHERE \"version\" IN ('5.5.0.20250101.1', '5.5.0.20250101.3')");
+		myJdbcTemplate.update("UPDATE " + MIGRATION_TABLENAME + " SET \"installed_rank\" = \"installed_rank\" + 100, "
+				+ "\"installed_by\" = ? WHERE \"version\" IN ('5.5.0.20250101.1', '5.5.0.20250101.3')",
+				theInstalledByOfRun);
 
 		buildMigrator(taskList.toTaskArray()).migrate();
 		assertThat(myLogbackTestExtension.findLogEventWithFormattedMessage(
@@ -746,6 +750,7 @@ class HapiMigratorIT {
 	@Test
 	void testHistoryOfReleaseThatSkippedAllMigrations_initializationWithResult_isNotDetected() {
 		MigrationTaskList taskList = createSchemaAndHistoryOfReleaseThatSkippedAllMigrations("V8_10_0");
+		assertRunThatSkippedAllMigrationsIsReported(taskList);
 		myJdbcTemplate.update("UPDATE " + MIGRATION_TABLENAME + " SET \"result\" = 'APPLIED' "
 				+ "WHERE \"version\" = '5.5.0.20250101.1'");
 
@@ -766,6 +771,7 @@ class HapiMigratorIT {
 	@Test
 	void testHistoryOfReleaseThatSkippedAllMigrations_schemaMissing_isNotDetected() {
 		MigrationTaskList taskList = createSchemaAndHistoryOfReleaseThatSkippedAllMigrations("V8_10_0");
+		assertRunThatSkippedAllMigrationsIsReported(taskList);
 		myJdbcTemplate.execute("DROP TABLE " + TABLE_NAME_HFJ_RES_REINDEX_JOB);
 
 		buildMigrator(taskList.toTaskArray()).migrate();
@@ -782,6 +788,7 @@ class HapiMigratorIT {
 	@Test
 	void testHistoryOfFreshInstallationBefore800_isNotDetected() {
 		MigrationTaskList taskList = createSchemaAndHistoryOfReleaseThatSkippedAllMigrations("V7_6_0");
+		assertRunThatSkippedAllMigrationsIsReported(taskList);
 		myJdbcTemplate.update("UPDATE " + MIGRATION_TABLENAME + " SET \"result\" = NULL");
 
 		buildMigrator(taskList.toTaskArray()).migrate();
@@ -816,6 +823,16 @@ class HapiMigratorIT {
 		assertThat(outcome.succeededTasks)
 				.extracting(BaseTask::getMigrationVersion)
 				.contains("6.0.0.20250201.5");
+	}
+
+	/**
+	 * Control step for the tests of histories that are not reported: the unmodified history is reported
+	 */
+	private void assertRunThatSkippedAllMigrationsIsReported(MigrationTaskList theTaskList) {
+		buildMigrator(theTaskList.toTaskArray()).migrate();
+		assertThat(myLogbackTestExtension.findLogEventWithFormattedMessage("recorded all migrations as applied"))
+				.isPresent();
+		myLogbackTestExtension.clearEvents();
 	}
 
 	/**
