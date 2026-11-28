@@ -6,7 +6,6 @@ import ca.uhn.fhir.jpa.migrate.JdbcUtils;
 import ca.uhn.fhir.jpa.migrate.MigrationResult;
 import ca.uhn.fhir.jpa.migrate.tasks.api.ISchemaInitializationProvider;
 import ca.uhn.fhir.jpa.migrate.tasks.api.TaskFlagEnum;
-import ca.uhn.fhir.util.VersionEnum;
 import org.apache.commons.lang3.builder.HashCodeBuilder;
 import org.flywaydb.core.api.MigrationVersion;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -73,7 +72,7 @@ public class InitializeSchemaTaskTest extends BaseTest {
 		assertThatThrownBy(() -> getMigrator().migrate())
 			.isInstanceOf(HapiMigrationException.class)
 			.hasMessageContaining("--baseline-version")
-			.hasMessageContaining(VersionEnum.latestVersion().getVersionedDocsSlug() + " for the DDL script of this version");
+			.hasMessageContaining("or 1 for the DDL script of this version");
 	}
 
 	@ParameterizedTest(name = "{index}: {0}")
@@ -169,6 +168,44 @@ public class InitializeSchemaTaskTest extends BaseTest {
 			.isInstanceOf(HapiMigrationException.class)
 			.hasMessageContaining("is newer than the newest release known to this migrator");
 		assertThat(myHapiMigrationStorageSvc.fetchAppliedMigrationVersions()).isEmpty();
+	}
+
+	/**
+	 * HAPI FHIR's latest version only counts for HAPI FHIR's own tasks: for a task list with its own release numbering,
+	 * a baseline version above its newest release is rejected, also if it is below HAPI FHIR's latest version.
+	 */
+	@ParameterizedTest(name = "{index}: {0}")
+	@MethodSource("data")
+	void testExistingSchema_baselineVersionNewerThanOtherProduct_isRejected(
+		Supplier<TestDatabaseDetails> theTestDatabaseDetails) throws SQLException {
+		before(theTestDatabaseDetails);
+		executeSql("create table SOMETABLE (PID bigint not null, TEXTCOL varchar(255))");
+
+		getMigrator().addTask(new InitializeSchemaTask("1.0.0", "1", new TestProvider("SOMETABLE", true)));
+		getMigrator().setBaselineVersion("2.0.0");
+
+		assertThatThrownBy(() -> getMigrator().migrate())
+			.isInstanceOf(HapiMigrationException.class)
+			.hasMessageContaining("is newer than the newest release known to this migrator (1.0.0)");
+	}
+
+	/**
+	 * Without a baseline version, the message suggests the newest release of the task list for its DDL script, not
+	 * HAPI FHIR's latest version.
+	 */
+	@ParameterizedTest(name = "{index}: {0}")
+	@MethodSource("data")
+	void testExistingSchemaOfOtherProduct_withoutBaseline_suggestsItsNewestRelease(
+		Supplier<TestDatabaseDetails> theTestDatabaseDetails) throws SQLException {
+		before(theTestDatabaseDetails);
+		executeSql("create table SOMETABLE (PID bigint not null, TEXTCOL varchar(255))");
+
+		getMigrator().addTask(new InitializeSchemaTask("1.0.0", "1", new TestProvider("SOMETABLE", true)));
+
+		assertThatThrownBy(() -> getMigrator().migrate())
+			.isInstanceOf(HapiMigrationException.class)
+			.hasMessageContaining("HAPI-2957")
+			.hasMessageContaining("or 1.0.0 for the DDL script");
 	}
 
 	/**

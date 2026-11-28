@@ -51,7 +51,8 @@ public enum TaskFlagEnum {
 	 * This task was added to its version after that version had been released, so a schema of that version may lack
 	 * its change. A baseline version (see {@link ca.uhn.fhir.jpa.migrate.HapiMigrator#setBaselineVersion(String)})
 	 * therefore doesn't record this task as applied but runs it. The task must detect whether its change already
-	 * exists, as most tasks do (e.g. adding a column or an index).
+	 * exists, as most tasks do (e.g. adding a column or an index). A heavyweight task stays pending, as after any other
+	 * migration run.
 	 */
 	RUN_DURING_BASELINE,
 

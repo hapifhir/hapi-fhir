@@ -108,6 +108,9 @@ public class HapiMigrationStorageSvc {
 		myHapiMigrationDao.save(entity);
 	}
 
+	/**
+	 * Records the task as applied by a baseline version, without executing it.
+	 */
 	public void saveTaskAsBaselined(@Nonnull BaseTask theBaseTask) {
 		HapiMigrationEntity entity = HapiMigrationEntity.fromBaseTask(theBaseTask);
 		entity.setExecutionTime(0);

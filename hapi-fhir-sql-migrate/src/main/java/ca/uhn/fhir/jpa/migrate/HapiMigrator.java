@@ -31,6 +31,7 @@ import ca.uhn.fhir.util.VersionEnum;
 import com.google.common.annotations.VisibleForTesting;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import org.apache.commons.lang3.EnumUtils;
 import org.apache.commons.lang3.Validate;
 import org.flywaydb.core.api.MigrationVersion;
 import org.slf4j.Logger;
@@ -127,12 +128,15 @@ public class HapiMigrator {
 	 * <p>
 	 * The schema is then migrated like a fresh installation of that version: migrations up to and including that
 	 * version are recorded as applied, except those flagged with {@link TaskFlagEnum#RUN_DURING_SCHEMA_INITIALIZATION},
-	 * which complement the DDL script and run, and heavyweight migrations, which stay pending as after any other
-	 * migration run. Then the later migrations run.
+	 * which complement the DDL script and run, those flagged with {@link TaskFlagEnum#RUN_DURING_BASELINE}, which were
+	 * added to their version after its release and run, and heavyweight migrations, which stay pending as after any
+	 * other migration run. Then the later migrations run.
 	 * <p>
-	 * Migrations that the migration table already records are left as they are. This is only needed once: the migration fails if the migration table
-	 * already records the creation of the schema, if no existing schema is found, or if the migration tasks don't have
-	 * exactly one schema initialization task that creates a schema.
+	 * Migrations that the migration table already records are left as they are, except entries of this migrator's
+	 * migrations that were recorded without being executed, as a dry run of HAPI FHIR 8.4.0 to 9.0.x did; these are
+	 * replaced. This is only needed once: the migration fails if the migration table already records the creation of
+	 * the schema, if no existing schema is found, or if the migration tasks don't have exactly one schema
+	 * initialization task that creates a schema.
 	 *
 	 * @param theBaselineVersion the baseline version, or {@literal null} for none
 	 */
@@ -146,7 +150,8 @@ public class HapiMigrator {
 	 * executed, except those flagged with {@link TaskFlagEnum#RUN_DURING_SCHEMA_INITIALIZATION}, which complement the
 	 * DDL script and run. Without this setting, such a schema requires a baseline version.
 	 * <p>
-	 * This has no effect if the migration table records the creation of the schema, if no schema exists, or if a
+	 * This also applies if the migration table records that the schema initialization failed in an earlier run. It
+	 * has no effect if the migration table records the creation of the schema, if no schema exists, or if a
 	 * baseline version is set. Unlike a baseline version, it can therefore stay set, e.g. for a server that migrates at startup
 	 * and whose schema is always created from the DDL script.
 	 *
@@ -314,8 +319,12 @@ public class HapiMigrator {
 		boolean schemaExists = hasIndicatorTable(rootTask, JdbcUtils.getTableNames(theConnectionProperties));
 		if (baselineRequested && !schemaExists) {
 			throw new HapiMigrationException(Msg.code(9901) + "Baseline version '" + myBaselineVersion
-					+ "' was specified, but no existing HAPI FHIR schema was found. Check the database URL and "
-					+ "schema, or remove the baseline version (--baseline-version) to create a new schema.");
+					+ "' was specified, but no existing HAPI FHIR schema was found. "
+					+ (schemaInitializationRecorded
+							? "The migration table records its initialization (migration "
+									+ rootTask.getMigrationVersion() + ") though. Check the database URL and schema."
+							: "Check the database URL and schema, or remove the baseline version "
+									+ "(--baseline-version) to create a new schema."));
 		}
 		if (!schemaExists || schemaInitializationRecorded) {
 			if (baselineRequested) {
@@ -327,29 +336,40 @@ public class HapiMigrator {
 		}
 
 		// The schema exists, but the migration history doesn't record its creation
+		if (!baselineRequested && myExistingSchemaFromCurrentDdl) {
+			// As in earlier releases, also if the migration table records that the schema initialization failed
+			return theAppliedMigrationVersions;
+		}
 		List<HapiMigrationEntity> recordedMigrations = myHapiMigrationStorageSvc.fetchRecordedMigrations();
 		boolean schemaInitializationFailed = recordedMigrations.stream()
 				.anyMatch(t -> t.getVersion() != null
 						&& rootVersion.equals(MigrationVersion.fromVersion(t.getVersion()))
 						&& !Boolean.TRUE.equals(t.getSuccess()));
-		if (schemaInitializationFailed) {
-			throw new HapiMigrationException(Msg.code(9905) + "The initialization of the HAPI FHIR schema (migration "
-					+ rootTask.getMigrationVersion() + ") failed in an earlier migration run, so the schema may be "
-					+ "incomplete. Drop the schema and migrate again, or restore a backup.");
-		}
 		if (!baselineRequested) {
-			if (myExistingSchemaFromCurrentDdl) {
-				return theAppliedMigrationVersions;
+			if (schemaInitializationFailed) {
+				throw new HapiMigrationException(Msg.code(9905)
+						+ "The migration table records that the initialization of the HAPI FHIR schema (migration "
+						+ rootTask.getMigrationVersion() + ") failed in an earlier migration run, so the schema may be "
+						+ "incomplete. Check the schema, e.g. against the DDL script of the HAPI FHIR version that ran "
+						+ "that migration. Once it is complete, e.g. because the DDL script or hibernate.hbm2ddl.auto "
+						+ "completed it, run the migration once with --baseline-version set to the HAPI FHIR version "
+						+ "that created the schema (see the upgrade guide).");
 			}
 			throw new HapiMigrationException(Msg.code(2957)
 					+ "Existing HAPI FHIR schema detected, but the migration table does not record its "
 					+ "initialization (migration " + rootTask.getMigrationVersion() + "), so the migrator cannot tell "
 					+ "which migrations the schema contains. Specify the HAPI FHIR version that created this schema as "
 					+ "baseline version: for a schema created by hibernate.hbm2ddl.auto, the version of the first server "
-					+ "that ran against the database, or " + getLatestRelease() + " for the DDL script of this "
-					+ "version. With the CLI, run migrate-database once with --baseline-version; in code, use "
+					+ "that ran against the database, or " + getNewestRelease().getVersion() + " for the DDL script of "
+					+ "this version. With the CLI, run migrate-database once with --baseline-version; in code, use "
 					+ "SchemaMigrator#setBaselineVersion, or SchemaMigrator#setExistingSchemaFromCurrentDdl for a "
 					+ "schema that is always created from the DDL script of this version.");
+		}
+		if (schemaInitializationFailed) {
+			ourLog.warn(
+					"The migration table records that the initialization of the HAPI FHIR schema (migration {}) failed "
+							+ "in an earlier migration run. The baseline version assumes that the schema is complete.",
+					rootTask.getMigrationVersion());
 		}
 
 		// Without the schema initialization in the history, entries of this migrator's regular migrations that were
@@ -516,14 +536,7 @@ public class HapiMigrator {
 							+ "'. Expected a product version (e.g. 8.4.0) or a full migration version (e.g. 8.4.0.20250515.2).");
 		}
 
-		// The task list may contain releases of another product, so compare with the newest release it contains too
-		MigrationVersion newestRelease = MigrationVersion.fromVersion(getLatestRelease());
-		for (BaseTask next : myTaskList) {
-			MigrationVersion release = MigrationVersion.fromVersion(getReleaseVersion(next));
-			if (release.compareTo(newestRelease) > 0) {
-				newestRelease = release;
-			}
-		}
+		MigrationVersion newestRelease = getNewestRelease();
 		if (MigrationVersion.fromVersion(baselineRelease).compareTo(newestRelease) > 0) {
 			throw new HapiMigrationException(Msg.code(9902) + "Baseline version '" + theBaselineVersion
 					+ "' is newer than the newest release known to this migrator (" + newestRelease.getVersion()
@@ -535,12 +548,30 @@ public class HapiMigrator {
 	}
 
 	/**
-	 * @return the newest HAPI FHIR version that this build knows ({@link VersionEnum#latestVersion()}), e.g.
-	 * 	{@literal 9.2.0}, which can be later than the version of its newest migration. The DDL script of this build
-	 * 	contains all of its migrations. Pre-release and patch builds can name a later version than their own.
+	 * @return the newest release of the migration tasks. For HAPI FHIR's tasks, whose releases are {@link VersionEnum}
+	 * 	names, this is at least the newest version that this build knows ({@link VersionEnum#latestVersion()}), e.g.
+	 * 	{@literal 9.2.0}, which can be later than the release of the newest migration. The DDL script of this build
+	 * 	contains all of its migrations. Pre-release and patch builds can name a later version than their own. Task
+	 * 	lists of other products have their own numbering, so only their releases count.
 	 */
-	private static String getLatestRelease() {
-		return VersionEnum.latestVersion().getVersionedDocsSlug();
+	private MigrationVersion getNewestRelease() {
+		MigrationVersion retVal = null;
+		boolean hapiFhirReleases = false;
+		for (BaseTask next : myTaskList) {
+			MigrationVersion release = MigrationVersion.fromVersion(getReleaseVersion(next));
+			if (retVal == null || release.compareTo(retVal) > 0) {
+				retVal = release;
+			}
+			hapiFhirReleases |= EnumUtils.isValidEnum(VersionEnum.class, next.getProductVersion());
+		}
+		if (retVal == null || hapiFhirReleases) {
+			MigrationVersion latestVersion =
+					MigrationVersion.fromVersion(VersionEnum.latestVersion().getVersionedDocsSlug());
+			if (retVal == null || latestVersion.compareTo(retVal) > 0) {
+				retVal = latestVersion;
+			}
+		}
+		return retVal;
 	}
 
 	/**

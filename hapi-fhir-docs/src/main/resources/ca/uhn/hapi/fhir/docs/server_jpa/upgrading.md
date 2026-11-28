@@ -45,12 +45,14 @@ Some migrations are not recorded as applied up front:
 
 * Migrations that complement the DDL script, i.e. those that also run when the migrator creates a new schema, run and are then recorded, as after a fresh installation.
 * Heavyweight migrations stay pending, as after any other migration. They only run with `--enable-heavyweight-migrations`.
-* Migrations that were added to a release after it had been released run, as a schema of that release may lack them. They check whether the schema already contains their change.
+* Migrations that were added to a release after it had been released run, as a schema of that release may lack them. They check whether the schema already contains their change. A heavyweight one stays pending, as above.
 * If the migrator had migrated the schema before and only the migration table was lost, specify the release up to which it was migrated. The migrations that complement the DDL script run again and bring the schema to the state of a fresh installation. On MS SQL Server, for example, this rebuilds the index `IDX_FORCEDID_TYPE_FID` on the legacy table `HFJ_FORCED_ID`.
 
 The baseline is only needed once. As soon as a migration run has recorded it, also if a later migration of that run failed, a migration with `--baseline-version` fails, so remove the option. Do not use `--baseline-version` for an empty database: if no existing schema is found, the migration fails.
 
-A server that migrates its schema at startup through `SchemaMigrator` can set the baseline version with `SchemaMigrator#setBaselineVersion`, and has to remove it as soon as a start has recorded the baseline. In a cluster, set it for one node only. If the schema is always created from the DDL script of the current release before the server starts, `SchemaMigrator#setExistingSchemaFromCurrentDdl(true)` keeps the behaviour of earlier releases instead: all migrations are recorded as applied without being executed, except those that complement the DDL script, which run, and heavyweight migrations, which stay pending. This setting can stay in place.
+If the migration table records that the schema initialization failed in an earlier migration run, the schema may be incomplete, so the migration fails with error HAPI-9905. Check the schema, e.g. against the DDL script of the HAPI FHIR version that ran that migration. Once it is complete, run the migration once with `--baseline-version` as described above.
+
+A server that migrates its schema at startup through `SchemaMigrator` can set the baseline version with `SchemaMigrator#setBaselineVersion`, and has to remove it as soon as a start has recorded the baseline. In a cluster, set it for one node only, and start that node alone first, or run the CLI once before starting the servers: a node without the baseline version that migrates first fails with HAPI-2957. If the schema is always created from the DDL script of the current release before the server starts, `SchemaMigrator#setExistingSchemaFromCurrentDdl(true)` keeps the behaviour of earlier releases instead: all migrations are recorded as applied without being executed, except those that complement the DDL script, which run, and heavyweight migrations, which stay pending. This setting can stay in place.
 
 <a id="database-partition-mode"></a>
 

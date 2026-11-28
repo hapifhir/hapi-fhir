@@ -186,10 +186,11 @@ public class HapiFhirJpaMigrationTasksTest {
 		migrator.addAllTasksForUnitTest(allTasks);
 		migrator.createMigrationTableIfRequired();
 
-		// Without a baseline version, the migrator refuses to run
+		// Without a baseline version, the migrator refuses to run, and suggests this build's version for the DDL script
 		assertThatThrownBy(migrator::migrate)
 			.isInstanceOf(HapiMigrationException.class)
-			.hasMessageContaining("--baseline-version");
+			.hasMessageContaining("--baseline-version")
+			.hasMessageContaining(VersionEnum.latestVersion().getVersionedDocsSlug() + " for the DDL script");
 
 		migrator.setBaselineVersion(VersionEnum.latestVersion().getVersionedDocsSlug());
 		MigrationResult outcome = migrator.migrate();

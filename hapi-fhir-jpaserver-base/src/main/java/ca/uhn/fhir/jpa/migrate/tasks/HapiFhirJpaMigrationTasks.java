@@ -146,7 +146,8 @@ public class HapiFhirJpaMigrationTasks extends BaseMigrationTasks<VersionEnum> {
 	 * Migrations that were added to a version after that version had been released, determined by comparing the
 	 * migrations of each release tag from 5.0.0 to 9.0.0 with this class. A schema created by such a version may lack
 	 * them, so a baseline version runs them instead of recording them as applied (see
-	 * {@link TaskFlagEnum#RUN_DURING_BASELINE}). All of them detect whether their change already exists. When adding a
+	 * {@link TaskFlagEnum#RUN_DURING_BASELINE}); a heavyweight one stays pending, as after any other migration run. All
+	 * of them detect whether their change already exists. When adding a
 	 * migration to a version that has already been released, add it here.
 	 */
 	static final List<String> MIGRATIONS_ADDED_AFTER_RELEASE = List.of(

@@ -13,6 +13,7 @@ import ca.uhn.fhir.jpa.migrate.util.SqlUtil;
 import ca.uhn.fhir.util.ClasspathUtil;
 import ca.uhn.test.concurrency.IPointcutLatch;
 import ca.uhn.test.concurrency.PointcutLatch;
+import ca.uhn.test.util.LogbackTestExtension;
 import jakarta.annotation.Nonnull;
 import org.apache.commons.dbcp2.BasicDataSource;
 import org.apache.commons.lang3.builder.EqualsBuilder;
@@ -21,6 +22,7 @@ import org.flywaydb.core.api.MigrationVersion;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
@@ -45,6 +47,9 @@ import static org.junit.jupiter.api.Assertions.fail;
 @SuppressWarnings("SqlDialectInspection")
 class HapiMigratorIT {
 	private static final Logger ourLog = LoggerFactory.getLogger(HapiMigratorIT.class);
+
+	@RegisterExtension
+	private final LogbackTestExtension myLogbackTestExtension = new LogbackTestExtension(HapiMigrator.class);
 	private static final String MIGRATION_TABLENAME = "TEST_MIGRATOR_TABLE";
 	private static final String TABLE_NAME_NON_SCHEMA_INIT = "NON_SCHEMA_INIT";
 	private static final String TABLE_NAME_SCHEMA_INIT = "SCHEMA_INIT";
@@ -410,18 +415,77 @@ class HapiMigratorIT {
 	}
 
 	/**
-	 * If the schema initialization failed in an earlier run, the schema may be incomplete, which a baseline can't fix.
+	 * If the schema initialization failed in an earlier run, the schema may be incomplete, so the migrator asks to check
+	 * it. The message doesn't suggest anything that loses data.
 	 */
 	@Test
 	void testExistingSchema_failedSchemaInitialization_isReported() {
 		MigrationTaskList taskList = createExistingSchemaTasks();
 		myMigrationStorageSvc.saveTask(taskList.toTaskArray()[0], 5, false);
 
+		assertThatThrownBy(buildMigrator(taskList.toTaskArray())::migrate)
+				.isInstanceOf(HapiMigrationException.class)
+				.hasMessageContaining("HAPI-9905")
+				.hasMessageContaining("Check the schema")
+				.hasMessageNotContainingAny("Drop", "drop", "delete", "restore");
+	}
+
+	/**
+	 * Once the schema has been checked, a baseline version migrates it, and the migrator logs a warning.
+	 */
+	@Test
+	void testExistingSchema_failedSchemaInitialization_baseline_warnsAndMigrates() {
+		MigrationTaskList taskList = createExistingSchemaTasks();
+		myMigrationStorageSvc.saveTask(taskList.toTaskArray()[0], 5, false);
+
+		HapiMigrator migrator = buildMigrator(taskList.toTaskArray());
+		migrator.setBaselineVersion("5.5.0");
+		migrator.migrate();
+
+		assertThat(myLogbackTestExtension.findLogEventWithFormattedMessage(
+						"The baseline version assumes that the schema is complete"))
+				.isPresent();
+		assertThat(myMigrationStorageSvc.fetchAppliedMigrationVersions())
+				.extracting(MigrationVersion::getVersion)
+				.contains("5.5.0.20250101.1", "5.5.0.20250101.2");
+	}
+
+	/**
+	 * With existingSchemaFromCurrentDdl, a failed schema initialization is handled as in earlier releases: it runs
+	 * again, finds the schema and marks it as initialized.
+	 */
+	@Test
+	void testExistingSchema_failedSchemaInitialization_existingSchemaFromCurrentDdl_migratesAsBefore() {
+		MigrationTaskList taskList = createExistingSchemaTasks();
+		myMigrationStorageSvc.saveTask(taskList.toTaskArray()[0], 5, false);
+
+		HapiMigrator migrator = buildMigrator(taskList.toTaskArray());
+		migrator.setExistingSchemaFromCurrentDdl(true);
+		MigrationResult outcome = migrator.migrate();
+
+		assertThat(outcome.failedTasks).isEmpty();
+		assertThat(myMigrationStorageSvc.fetchAppliedMigrationVersions())
+				.extracting(MigrationVersion::getVersion)
+				.contains("5.5.0.20250101.1", "5.5.0.20250101.2");
+	}
+
+	/**
+	 * If the migration table records the schema initialization but the schema is gone, the message says so instead of
+	 * suggesting to remove the baseline version, which wouldn't create a schema.
+	 */
+	@Test
+	void testRecordedSchemaInitialization_schemaMissing_baseline_isReported() {
+		MigrationTaskList taskList = createExistingSchemaTasks();
+		myMigrationStorageSvc.saveTask(taskList.toTaskArray()[0], 5, true);
+		myJdbcTemplate.execute("DROP TABLE " + TABLE_NAME_HFJ_RES_REINDEX_JOB);
+
 		HapiMigrator migrator = buildMigrator(taskList.toTaskArray());
 		migrator.setBaselineVersion("5.5.0");
 		assertThatThrownBy(migrator::migrate)
 				.isInstanceOf(HapiMigrationException.class)
-				.hasMessageContaining("failed in an earlier migration run");
+				.hasMessageContaining("HAPI-9901")
+				.hasMessageContaining("The migration table records its initialization")
+				.hasMessageNotContaining("to create a new schema");
 	}
 
 	/**
