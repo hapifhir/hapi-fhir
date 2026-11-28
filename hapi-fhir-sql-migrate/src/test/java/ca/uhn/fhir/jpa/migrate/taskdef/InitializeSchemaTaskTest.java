@@ -73,7 +73,7 @@ public class InitializeSchemaTaskTest extends BaseTest {
 		assertThatThrownBy(() -> getMigrator().migrate())
 			.isInstanceOf(HapiMigrationException.class)
 			.hasMessageContaining("--baseline-version")
-			.hasMessageContaining(VersionEnum.latestVersion().getVersionedDocsSlug() + " for the DDL script of this release");
+			.hasMessageContaining(VersionEnum.latestVersion().getVersionedDocsSlug() + " for the DDL script of this version");
 	}
 
 	@ParameterizedTest(name = "{index}: {0}")
@@ -255,18 +255,18 @@ public class InitializeSchemaTaskTest extends BaseTest {
 
 		assertThatThrownBy(() -> getMigrator().migrate())
 			.isInstanceOf(HapiMigrationException.class)
-			.hasMessageContaining("only supported for migration tasks with a single schema initialization task, and these have 2");
+			.hasMessageContaining("only supported for migration tasks with exactly one schema initialization task that creates a schema, and these have 2");
 		assertThat(JdbcUtils.getTableNames(getConnectionProperties())).doesNotContain("OTHERTABLE");
 		assertThat(myHapiMigrationStorageSvc.fetchAppliedMigrationVersions()).isEmpty();
 	}
 
 	/**
-	 * A schema counts as existing if the indicator table of any init task exists, also of one whose provider can't
-	 * initialize the schema.
+	 * Without a schema initialization task that creates a schema, the migrator can't check that the schema exists, so
+	 * a baseline is rejected. Without a baseline, such task lists are migrated as before.
 	 */
 	@ParameterizedTest(name = "{index}: {0}")
 	@MethodSource("data")
-	void testExistingSchemaOfProviderThatCannotInitialize_baselineVersion_isAccepted(
+	void testNoSchemaInitializationTaskThatCreatesSchema_baselineVersion_isRejected(
 		Supplier<TestDatabaseDetails> theTestDatabaseDetails) throws SQLException {
 		before(theTestDatabaseDetails);
 		executeSql("create table SOMETABLE (PID bigint not null, TEXTCOL varchar(255))");
@@ -275,29 +275,67 @@ public class InitializeSchemaTaskTest extends BaseTest {
 		getMigrator().addTask(new NopTask("1.0.0", "2"));
 		getMigrator().setBaselineVersion("1.0.0");
 
-		getMigrator().migrate();
-
-		assertThat(myHapiMigrationStorageSvc.fetchAppliedMigrationVersions())
-			.extracting(MigrationVersion::getVersion)
-			.containsExactlyInAnyOrder("1.0.0.1", "1.0.0.2");
+		assertThatThrownBy(() -> getMigrator().migrate())
+			.isInstanceOf(HapiMigrationException.class)
+			.hasMessageContaining("exactly one schema initialization task that creates a schema, and these have 0");
+		assertThat(myHapiMigrationStorageSvc.fetchAppliedMigrationVersions()).isEmpty();
 	}
 
 	/**
-	 * Without init tasks, the migrator can't detect a schema, so it applies the baseline as given.
+	 * With several schema initialization tasks, an existing schema without migration history is migrated as before.
 	 */
 	@ParameterizedTest(name = "{index}: {0}")
 	@MethodSource("data")
-	void testNoInitTasks_baselineVersion_isApplied(Supplier<TestDatabaseDetails> theTestDatabaseDetails) {
+	void testSeveralSchemaInitializationTasks_withoutBaseline_migrateAsBefore(
+		Supplier<TestDatabaseDetails> theTestDatabaseDetails) throws SQLException {
 		before(theTestDatabaseDetails);
+		executeSql("create table SOMETABLE (PID bigint not null, TEXTCOL varchar(255))");
 
-		NopTask laterTask = new NopTask("1.1.0", "1");
-		getMigrator().addTask(new NopTask("1.0.0", "1"));
-		getMigrator().addTask(laterTask);
-		getMigrator().setBaselineVersion("1.0.0");
+		InitializeSchemaTask existingSchema = new InitializeSchemaTask("1.0.0", "1", new TestProvider("SOMETABLE", true));
+		InitializeSchemaTask newSchema =
+			new InitializeSchemaTask("1.0.0", "2", new TestProvider("OTHERTABLE", true, "OTHERTABLE"));
+		getMigrator().addTask(existingSchema);
+		getMigrator().addTask(newSchema);
 
 		MigrationResult result = getMigrator().migrate();
 
-		assertThat(result.succeededTasks).containsExactly(laterTask);
+		assertThat(result.succeededTasks).containsExactly(existingSchema, newSchema);
+		assertThat(existingSchema.initializedSchema()).isTrue();
+	}
+
+	/**
+	 * If the HAPI FHIR schema is missing, a baseline is rejected as such, also if the migration table contains
+	 * other entries.
+	 */
+	@ParameterizedTest(name = "{index}: {0}")
+	@MethodSource("data")
+	void testNoExistingSchema_otherHistory_baselineVersion_reportsMissingSchema(
+		Supplier<TestDatabaseDetails> theTestDatabaseDetails) {
+		before(theTestDatabaseDetails);
+		myHapiMigrationStorageSvc.saveTask(new NopTask("0.1.0", "1"), 0, true);
+
+		getMigrator().addTask(new InitializeSchemaTask("1.0.0", "1", new TestProvider("SOMETABLE", true)));
+		getMigrator().setBaselineVersion("1.0.0");
+
+		assertThatThrownBy(() -> getMigrator().migrate())
+			.isInstanceOf(HapiMigrationException.class)
+			.hasMessageContaining("no existing HAPI FHIR schema was found");
+	}
+
+	/**
+	 * Without init tasks, the migrator can't detect a schema, so a baseline is rejected.
+	 */
+	@ParameterizedTest(name = "{index}: {0}")
+	@MethodSource("data")
+	void testNoInitTasks_baselineVersion_isRejected(Supplier<TestDatabaseDetails> theTestDatabaseDetails) {
+		before(theTestDatabaseDetails);
+
+		getMigrator().addTask(new NopTask("1.0.0", "1"));
+		getMigrator().setBaselineVersion("1.0.0");
+
+		assertThatThrownBy(() -> getMigrator().migrate())
+			.isInstanceOf(HapiMigrationException.class)
+			.hasMessageContaining("and these have 0");
 	}
 
 	/**

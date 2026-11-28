@@ -128,8 +128,8 @@ public class HapiMigrator {
 	 * migration run. Then the later migrations run.
 	 * <p>
 	 * Migrations that the migration table already records are left as they are. This is only needed once: the migration fails if the migration table
-	 * already records the creation of the schema, if no existing schema is found, or if the migration tasks have more
-	 * than one schema initialization task.
+	 * already records the creation of the schema, if no existing schema is found, or if the migration tasks don't have
+	 * exactly one schema initialization task that creates a schema.
 	 *
 	 * @param theBaselineVersion the baseline version, or {@literal null} for none
 	 */
@@ -286,15 +286,32 @@ public class HapiMigrator {
 				rootTasks.add(initializeSchemaTask);
 			}
 		}
-		// The migration history only tells which migrations a schema contains if it records how the schema was
+		// A baseline is only supported for a single schema initialization task that creates a schema, as in HAPI FHIR's
+		// own migration tasks. With several, a missing schema would be created and marked as initialized, and the later
+		// migrations of the existing ones would be recorded without being executed. Without a baseline, such task
+		// lists are migrated as before.
+		if (rootTasks.size() != 1) {
+			if (baselineRequested) {
+				throw new HapiMigrationException(Msg.code(9903) + "Baseline version '" + myBaselineVersion
+						+ "' was specified, but a baseline version is only supported for migration tasks with exactly "
+						+ "one schema initialization task that creates a schema, and these have " + rootTasks.size()
+						+ ".");
+			}
+			return theAppliedMigrationVersions;
+		}
+		InitializeSchemaTask rootTask = rootTasks.get(0);
+		boolean schemaExists = hasIndicatorTable(rootTask, tableNames);
+		// The migration history only tells which migrations the schema contains if it records how the schema was
 		// created. This is missing if the migration table is empty, or if it only contains other entries.
-		List<String> unrecordedSchemaInitializations = rootTasks.stream()
-				.filter(t -> hasIndicatorTable(t, tableNames))
-				.map(BaseTask::getMigrationVersion)
-				.filter(v -> !theAppliedMigrationVersions.contains(MigrationVersion.fromVersion(v)))
-				.toList();
+		boolean schemaInitializationRecorded =
+				theAppliedMigrationVersions.contains(MigrationVersion.fromVersion(rootTask.getMigrationVersion()));
 
-		if (!theAppliedMigrationVersions.isEmpty() && unrecordedSchemaInitializations.isEmpty()) {
+		if (baselineRequested && !schemaExists) {
+			throw new HapiMigrationException(Msg.code(9901) + "Baseline version '" + myBaselineVersion
+					+ "' was specified, but no existing HAPI FHIR schema was found. Check the database URL and "
+					+ "schema, or remove the baseline version (--baseline-version) to create a new schema.");
+		}
+		if (!schemaExists || schemaInitializationRecorded) {
 			if (baselineRequested) {
 				throw new HapiMigrationException(Msg.code(2958)
 						+ "The migration table already records the migrations of this schema, so a baseline version "
@@ -304,32 +321,20 @@ public class HapiMigrator {
 		}
 
 		if (!baselineRequested) {
-			if (unrecordedSchemaInitializations.isEmpty() || myExistingSchemaFromCurrentDdl) {
+			if (myExistingSchemaFromCurrentDdl) {
 				return theAppliedMigrationVersions;
 			}
 			throw new HapiMigrationException(Msg.code(2957)
 					+ "Existing HAPI FHIR schema detected, but the migration table does not record its "
-					+ "initialization (migration " + String.join(", ", unrecordedSchemaInitializations) + "), so the "
-					+ "migrator cannot tell which migrations the schema contains. Specify the HAPI FHIR version that "
-					+ "created this schema as baseline version: for a schema created by hibernate.hbm2ddl.auto, the "
-					+ "version of the first server that ran against the database, or " + getLatestRelease() + " for "
-					+ "the DDL script of this release. With the CLI, run migrate-database once with --baseline-version; in code, use "
+					+ "initialization (migration " + rootTask.getMigrationVersion() + "), so the migrator cannot tell "
+					+ "which migrations the schema contains. Specify the HAPI FHIR version that created this schema as "
+					+ "baseline version: for a schema created by hibernate.hbm2ddl.auto, the version of the first server "
+					+ "that ran against the database, or " + getLatestRelease() + " for the DDL script of this "
+					+ "version. With the CLI, run migrate-database once with --baseline-version; in code, use "
 					+ "SchemaMigrator#setBaselineVersion, or SchemaMigrator#setExistingSchemaFromCurrentDdl for a "
-					+ "schema that is always created from the DDL script of this release.");
+					+ "schema that is always created from the DDL script of this version.");
 		}
 
-		// With several schemas, a missing one would be created and marked as initialized, and the later migrations of
-		// the existing ones would be recorded without being executed. HAPI FHIR's own migration tasks have one.
-		if (rootTasks.size() > 1) {
-			throw new HapiMigrationException(Msg.code(9903) + "Baseline version '" + myBaselineVersion
-					+ "' was specified, but a baseline version is only supported for migration tasks with a single "
-					+ "schema initialization task, and these have " + rootTasks.size() + ".");
-		}
-		if (rootTasks.size() == 1 && !hasIndicatorTable(rootTasks.get(0), tableNames)) {
-			throw new HapiMigrationException(Msg.code(9901) + "Baseline version '" + myBaselineVersion
-					+ "' was specified, but no existing HAPI FHIR schema was found. Check the database URL and "
-					+ "schema, or remove the baseline version (--baseline-version) to create a new schema.");
-		}
 		Set<MigrationVersion> recordedVersions = theAppliedMigrationVersions;
 
 		List<BaseTask> baselinedTasks = new ArrayList<>();
@@ -341,8 +346,7 @@ public class HapiMigrator {
 			if (recordedVersions.contains(version)) {
 				// Already recorded, e.g. an unrelated entry in an otherwise incomplete migration history
 				continue;
-			} else if (next instanceof InitializeSchemaTask initializeSchemaTask
-					&& canInitializeSchema(initializeSchemaTask)) {
+			} else if (next == rootTask) {
 				// Its schema exists (checked above). If this task ran, it would mark the schema as initialized, and all
 				// later migrations would be recorded as applied without being executed.
 				baselinedTasks.add(next);
@@ -445,8 +449,9 @@ public class HapiMigrator {
 	}
 
 	/**
-	 * @return the HAPI FHIR release of this migrator, e.g. {@literal 9.2.0}. Pre-release builds already use the
-	 * 	upcoming release.
+	 * @return the newest HAPI FHIR version that this build knows ({@link VersionEnum#latestVersion()}), e.g.
+	 * 	{@literal 9.2.0}, which can be later than the version of its newest migration. The DDL script of this build
+	 * 	contains all of its migrations. Pre-release and patch builds can name a later version than their own.
 	 */
 	private static String getLatestRelease() {
 		return VersionEnum.latestVersion().getVersionedDocsSlug();

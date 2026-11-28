@@ -24,6 +24,7 @@ import ca.uhn.fhir.jpa.migrate.dao.HapiMigrationDao;
 import ca.uhn.fhir.jpa.migrate.entity.HapiMigrationEntity;
 import ca.uhn.fhir.jpa.migrate.taskdef.BaseTask;
 import ca.uhn.fhir.jpa.migrate.taskdef.MigrationTaskExecutionResultEnum;
+import jakarta.annotation.Nonnull;
 import org.flywaydb.core.api.MigrationVersion;
 
 import java.util.Optional;
@@ -58,6 +59,7 @@ public class HapiMigrationStorageSvc {
 	 *
 	 * @return a list of migration versions that have been successfully run against the database
 	 */
+	@Nonnull
 	public Set<MigrationVersion> fetchAppliedMigrationVersions() {
 		return myHapiMigrationDao.fetchSuccessfulMigrationVersions();
 	}
@@ -87,7 +89,7 @@ public class HapiMigrationStorageSvc {
 		myHapiMigrationDao.save(entity);
 	}
 
-	public void saveTaskAsBaselined(BaseTask theBaseTask) {
+	public void saveTaskAsBaselined(@Nonnull BaseTask theBaseTask) {
 		HapiMigrationEntity entity = HapiMigrationEntity.fromBaseTask(theBaseTask);
 		entity.setExecutionTime(0);
 		entity.setSuccess(true);

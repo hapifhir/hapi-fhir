@@ -319,9 +319,16 @@ class HapiMigratorIT {
 
 	@Test
 	void test_existingMigrationHistory_rejectsExplicitBaseline() {
+		SchemaInitializationProvider schemaInitProvider = new SchemaInitializationProvider(
+			"A schema",
+			"/hapi-migrator-it-init-schema",
+			"HFJ_RES_REINDEX_JOB",
+			true
+		);
 		MigrationTaskList taskList = new MigrationTaskList();
 		Builder version = HapiMigrationStorageSvcTest.forVersion(taskList);
-		version.addTableByColumns("1", "TABLE_ONE", "PID")
+		version.initializeSchema("20250101.1", schemaInitProvider);
+		version.addTableByColumns("20250101.2", TABLE_NAME_NON_SCHEMA_INIT, "PID")
 				.addColumn("PID")
 				.nonNullable()
 				.type(ColumnTypeEnum.LONG);
@@ -330,7 +337,7 @@ class HapiMigratorIT {
 		migrator.migrate();
 
 		migrator = buildMigrator(taskList.toTaskArray());
-		migrator.setBaselineVersion("1.0.0");
+		migrator.setBaselineVersion("5.5.0");
 		assertThatThrownBy(migrator::migrate)
 				.isInstanceOf(HapiMigrationException.class)
 				.hasMessageContaining("Remove the baseline version");

@@ -109,7 +109,7 @@ public abstract class BaseFlywayMigrateDatabaseCommand<T extends Enum> extends B
 						+ "created the schema, i.e. for hibernate.hbm2ddl.auto the version of the first server that ran "
 						+ "against the database, or "
 						+ VersionEnum.latestVersion().getVersionedDocsSlug()
-						+ " for the DDL script of this release. The schema is then migrated like a fresh "
+						+ " for the DDL script of this version. The schema is then migrated like a fresh "
 						+ "installation of that version. Example: 8.4.0.");
 		addOptionalOption(
 				retVal,
