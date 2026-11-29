@@ -107,7 +107,8 @@ public abstract class BaseFlywayMigrateDatabaseCommand<T extends Enum> extends B
 				"Only needed once, for an existing HAPI FHIR schema without migration history: the HAPI FHIR version that "
 						+ "created the schema, i.e. for hibernate.hbm2ddl.auto the version of the first server that ran "
 						+ "against the database, or the version of the DDL script that created it. The schema is then "
-						+ "migrated like a fresh installation of that version. Example: 8.4.0.");
+						+ "migrated like a fresh installation of that version. This also repairs a database that HAPI "
+						+ "FHIR 8.4.0 to 9.0.x migrated without executing the migrations. Example: 8.4.0.");
 		addOptionalOption(
 				retVal,
 				null,

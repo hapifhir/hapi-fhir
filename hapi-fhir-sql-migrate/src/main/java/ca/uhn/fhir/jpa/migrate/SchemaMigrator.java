@@ -200,9 +200,10 @@ public class SchemaMigrator {
 	}
 
 	/**
-	 * See {@link HapiMigrator#setBaselineVersion(String)}. Only needed once, for the first migration of an existing
-	 * schema whose creation the migration table does not record; {@link #migrate()} fails once the migration table
-	 * records it.
+	 * See {@link HapiMigrator#setBaselineVersion(String)}. Only needed once: for the first migration of an existing
+	 * schema whose creation the migration table does not record, or to repair a migration history in which HAPI FHIR
+	 * 8.4.0 to 9.0.x recorded the migrations without executing them. Afterwards {@link #migrate()} fails while it is
+	 * set.
 	 *
 	 * @param theBaselineVersion the baseline version, or {@literal null} for none
 	 */
