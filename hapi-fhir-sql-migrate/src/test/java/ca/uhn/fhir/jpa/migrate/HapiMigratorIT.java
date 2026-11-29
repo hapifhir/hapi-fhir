@@ -434,7 +434,7 @@ class HapiMigratorIT {
 
 		assertThatThrownBy(buildMigrator(taskList.toTaskArray())::migrate)
 				.isInstanceOf(HapiMigrationException.class)
-				.hasMessageContaining("HAPI-9905")
+				.hasMessageContaining("HAPI-3089")
 				.hasMessageContaining("Check the schema")
 				.hasMessageNotContainingAny("Drop", "drop", "delete", "restore");
 	}
@@ -492,7 +492,7 @@ class HapiMigratorIT {
 		migrator.setBaselineVersion("5.5.0");
 		assertThatThrownBy(migrator::migrate)
 				.isInstanceOf(HapiMigrationException.class)
-				.hasMessageContaining("HAPI-9901")
+				.hasMessageContaining("HAPI-3085")
 				.hasMessageContaining("The migration table records its initialization")
 				.hasMessageNotContaining("to create a new schema");
 	}

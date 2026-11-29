@@ -300,7 +300,7 @@ public class HapiMigrator {
 		// lists are migrated as before.
 		if (rootTasks.size() != 1) {
 			if (baselineRequested) {
-				throw new HapiMigrationException(Msg.code(9903) + "Baseline version '" + myBaselineVersion
+				throw new HapiMigrationException(Msg.code(3087) + "Baseline version '" + myBaselineVersion
 						+ "' was specified, but a baseline version is only supported for migration tasks with exactly "
 						+ "one schema initialization task that creates a schema, and these have " + rootTasks.size()
 						+ ".");
@@ -318,7 +318,7 @@ public class HapiMigrator {
 
 		boolean schemaExists = hasIndicatorTable(rootTask, JdbcUtils.getTableNames(theConnectionProperties));
 		if (baselineRequested && !schemaExists) {
-			throw new HapiMigrationException(Msg.code(9901) + "Baseline version '" + myBaselineVersion
+			throw new HapiMigrationException(Msg.code(3085) + "Baseline version '" + myBaselineVersion
 					+ "' was specified, but no existing HAPI FHIR schema was found. "
 					+ (schemaInitializationRecorded
 							? "The migration table records its initialization (migration "
@@ -347,7 +347,7 @@ public class HapiMigrator {
 						&& !Boolean.TRUE.equals(t.getSuccess()));
 		if (!baselineRequested) {
 			if (schemaInitializationFailed) {
-				throw new HapiMigrationException(Msg.code(9905)
+				throw new HapiMigrationException(Msg.code(3089)
 						+ "The migration table records that the initialization of the HAPI FHIR schema (migration "
 						+ rootTask.getMigrationVersion() + ") failed in an earlier migration run, so the schema may be "
 						+ "incomplete. Check the schema, e.g. against the DDL script of the HAPI FHIR version that ran "
@@ -532,13 +532,13 @@ public class HapiMigrator {
 			baselineRelease = baselineVersion.replaceFirst("^(\\d+\\.\\d+\\.\\d+)\\..*$", "$1");
 		} else {
 			throw new HapiMigrationException(
-					Msg.code(9904) + "Invalid baseline version '" + theBaselineVersion
+					Msg.code(3088) + "Invalid baseline version '" + theBaselineVersion
 							+ "'. Expected a product version (e.g. 8.4.0) or a full migration version (e.g. 8.4.0.20250515.2).");
 		}
 
 		MigrationVersion newestRelease = getNewestRelease();
 		if (MigrationVersion.fromVersion(baselineRelease).compareTo(newestRelease) > 0) {
-			throw new HapiMigrationException(Msg.code(9902) + "Baseline version '" + theBaselineVersion
+			throw new HapiMigrationException(Msg.code(3086) + "Baseline version '" + theBaselineVersion
 					+ "' is newer than the newest release known to this migrator (" + newestRelease.getVersion()
 					+ "). Specify the HAPI FHIR version that created or last migrated the existing schema.");
 		}
