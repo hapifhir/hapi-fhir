@@ -33,7 +33,7 @@ To migrate such a schema, run the migration once with `--baseline-version`, set 
 ./hapi-fhir-cli migrate-database --baseline-version 8.4.0 -d POSTGRES_9_4 -u "jdbc:postgresql://localhost:5432/hapi" -n "hapi" -p "..."
 ```
 
-The schema is then migrated like a fresh installation of that release: the migrations up to and including that release are recorded as applied, and the later ones run. Entries that the migration table already contains are left as they are, except entries that a dry run of HAPI FHIR 8.4.0 to 9.0.x recorded without executing the migrations; these are replaced.
+The schema is then migrated like a fresh installation of that release: the migrations up to and including that release are recorded as applied, and the later ones run. Entries that the migration table already contains are left as they are, except entries that a dry run of HAPI FHIR 8.4.0 to 9.0.x recorded without executing the migrations, which are replaced, and when repairing a database (see below).
 
 Which release to specify:
 
@@ -55,6 +55,14 @@ The baseline is only needed once. As soon as a migration run has recorded it, al
 If the migration table records that the schema initialization failed in an earlier migration run, the schema may be incomplete, so the migration fails with error HAPI-3089. Check the schema, e.g. against the DDL script of the HAPI FHIR version that ran that migration. Once it is complete, run the migration once with `--baseline-version` as described above.
 
 A server that migrates its schema at startup through `SchemaMigrator` can set the baseline version with `SchemaMigrator#setBaselineVersion`, and has to remove it as soon as a start has recorded the baseline. In a cluster, set it for one node only, and start that node alone first, or run the CLI once before starting the servers: a node without the baseline version that migrates first fails with HAPI-2957. If the schema is always created from the DDL script of the current release before the server starts, `SchemaMigrator#setExistingSchemaFromCurrentDdl(true)` keeps the behaviour of earlier releases instead: all migrations are recorded as applied without being executed, except those that complement the DDL script, which run, and heavyweight migrations, which stay pending. This setting can stay in place.
+
+### Repairing a Database Migrated by HAPI FHIR 8.4.0 to 9.0.x
+
+HAPI FHIR 8.4.0 up to 9.0.x recorded all migrations as applied without executing them if the schema already existed when the migrator first ran against the database. That is only correct if the schema was created from the DDL script of the version that ran this migration. If it was created otherwise, e.g. by `hibernate.hbm2ddl.auto`, migrations are missing, which can cause SQL errors at runtime (e.g. a missing column `BT2_WORK_CHUNK.LAST_HEARTBEAT`).
+
+The migrator detects such a migration run in the history: the schema initialization did nothing, the regular migrations of that run took no time and have no result, and the migrations that complement the DDL script, which such a run executed, have a result. Entries that a dry run recorded the same way right before that run belong to it. The migrator then logs a warning. To repair the database, run the migration once with `--baseline-version`, set to the release that created the schema, as described above. The migrator replaces the entries of that run with the baseline in one transaction and keeps the entries of other runs. Then the migrations run as in any other migration, so the missing ones are executed.
+
+If the schema was created from the DDL script of the version that ran the migration, the migration history is correct and the warning can be ignored. A server that migrates at startup can hide it with `SchemaMigrator#setExistingSchemaFromCurrentDdl(true)`.
 
 <a id="database-partition-mode"></a>
 
