@@ -55,8 +55,7 @@ job depends on which resource changed:
 
   Their stored expansion is cleared at once, and a job for each starts when the change commits. An upload
   with `$upload-external-code-system`, `$apply-codesystem-delta-add` or `$apply-codesystem-delta-remove` does
-  this when it finishes. A pre-expansion that was already running is discarded when it finishes, so it
-  cannot replace the newer result. A `ValueSet` that uses the `CodeSystem` only through another `ValueSet`
+  this when it finishes. A `ValueSet` that uses the `CodeSystem` only through another `ValueSet`
   may not be pre-expanded again: invoke [`$invalidate-expansion`](#invalidate-expansion) on it. When the
   pre-expansion task is disabled, the expansions are cleared but no job is queued.
 - **Calling [`$invalidate-expansion`](#invalidate-expansion)** on a `ValueSet` explicitly queues a
@@ -248,69 +247,6 @@ GET [base]/ValueSet/$hapi.fhir.expansion-status?expansionStatus=EXPANSION_IN_PRO
 
 Invoke [`$invalidate-expansion`](#invalidate-expansion) on each such `ValueSet`. The new job expands it
 again and removes what the earlier job left behind.
-
-<a id="expansions-missing-codes"></a>
-
-### Expansions missing codes after a `CodeSystem` was stored
-
-Before 9.2.0, a `CodeSystem` stored while a `ValueSet` that uses it was being pre-expanded could leave that
-`ValueSet` `EXPANDED` with codes missing, or with none. Validation, `:in` searches and authorization rules
-using it then reject valid codes. These queries list candidates. They only read the database.
-
-`ValueSet`s whose expansion holds none of the codes of a `CodeSystem` they include:
-
-```sql
-SELECT vs.URL AS VALUESET_URL, vs.VER AS VALUESET_VERSION, vs.EXPANDED_AT,
-       u.SP_URI AS CODE_SYSTEM_URL, csr.RES_UPDATED AS CODE_SYSTEM_STORED
-FROM TRM_VALUESET vs
-JOIN HFJ_SPIDX_URI u
-  ON u.RES_ID = vs.RES_ID
- AND u.HASH_IDENTITY = -4082773750105051027
-JOIN TRM_CODESYSTEM cs      ON cs.CODE_SYSTEM_URI = u.SP_URI
-JOIN TRM_CODESYSTEM_VER csv ON csv.PID = cs.CURRENT_VERSION_PID
-JOIN HFJ_RESOURCE csr       ON csr.RES_ID = csv.RES_ID
-WHERE vs.EXPANSION_STATUS = 'EXPANDED'
-  AND EXISTS (SELECT 1 FROM TRM_CONCEPT tc WHERE tc.CODESYSTEM_PID = csv.PID)
-  AND NOT EXISTS (SELECT 1 FROM TRM_VALUESET_CONCEPT c
-                  WHERE c.VALUESET_PID = vs.PID AND c.SYSTEM_URL = u.SP_URI)
-ORDER BY vs.EXPANDED_AT DESC;
-```
-
-`ValueSet`s whose expansion holds fewer of a `CodeSystem`'s codes than it has, stored before the expansion
-finished:
-
-```sql
-SELECT vs.URL, vs.VER, vs.EXPANDED_AT, u.SP_URI AS CODE_SYSTEM_URL, csr.RES_UPDATED AS CODE_SYSTEM_STORED,
-       vc.N AS CODES_IN_EXPANSION, cc.N AS CODES_IN_CODE_SYSTEM
-FROM TRM_VALUESET vs
-JOIN HFJ_SPIDX_URI u
-  ON u.RES_ID = vs.RES_ID AND u.HASH_IDENTITY = -4082773750105051027
-JOIN TRM_CODESYSTEM cs      ON cs.CODE_SYSTEM_URI = u.SP_URI
-JOIN TRM_CODESYSTEM_VER csv ON csv.PID = cs.CURRENT_VERSION_PID
-JOIN HFJ_RESOURCE csr       ON csr.RES_ID = csv.RES_ID
-JOIN (SELECT VALUESET_PID, SYSTEM_URL, COUNT(*) AS N
-      FROM TRM_VALUESET_CONCEPT GROUP BY VALUESET_PID, SYSTEM_URL) vc
-  ON vc.VALUESET_PID = vs.PID AND vc.SYSTEM_URL = u.SP_URI
-JOIN (SELECT CODESYSTEM_PID, COUNT(*) AS N
-      FROM TRM_CONCEPT GROUP BY CODESYSTEM_PID) cc
-  ON cc.CODESYSTEM_PID = csv.PID
-WHERE vs.EXPANSION_STATUS = 'EXPANDED'
-  AND vc.N < cc.N
-  AND csr.RES_UPDATED < vs.EXPANDED_AT
-ORDER BY vs.EXPANDED_AT DESC;
-```
-
-The number identifies the `reference` search parameter of `ValueSet`; it is valid only when partition IDs
-are not included in search index hashes. Not every row is wrong:
-
-- The first query also lists a `ValueSet` whose include lists codes the `CodeSystem` does not have, whose
-  filter matches nothing, or that names a version other than the current one.
-- The second query is right only for a `ValueSet` that includes the whole `CodeSystem`, with no `concept`
-  list, `filter` or `exclude`. It counts every concept, which is slow with LOINC or SNOMED CT loaded; run it
-  on a replica.
-
-Invoke [`$invalidate-expansion`](#invalidate-expansion) on each `ValueSet` that is wrong. Pre-expanding a
-correct one again is harmless.
 
 <a id="triggering-re-expansion"></a>
 

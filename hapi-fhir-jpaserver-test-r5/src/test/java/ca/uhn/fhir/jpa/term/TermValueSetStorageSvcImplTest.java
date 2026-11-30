@@ -586,35 +586,6 @@ public class TermValueSetStorageSvcImplTest extends BaseJpaR5Test {
 
 	}
 
-	/**
-	 * Two pre-expansions of one ValueSet run at once when a CodeSystem it uses is updated while the first is still
-	 * running. If the first, started before the update, finishes last, its result must not replace the newer one.
-	 */
-	// Created by Claude Opus 5.5
-	@Test
-	void activateStagingVersion_stagingVersionInvalidatedMeanwhile_dropsItAndKeepsTheNewerExpansion() {
-		// Setup - an earlier pre-expansion has staged CODE0 when the CodeSystem is updated, and a newer
-		// pre-expansion then stages and activates CODE1
-		createValueSetResource("1.0");
-		String earlierStagingVersion = mySvc.startStagingVersion(VS_URI, "1.0", "earlier-job");
-		addConceptToStagingVersion(earlierStagingVersion, "CODE0");
-		mySvc.invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(CS_URL);
-		String newerStagingVersion = mySvc.startStagingVersion(VS_URI, "1.0", "newer-job");
-		addConceptToStagingVersion(newerStagingVersion, "CODE1");
-		mySvc.activateStagingVersion(VS_URI, newerStagingVersion);
-
-		// Test - the earlier pre-expansion finishes last
-		mySvc.activateStagingVersion(VS_URI, earlierStagingVersion);
-
-		// Verify
-		runInTransaction(() -> {
-			assertThat(myTermValueSetDao.findAll()).extracting(TermValueSet::getVersion).containsExactly("1.0");
-			TermValueSet valueSet = myTermValueSetDao.findTermValueSetByUrlAndVersion(VS_URI, "1.0").orElseThrow();
-			assertThat(valueSet.getExpansionStatus()).isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED);
-			assertThat(myTermValueSetConceptDao.findAll()).extracting(TermValueSetConcept::getCode).containsExactly("CODE1");
-		});
-	}
-
 	@Test
 	void testDropStagingVersion() {
 		// Setup

@@ -74,8 +74,5 @@ The upgrade does not change stored expansions. After upgrading, check for these:
 * `ValueSet`s left `NOT_EXPANDED` or `FAILED_TO_EXPAND` by an earlier version keep that status until a
   `CodeSystem` they include is stored again.
   [Find the failed ones](/hapi-fhir/docs/server_jpa/valueset_expansion.html#finding-failed-valuesets).
-* A `ValueSet` pre-expanded while a `CodeSystem` it uses was being stored, from 8.12.0, can be `EXPANDED` with
-  codes missing.
-  [Find these](/hapi-fhir/docs/server_jpa/valueset_expansion.html#expansions-missing-codes).
 
 Invoke `$invalidate-expansion` on each `ValueSet` found.
