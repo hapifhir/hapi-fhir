@@ -34,6 +34,7 @@ import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.api.dao.IFhirResourceDao;
 import ca.uhn.fhir.jpa.dao.tx.IHapiTransactionService;
 import ca.uhn.fhir.jpa.term.api.ITermCodeSystemStorageSvc;
+import ca.uhn.fhir.jpa.term.api.ITermValueSetStorageSvc;
 import ca.uhn.fhir.rest.api.PatchTypeEnum;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.util.FhirPatchBuilder;
@@ -61,6 +62,7 @@ public class ImportTerminologyStepFinalize<PT extends ImportTerminologyJobParame
 	private final Set<String> myResourcesToActivate = new HashSet<>();
 	private final DaoRegistry myDaoRegistry;
 	private final ITermCodeSystemStorageSvc myTermCodeSystemStorageSvc;
+	private final ITermValueSetStorageSvc myTermValueSetStorageSvc;
 	private final IHapiTransactionService myTxService;
 	private final IJobPersistence myJobPersistence;
 
@@ -70,15 +72,18 @@ public class ImportTerminologyStepFinalize<PT extends ImportTerminologyJobParame
 	public ImportTerminologyStepFinalize(
 			@Nonnull DaoRegistry theDaoRegistry,
 			@Nonnull ITermCodeSystemStorageSvc theTermCodeSystemStorageSvc,
+			@Nonnull ITermValueSetStorageSvc theTermValueSetStorageSvc,
 			@Nonnull IJobPersistence theJobPersistence,
 			@Nonnull IHapiTransactionService theTxService) {
 		myJobPersistence = theJobPersistence;
 
 		Validate.notNull(theDaoRegistry, "theDaoRegistry must not be null");
 		Validate.notNull(theTermCodeSystemStorageSvc, "theTermCodeSystemStorageSvc must not be null");
+		Validate.notNull(theTermValueSetStorageSvc, "theTermValueSetStorageSvc must not be null");
 		Validate.notNull(theTxService, "theTxService must not be null");
 		myDaoRegistry = theDaoRegistry;
 		myTermCodeSystemStorageSvc = theTermCodeSystemStorageSvc;
+		myTermValueSetStorageSvc = theTermValueSetStorageSvc;
 		myTxService = theTxService;
 	}
 
@@ -127,8 +132,10 @@ public class ImportTerminologyStepFinalize<PT extends ImportTerminologyJobParame
 		/*
 		 * Follows the activation above, which makes the new codes current, and the hierarchy closures of the
 		 * earlier steps. Must precede the ValueSet activation below, or it could reset the pre-expansion that
-		 * activation starts.
+		 * activation starts. The ValueSets that use the code system are pre-expanded again, and the validation
+		 * caches are cleared once the transaction commits.
 		 */
+		myTermValueSetStorageSvc.reExpandValueSetsUsingCodeSystem(codeSystemUrl);
 		myTermCodeSystemStorageSvc.invalidateExpansionsAndCachesForCodeSystem(codeSystemUrl);
 
 		for (String resourceToActivate : myResourcesToActivate) {
@@ -179,7 +186,7 @@ public class ImportTerminologyStepFinalize<PT extends ImportTerminologyJobParame
 	@Override
 	public ImportTerminologyStepFinalize newInstance() {
 		return new ImportTerminologyStepFinalize(
-				myDaoRegistry, myTermCodeSystemStorageSvc, myJobPersistence, myTxService);
+				myDaoRegistry, myTermCodeSystemStorageSvc, myTermValueSetStorageSvc, myJobPersistence, myTxService);
 	}
 
 	@Nonnull

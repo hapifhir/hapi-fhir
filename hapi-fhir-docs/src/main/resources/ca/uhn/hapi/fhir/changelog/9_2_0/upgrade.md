@@ -61,3 +61,21 @@ after the upgrade if its job failed or was cancelled on an earlier version, or i
 earlier version and failed or was cancelled after the upgrade. Find and re-expand these ValueSets as
 described in
 [ValueSets left at EXPANSION_IN_PROGRESS](/hapi-fhir/docs/server_jpa/valueset_expansion.html#valuesets-left-at-expansion-in-progress).
+
+## ValueSets Are Pre-Expanded Again When a CodeSystem Is Stored
+
+Creating, updating or uploading a `CodeSystem` now queues a pre-expansion job for each `ValueSet` that includes
+it, including one that failed to expand because the `CodeSystem` was missing. See
+[The Background Pre-Expansion Job](/hapi-fhir/docs/server_jpa/valueset_expansion.html#background-pre-expansion-job).
+Expect these jobs after terminology loads: a `CodeSystem` used by large `ValueSet`s causes large expansions.
+
+The upgrade does not change stored expansions. After upgrading, check for these:
+
+* `ValueSet`s left `NOT_EXPANDED` or `FAILED_TO_EXPAND` by an earlier version keep that status until a
+  `CodeSystem` they include is stored again.
+  [Find the failed ones](/hapi-fhir/docs/server_jpa/valueset_expansion.html#finding-failed-valuesets).
+* A `ValueSet` pre-expanded while a `CodeSystem` it uses was being stored, from 8.12.0, can be `EXPANDED` with
+  codes missing.
+  [Find these](/hapi-fhir/docs/server_jpa/valueset_expansion.html#expansions-missing-codes).
+
+Invoke `$invalidate-expansion` on each `ValueSet` found.
