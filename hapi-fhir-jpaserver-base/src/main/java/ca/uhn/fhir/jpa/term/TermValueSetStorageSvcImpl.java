@@ -965,29 +965,33 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 		return myTxService
 				.withSystemRequestOnDefaultPartition()
 				.withPropagation(Propagation.REQUIRES_NEW)
-				.execute(() -> {
-					Optional<TermValueSet> stagingValueSet = fetchTermValueSetOpt(theUrl, theStagingVersionId);
-					if (stagingValueSet.isEmpty() || !stagingValueSet.get().isStagingVersion()) {
-						return false;
-					}
+				.execute(() -> doMarkValueSetAsFailedToExpandIfStaged(
+						theUrl, theVersion, theStagingVersionId, theFailureMessage));
+	}
 
-					// Locked, so that an activation cannot rename the row between this read and the write
-					Optional<TermValueSet> valueSetOpt = fetchAndLockTermValueSetOpt(theUrl, theVersion);
-					if (valueSetOpt.isEmpty()) {
-						return false;
-					}
+	private boolean doMarkValueSetAsFailedToExpandIfStaged(
+			String theUrl, @Nullable String theVersion, String theStagingVersionId, String theFailureMessage) {
+		Optional<TermValueSet> stagingValueSet = fetchTermValueSetOpt(theUrl, theStagingVersionId);
+		if (stagingValueSet.isEmpty() || !stagingValueSet.get().isStagingVersion()) {
+			return false;
+		}
 
-					TermValueSet valueSet = valueSetOpt.get();
-					TermValueSetPreExpansionStatusEnum status = valueSet.getExpansionStatus();
-					if (status == TermValueSetPreExpansionStatusEnum.EXPANDED
-							|| status == TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND) {
-						return false;
-					}
+		// Locked, so that an activation cannot rename the row between this read and the write
+		Optional<TermValueSet> valueSetOpt = fetchAndLockTermValueSetOpt(theUrl, theVersion);
+		if (valueSetOpt.isEmpty()) {
+			return false;
+		}
 
-					valueSet.setExpansionStatus(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND);
-					valueSet.setExpansionError(theFailureMessage);
-					return true;
-				});
+		TermValueSet valueSet = valueSetOpt.get();
+		TermValueSetPreExpansionStatusEnum status = valueSet.getExpansionStatus();
+		if (status == TermValueSetPreExpansionStatusEnum.EXPANDED
+				|| status == TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND) {
+			return false;
+		}
+
+		valueSet.setExpansionStatus(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND);
+		valueSet.setExpansionError(theFailureMessage);
+		return true;
 	}
 
 	@Override
