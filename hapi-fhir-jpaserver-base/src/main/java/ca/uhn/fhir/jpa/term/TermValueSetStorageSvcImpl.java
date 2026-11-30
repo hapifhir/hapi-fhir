@@ -875,14 +875,14 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 		 */
 		List<TermValueSet> notExpanded = findIncludingCodeSystemWithoutItsCodes(
 				theCodeSystemUrl, TermValueSetPreExpansionStatusEnum.NOT_EXPANDED);
+		List<TermValueSet> failed = findFailedValueSetsUsingCodeSystem(theCodeSystemUrl);
 
 		/*
 		 * Keyed by the ValueSet resource: a staging row, written by a pre-expansion that is still running, belongs to
 		 * the same resource as the ValueSet it will replace.
 		 */
 		Map<String, TermValueSet> valueSets = new LinkedHashMap<>();
-		for (TermValueSet next :
-				Iterables.concat(invalidated, notExpanded, findFailedValueSetsUsingCodeSystem(theCodeSystemUrl))) {
+		for (TermValueSet next : Iterables.concat(invalidated, notExpanded, failed)) {
 			valueSets.putIfAbsent(
 					next.getResource().getIdDt().toUnqualifiedVersionless().getValue(), next);
 		}
