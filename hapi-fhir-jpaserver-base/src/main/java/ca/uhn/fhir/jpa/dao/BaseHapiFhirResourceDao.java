@@ -2496,7 +2496,6 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 			@Nullable IBaseResource theConditionalOperationTargetOrNull) {
 
 		NonPersistedSearch search = new NonPersistedSearch(getResourceName());
-		myStorageInterceptorHooks.callStoragePresearchPartitionSelected(theRequest, theParams, search);
 
 		TransactionDetails transactionDetails = new TransactionDetails();
 		RequestPartitionId requestPartitionId =

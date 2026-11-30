@@ -473,54 +473,6 @@ public class FhirResourceDaoR5SearchNoFtTest extends BaseJpaR5Test {
 
 	/**
 	 * A conditional write resolves its match URL through {@code searchForIds()}, which must fire
-	 * {@code STORAGE_PRESEARCH_PARTITION_SELECTED} like a search does, so that interceptors can rewrite
-	 * the match URL before the partition is chosen.
-	 */
-	@ParameterizedTest
-	@ValueSource(booleans = {true, false})
-	void testConditionalUpdate_withPartitionSelectedHookRewritingMatchUrl_updatesRewrittenTarget(boolean theInTransaction) {
-
-		class MyInterceptor {
-
-			@Hook(Pointcut.STORAGE_PRESEARCH_PARTITION_SELECTED)
-			void preSearchPartitionSelected(SearchParameterMap theParams) {
-				if (theParams.containsKey(Patient.SP_FAMILY)) {
-					theParams.remove(Patient.SP_FAMILY);
-					theParams.add(IAnyResource.SP_RES_ID, new StringParam("Patient/A"));
-				}
-			}
-
-		}
-
-		// Setup - no Patient has the family in the match URL, so only the rewrite can match Patient/A. The match
-		// URL is a string parameter because a transaction resolves single token match URLs in one batched query
-		// that does not fire this pointcut.
-		createPatient(withId("A"), withFamily("Original"));
-		registerInterceptor(new MyInterceptor());
-
-		Patient update = new Patient();
-		update.addName().setFamily("Nobody");
-		String matchUrl = "Patient?family=Nobody";
-
-		// Test
-		if (theInTransaction) {
-			BundleBuilder bb = new BundleBuilder(myFhirContext);
-			bb.addTransactionUpdateEntry(update).conditional(matchUrl);
-			mySystemDao.transaction(mySrd, bb.getBundleTyped());
-		} else {
-			myPatientDao.update(update, matchUrl, mySrd);
-		}
-
-		// Verify - Patient/A was updated in place and no new Patient was created
-		Patient updated = myPatientDao.read(new IdType("Patient/A"), mySrd);
-		assertThat(updated.getIdElement().getVersionIdPart()).isEqualTo("2");
-		assertThat(updated.getNameFirstRep().getFamily()).isEqualTo("Nobody");
-		assertThat(toUnqualifiedVersionlessIdValues(myPatientDao.search(SearchParameterMap.newSynchronous(), mySrd)))
-			.containsExactly("Patient/A");
-	}
-
-	/**
-	 * A conditional write resolves its match URL through {@code searchForIds()}, which must fire
 	 * {@code STORAGE_PRESEARCH_EXECUTED} once, inside the database transaction, with the partition the search was
 	 * registered against.
 	 */
