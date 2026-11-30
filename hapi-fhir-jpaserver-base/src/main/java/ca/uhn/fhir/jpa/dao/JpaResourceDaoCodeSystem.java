@@ -251,8 +251,8 @@ public class JpaResourceDaoCodeSystem<T extends IBaseResource> extends BaseHapiF
 				theTransactionDetails,
 				theForceUpdate,
 				theCreateNewHistoryEntry);
-		// Empty the validation cache after commit. The expansion reset below also empties it, but only when a
-		// ValueSet using this CodeSystem was expanded, and never on delete.
+		// Empty the validation cache after commit. Storing the CodeSystem version below also empties it when it resets
+		// the expansion of a ValueSet using this CodeSystem, but only then, and never on delete.
 		if (!retVal.isUnchangedInCurrentOperation()) {
 			HapiTransactionService.executeAfterCommitOrExecuteNowIfNoTransactionIsActive(
 					myValidationSupport::invalidateCaches);
@@ -264,17 +264,6 @@ public class JpaResourceDaoCodeSystem<T extends IBaseResource> extends BaseHapiF
 
 				myTerminologyCodeSystemStorageSvc.storeNewCodeSystemVersionIfNeeded(
 						theResource, (ResourceTable) theEntity, theRequest);
-
-				String codeSystemUrl = theResource != null
-						? myFhirContext.newTerser().getSinglePrimitiveValueOrNull(theResource, "url")
-						: null;
-				/*
-				 * A version stored without being made current, by the first step of a terminology import, changes
-				 * nothing that expansions use yet. The import's last step brings them up to date.
-				 */
-				if (isNotBlank(codeSystemUrl) && ITermCodeSystemStorageSvc.isMakeVersionCurrent(theRequest)) {
-					myTermValueSetStorageSvc.reExpandValueSetsUsingCodeSystem(codeSystemUrl);
-				}
 			}
 
 			/*

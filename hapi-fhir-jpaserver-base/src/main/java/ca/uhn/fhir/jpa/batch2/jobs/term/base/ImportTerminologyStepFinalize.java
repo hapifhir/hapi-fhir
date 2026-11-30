@@ -129,7 +129,7 @@ public class ImportTerminologyStepFinalize<PT extends ImportTerminologyJobParame
 		 * earlier steps. Must precede the ValueSet activation below, or it could reset the pre-expansion that
 		 * activation starts.
 		 */
-		myTermCodeSystemStorageSvc.invalidateExpansionsAndCachesForCodeSystem(codeSystemUrl);
+		myTermCodeSystemStorageSvc.refreshExpansionsAndCachesForCodeSystem(codeSystemUrl);
 
 		for (String resourceToActivate : myResourcesToActivate) {
 			updateResourceStatusToActive(theStepExecutionDetails, resourceToActivate);

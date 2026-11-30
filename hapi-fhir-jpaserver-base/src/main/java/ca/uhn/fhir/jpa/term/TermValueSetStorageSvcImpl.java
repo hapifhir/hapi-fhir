@@ -164,7 +164,8 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 
 		return myTxService.withSystemRequestOnDefaultPartition().execute(() -> {
 			Optional<TermValueSet> existingStagingValueSet = fetchTermValueSetOpt(theUrl, theStagingVersionId);
-			if (existingStagingValueSet.isPresent() && isStagingVersion(existingStagingValueSet.get())) {
+			if (existingStagingValueSet.isPresent()
+					&& existingStagingValueSet.get().isStagingVersion()) {
 				ourLog.atInfo()
 						.setMessage("Reusing staging version for ValueSet Url[{}] Version[{}] with staging version: {}")
 						.addArgument(theUrl)
@@ -476,25 +477,13 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 	private void dropStagingVersion(TermValueSet theValueSet) {
 		HapiTransactionService.requireTransaction();
 
-		if (!isStagingVersion(theValueSet)) {
+		if (!theValueSet.isStagingVersion()) {
 			throw new InvalidRequestException(
 					Msg.code(2989) + "Cannot drop staging version of ValueSet[url=" + theValueSet.getUrl()
 							+ ", version=" + theValueSet.getVersion() + "] because it is not a staging version");
 		}
 
 		deleteTermValueSet(theValueSet);
-	}
-
-	/**
-	 * A staging version has an intended version and a version of its own that differs from it. The intended
-	 * version alone does not identify one, because {@link #activateStagingVersion(String, String)} renames
-	 * the staging version to its intended version and keeps the intended version. The live row of a
-	 * pre-expanded ValueSet therefore has one too.
-	 */
-	private static boolean isStagingVersion(TermValueSet theValueSet) {
-		String intendedVersionId = theValueSet.getIntendedVersionId();
-		String version = theValueSet.getVersion();
-		return intendedVersionId != null && version != null && !version.equals(intendedVersionId);
 	}
 
 	/**
@@ -1009,7 +998,7 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 				.withPropagation(Propagation.REQUIRES_NEW)
 				.execute(() -> {
 					Optional<TermValueSet> stagingValueSet = fetchTermValueSetOpt(theUrl, theStagingVersionId);
-					if (stagingValueSet.isEmpty() || !isStagingVersion(stagingValueSet.get())) {
+					if (stagingValueSet.isEmpty() || !stagingValueSet.get().isStagingVersion()) {
 						return false;
 					}
 

@@ -1133,7 +1133,7 @@ public class TermCodeSystemStorageSvcImplTest extends BaseJpaR5Test {
 	
 
 	@Test
-	void invalidateExpansionsAndCachesForCodeSystem_insideTransaction_clearsValidationCachesOnCommit() {
+	void refreshExpansionsAndCachesForCodeSystem_insideTransaction_clearsValidationCachesOnCommit() {
 		// Setup
 		CodeSystem cs = new CodeSystem();
 		cs.setUrl(URL_MY_CODE_SYSTEM);
@@ -1144,19 +1144,97 @@ public class TermCodeSystemStorageSvcImplTest extends BaseJpaR5Test {
 
 		// Test: validating A in the same transaction caches the answer after the call
 		runInTransaction(() -> {
-			mySvc.invalidateExpansionsAndCachesForCodeSystem(URL_MY_CODE_SYSTEM);
+			mySvc.refreshExpansionsAndCachesForCodeSystem(URL_MY_CODE_SYSTEM);
 			assertThat(validateCode("A").isOk()).isTrue();
 		});
 
 		// Verify: the caches were cleared on commit, so validating A again reads the database
-		myCaptureQueriesListener.clear();
-		assertThat(validateCode("A").isOk()).isTrue();
-		assertThat(myCaptureQueriesListener.countSelectQueriesForCurrentThread()).isPositive();
+		assertValidationOfAReadsTheDatabase();
 
 		// and caches the answer again, so a further validation reads nothing
+		assertValidationOfAIsCached();
+	}
+
+	/**
+	 * Concepts added to the version in use change what validation answers, so the caches are cleared.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void addCodeSystemConcepts_versionInUse_clearsValidationCaches() {
+		// Setup
+		givenVersionHoldingAWithItsValidationCached();
+
+		// Test
+		mySvc.addCodeSystemConcepts(newSrd(), newConcepts("1", "B"));
+
+		// Verify
+		assertValidationOfAReadsTheDatabase();
+	}
+
+	/**
+	 * Concepts added to a staging version are not used until it is activated, so the caches are kept.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void addCodeSystemConcepts_stagingVersion_keepsValidationCaches() {
+		// Setup
+		givenVersionHoldingAWithItsValidationCached();
+		String stagingVersionId =
+			mySvc.startStagingCodeSystemVersion(URL_MY_CODE_SYSTEM, "1", null).stagingVersionId();
+
+		// Test
+		mySvc.addCodeSystemConcepts(newSrd(), newConcepts(stagingVersionId, "B"));
+
+		// Verify
+		assertValidationOfAIsCached();
+	}
+
+	/**
+	 * Concepts removed from the version in use change what validation answers, so the caches are cleared.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void removeCodeSystemConcepts_versionInUse_clearsValidationCaches() {
+		// Setup
+		givenVersionHoldingAWithItsValidationCached();
+		mySvc.addCodeSystemConcepts(newSrd(), newConcepts("1", "B"));
+		assertThat(validateCode("A").isOk()).isTrue();
+		assertValidationOfAIsCached();
+
+		// Test
+		mySvc.removeCodeSystemConcepts(newSrd(), newConcepts("1", "B"));
+
+		// Verify
+		assertValidationOfAReadsTheDatabase();
+	}
+
+	private void givenVersionHoldingAWithItsValidationCached() {
+		createCodeSystem(withUrl(URL_MY_CODE_SYSTEM), withVersion("1"), withCodeSystemContent("not-present"));
+		mySvc.addCodeSystemConcepts(newSrd(), newConcepts("1", "A"));
+		assertThat(validateCode("A").isOk()).isTrue();
+		assertValidationOfAIsCached();
+	}
+
+	private static CodeSystem newConcepts(String theVersion, String... theCodes) {
+		CodeSystem retVal = new CodeSystem();
+		retVal.setUrl(URL_MY_CODE_SYSTEM);
+		retVal.setVersion(theVersion);
+		for (String code : theCodes) {
+			retVal.addConcept().setCode(code);
+		}
+		return retVal;
+	}
+
+	private void assertValidationOfAIsCached() {
 		myCaptureQueriesListener.clear();
 		assertThat(validateCode("A").isOk()).isTrue();
 		assertThat(myCaptureQueriesListener.countSelectQueriesForCurrentThread()).isZero();
+	}
+
+	private void assertValidationOfAReadsTheDatabase() {
+		myCaptureQueriesListener.clear();
+		assertThat(validateCode("A").isOk()).isTrue();
+		assertThat(myCaptureQueriesListener.countSelectQueriesForCurrentThread()).isPositive();
 	}
 
 	private IValidationSupport.CodeValidationResult validateCode(String theCode) {

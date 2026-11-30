@@ -100,6 +100,12 @@ public interface ITermCodeSystemStorageSvc {
 			List<ValueSet> theValueSets,
 			List<org.hl7.fhir.r4.model.ConceptMap> theConceptMaps);
 
+	/**
+	 * Stores the concepts of a stored CodeSystem resource in the terminology tables. Unless the request asks for the
+	 * version not to be made current (see {@link #isMakeVersionCurrent(RequestDetails)}), this also pre-expands again
+	 * the ValueSets that use the code system (see
+	 * {@link ca.uhn.fhir.jpa.term.api.ITermValueSetStorageSvc#reExpandValueSetsUsingCodeSystem(String)}).
+	 */
 	void storeNewCodeSystemVersionIfNeeded(
 			IBaseResource theCodeSystem, ResourceTable theResourceEntity, RequestDetails theRequestDetails);
 
@@ -178,6 +184,12 @@ public interface ITermCodeSystemStorageSvc {
 	 * Note that the concept parents {@link TermConcept#getParents()} are not populated by this
 	 * method. And must be explicitly populated by the caller.
 	 * </p>
+	 * <p>
+	 * Unless the version is a staging version (see
+	 * {@link #startStagingCodeSystemVersion(String, String, String)}), this also invalidates the stored ValueSet
+	 * expansions and the validation caches that may hold the old codes of the code system, the caches once the
+	 * transaction commits.
+	 * </p>
 	 *
 	 * @since 8.12.0
 	 */
@@ -187,17 +199,22 @@ public interface ITermCodeSystemStorageSvc {
 
 	/**
 	 * Removes concepts from a content=not-present CodeSystem in the database.
+	 * <p>
+	 * Unless the version is a staging version, this also invalidates the stored ValueSet expansions and the
+	 * validation caches that may hold the old codes of the code system, the caches once the transaction commits.
+	 * </p>
 	 *
 	 * @since 8.2.0
 	 */
 	UploadStatistics removeCodeSystemConcepts(RequestDetails theRequestDetails, IBaseResource theCodeSystem);
 
 	/**
-	 * Invalidates the stored ValueSet expansions and the validation caches that may hold the old codes of a code
-	 * system. Callers of {@link #addCodeSystemConcepts(RequestDetails, IBaseResource)},
-	 * {@link #removeCodeSystemConcepts(RequestDetails, IBaseResource)} or
-	 * {@link #activateStagingCodeSystemVersion(String, String, boolean)} must call it. If called inside a
-	 * transaction, the validation caches are cleared once it commits.
+	 * Pre-expands again the ValueSets that use a code system whose codes have changed (see
+	 * {@link ca.uhn.fhir.jpa.term.api.ITermValueSetStorageSvc#reExpandValueSetsUsingCodeSystem(String)}), and
+	 * invalidates the validation caches that may hold its old codes. Call it once the changed codes can be used,
+	 * such as at the end of a terminology import after
+	 * {@link #activateStagingCodeSystemVersion(String, String, boolean)}, not after each part of it. If called
+	 * inside a transaction, the pre-expansion jobs start and the validation caches are cleared once it commits.
 	 * <p>
 	 * The default implementation does nothing.
 	 * </p>
@@ -205,7 +222,8 @@ public interface ITermCodeSystemStorageSvc {
 	 * @param theCodeSystemUrl the code system URL, without a version
 	 * @since 9.2.0
 	 */
-	default void invalidateExpansionsAndCachesForCodeSystem(@Nonnull String theCodeSystemUrl) {}
+	// Created by Claude Opus 5.5
+	default void refreshExpansionsAndCachesForCodeSystem(@Nonnull String theCodeSystemUrl) {}
 
 	/**
 	 * Takes a CodeSystemVersion that is being staged (see {@link #startStagingCodeSystemVersion(String, String, String)})
