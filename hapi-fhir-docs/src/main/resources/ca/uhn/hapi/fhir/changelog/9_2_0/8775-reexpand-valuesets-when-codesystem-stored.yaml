@@ -1,8 +1,7 @@
 ---
 type: fix
 issue: 8775
-title: "Previously, storing a `CodeSystem` left the `ValueSet`s that include it unexpanded until each was stored again,
-  and a `ValueSet` that had failed to expand because the `CodeSystem` was missing stayed failed. `$expand` and `:in`
-  searches then expanded such a `ValueSet` in memory on each request, and failed with `HAPI-0832` if it had more codes
-  than the maximum expansion size in `JpaStorageSettings` (1000 by default). This has been fixed: these `ValueSet`s
-  are now pre-expanded again."
+title: "Previously, storing a `CodeSystem` did not pre-expand the `ValueSet`s that include it, even one whose
+  pre-expansion had failed because that `CodeSystem` was missing. `$expand` and `:in` searches on such a `ValueSet`
+  failed with `HAPI-0832` if it had more codes than the maximum expansion size. Storing a `CodeSystem` now pre-expands
+  these ValueSets."

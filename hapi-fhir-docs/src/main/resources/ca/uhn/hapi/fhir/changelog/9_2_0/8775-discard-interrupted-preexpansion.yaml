@@ -1,9 +1,8 @@
 ---
 type: security
 issue: 8775
-title: "Previously, storing a `CodeSystem` while a `ValueSet` that includes it was being pre-expanded could leave the
-  `ValueSet` expanded with codes missing, or with none. `$expand`, `$validate-code` and `:in` searches then treated
-  valid codes as not in the `ValueSet`, and `AuthorizationInterceptor` rules using `withCodeInValueSet` or
-  `withCodeNotInValueSet` could allow reads they should have denied. This started in 8.12.0. This has been fixed: the
-  `ValueSet` is now pre-expanded again from the `CodeSystem` as stored. An expansion left this way before upgrading is
-  kept; see the upgrade notes."
+title: "From 8.12.0, storing a `CodeSystem` while a `ValueSet` that includes it was being pre-expanded could leave codes
+  missing from the `ValueSet`'s expansion. `$expand`, `$validate-code` and `:in` searches then treated those codes as
+  not in the `ValueSet`, and `AuthorizationInterceptor` rules using `withCodeInValueSet` or `withCodeNotInValueSet`
+  could allow reads they should have denied. This has been fixed. To repair existing expansions, see the
+  upgrade notes."
