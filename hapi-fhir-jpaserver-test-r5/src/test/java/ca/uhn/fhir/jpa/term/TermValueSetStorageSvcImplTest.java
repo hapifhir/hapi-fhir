@@ -1,18 +1,27 @@
 package ca.uhn.fhir.jpa.term;
 
+import ca.uhn.fhir.batch2.api.IJobCoordinator;
+import ca.uhn.fhir.batch2.api.IJobPersistence;
 import ca.uhn.fhir.batch2.model.JobInstance;
 import ca.uhn.fhir.batch2.model.StatusEnum;
 import ca.uhn.fhir.batch2.model.WorkChunkStatusEnum;
+import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetCleanupParameters;
 import ca.uhn.fhir.jpa.dao.data.IBatch2WorkChunkRepository;
+import ca.uhn.fhir.jpa.dao.data.ITermValueSetConceptDao;
+import ca.uhn.fhir.jpa.dao.data.ITermValueSetConceptDesignationDao;
+import ca.uhn.fhir.jpa.dao.data.ITermValueSetDao;
 import ca.uhn.fhir.jpa.dao.r5.BaseJpaR5Test;
 import ca.uhn.fhir.jpa.dao.tx.HapiTransactionService;
+import ca.uhn.fhir.jpa.dao.tx.IHapiTransactionService;
 import ca.uhn.fhir.jpa.entity.Batch2WorkChunkEntity;
 import ca.uhn.fhir.jpa.entity.TermValueSet;
 import ca.uhn.fhir.jpa.entity.TermValueSetConcept;
 import ca.uhn.fhir.jpa.entity.TermValueSetConceptDesignation;
 import ca.uhn.fhir.jpa.entity.TermValueSetPreExpansionStatusEnum;
+import ca.uhn.fhir.jpa.model.config.PartitionSettings;
+import ca.uhn.fhir.jpa.term.api.ITermReadSvc;
 import ca.uhn.fhir.jpa.term.api.ITermValueSetStorageSvc;
 import ca.uhn.fhir.jpa.test.Batch2JobHelper;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
@@ -21,6 +30,7 @@ import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
 import ca.uhn.fhir.util.UrlUtil;
 import com.google.common.collect.ImmutableListMultimap;
 import com.google.common.collect.Multimaps;
+import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import org.hl7.fhir.r4.model.ValueSet;
 import org.junit.jupiter.api.AfterEach;
@@ -30,6 +40,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.context.annotation.Bean;
 
 import java.util.Collection;
 import java.util.Comparator;
@@ -40,6 +52,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetJobAppCtx.JOB_ID_PRE_EXPAND_VALUESET;
 import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetJobAppCtx.JOB_ID_PRE_EXPAND_VALUESET_CLEANUP;
@@ -53,6 +66,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.Mockito.mock;
 
 public class TermValueSetStorageSvcImplTest extends BaseJpaR5Test {
 
@@ -75,6 +89,42 @@ public class TermValueSetStorageSvcImplTest extends BaseJpaR5Test {
 
 		myPartitionSettings.setPartitioningEnabled(true);
 		myPartitionSettings.setDefaultPartitionId(-1);
+	}
+
+	/**
+	 * {@code JpaBatch2Config} autowires the {@link IJobPersistence} bean that it declares itself. A storage service
+	 * that resolves that bean while it is being created, before the configuration exists, closes a circular dependency
+	 * and the application context does not start.
+	 */
+	@Test
+	void testContextStartup_whenStorageServiceIsCreatedBeforeTheJobPersistenceConfig_starts() {
+		try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+			// Setup: beans are created in the order they are registered, so the storage service comes first
+			context.registerBean(TermValueSetStorageSvcImpl.class);
+			context.register(SelfAutowiringJobPersistenceConfig.class);
+			Stream.of(
+					JpaStorageSettings.class,
+					FhirContext.class,
+					ITermReadSvc.class,
+					EntityManager.class,
+					ITermValueSetDao.class,
+					ITermValueSetConceptDao.class,
+					ITermValueSetConceptDesignationDao.class,
+					IHapiTransactionService.class,
+					IJobCoordinator.class,
+					PartitionSettings.class)
+				.forEach(type -> registerMock(context, type));
+
+			// Test
+			context.refresh();
+
+			// Verify
+			assertThat(context.getBean(TermValueSetStorageSvcImpl.class)).isNotNull();
+		}
+	}
+
+	private static <T> void registerMock(AnnotationConfigApplicationContext theContext, Class<T> theType) {
+		theContext.registerBean(theType, () -> mock(theType));
 	}
 
 	@ParameterizedTest
@@ -1125,6 +1175,20 @@ public class TermValueSetStorageSvcImplTest extends BaseJpaR5Test {
 				theTarget.append("]\n");
 			}
 
+		}
+	}
+
+	/**
+	 * Has the shape of {@code JpaBatch2Config} and its base class: it autowires the bean that it declares.
+	 */
+	static class SelfAutowiringJobPersistenceConfig {
+
+		@Autowired
+		private IJobPersistence myPersistence;
+
+		@Bean
+		IJobPersistence jobPersistence() {
+			return mock(IJobPersistence.class);
 		}
 	}
 
