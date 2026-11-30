@@ -72,6 +72,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationContext;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.transaction.annotation.Propagation;
 
 import java.util.ArrayList;
@@ -128,6 +129,11 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 	@Autowired
 	private IJobCoordinator myJobCoordinator;
 
+	/**
+	 * Lazy because the batch2 configuration autowires the bean that it declares: resolving it while this service is
+	 * being created can close a circular dependency.
+	 */
+	@Lazy
 	@Autowired
 	private IJobPersistence myJobPersistence;
 
