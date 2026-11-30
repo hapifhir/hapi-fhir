@@ -57,7 +57,6 @@ import ca.uhn.fhir.util.IntCounter;
 import ca.uhn.fhir.util.StopWatch;
 import ca.uhn.fhir.util.UrlUtil;
 import ca.uhn.fhir.util.ValidateUtil;
-import ca.uhn.hapi.converters.canonical.VersionCanonicalizer;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.MultimapBuilder;
 import com.google.common.collect.SetMultimap;
@@ -66,7 +65,6 @@ import jakarta.annotation.Nullable;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import org.apache.commons.lang3.Validate;
-import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.r4.model.DecimalType;
 import org.hl7.fhir.r4.model.Enumerations;
 import org.hl7.fhir.r4.model.Extension;
@@ -76,9 +74,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Lazy;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Pageable;
-import org.springframework.data.domain.Slice;
 import org.springframework.transaction.annotation.Propagation;
 
 import java.util.ArrayList;
@@ -835,13 +830,21 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 	 */
 	private List<TermValueSet> findIncludingCodeSystemWithoutItsCodes(
 			String theCodeSystemUrl, TermValueSetPreExpansionStatusEnum theExpansionStatus) {
-		long hashUri = ResourceIndexedSearchParamUri.calculateHashUri(
+		return myTermValueSetDao.findByExpansionStatusAndIncludedSystemWithoutItsConcepts(
+				theExpansionStatus, calculateReferenceHashUri(theCodeSystemUrl), theCodeSystemUrl);
+	}
+
+	/**
+	 * Returns the {@code HASH_URI} under which the ValueSet {@code reference} search parameter indexes a CodeSystem
+	 * URL that a ValueSet includes.
+	 */
+	private long calculateReferenceHashUri(String theCodeSystemUrl) {
+		return ResourceIndexedSearchParamUri.calculateHashUri(
 				myPartitionSettings,
 				myPartitionSettings.getDefaultRequestPartitionId(),
 				"ValueSet",
 				ValueSet.SP_REFERENCE,
 				theCodeSystemUrl);
-		return myTermValueSetDao.findByIncludedSystemWithoutItsConcepts(theExpansionStatus, hashUri, theCodeSystemUrl);
 	}
 
 	// Created by Claude Opus 5.5
@@ -924,53 +927,19 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 	}
 
 	/**
-	 * Returns the {@link TermValueSetPreExpansionStatusEnum#FAILED_TO_EXPAND FAILED_TO_EXPAND} ValueSets whose compose
-	 * has an include or exclude naming the given CodeSystem.
+	 * Returns the {@link TermValueSetPreExpansionStatusEnum#FAILED_TO_EXPAND FAILED_TO_EXPAND} ValueSets that include
+	 * the given CodeSystem directly, whether or not they still hold codes of an earlier expansion.
 	 * <p>
 	 * ValueSets that reach the CodeSystem only through a ValueSet they include are not returned: when an included
 	 * ValueSet fails to expand, the pre-expansion of the ValueSet including it does not end
-	 * {@code FAILED_TO_EXPAND}, so there is no failed ValueSet to find that way.
+	 * {@code FAILED_TO_EXPAND}, so there is no failed ValueSet to find that way. Neither are ValueSets that name the
+	 * CodeSystem only in an exclude, which the {@code reference} search parameter does not index.
 	 * </p>
 	 */
 	// Created by Claude Opus 5.5
 	private List<TermValueSet> findFailedValueSetsUsingCodeSystem(String theCodeSystemUrl) {
-		VersionCanonicalizer versionCanonicalizer = new VersionCanonicalizer(myContext);
-		return myTxService.withSystemRequestOnDefaultPartition().execute(() -> {
-			List<TermValueSet> retVal = new ArrayList<>();
-			Pageable page = PageRequest.of(0, 1000);
-			Slice<TermValueSet> slice;
-			do {
-				slice = myTermValueSetDao.findByExpansionStatus(
-						page, TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND);
-				for (TermValueSet termValueSet : slice) {
-					IBaseResource valueSet =
-							provideValidationSupport().fetchValueSet(termValueSet.getUrl(), termValueSet.getVersion());
-					if (usesCodeSystem(versionCanonicalizer, valueSet, theCodeSystemUrl)) {
-						retVal.add(termValueSet);
-					}
-				}
-				page = slice.nextPageable();
-			} while (slice.hasNext());
-			return retVal;
-		});
-	}
-
-	// Created by Claude Opus 5.5
-	private static boolean usesCodeSystem(
-			VersionCanonicalizer theVersionCanonicalizer,
-			@Nullable IBaseResource theValueSet,
-			String theCodeSystemUrl) {
-		if (theValueSet == null) {
-			return false;
-		}
-		ValueSet.ValueSetComposeComponent compose =
-				theVersionCanonicalizer.valueSetToCanonical(theValueSet).getCompose();
-		for (ValueSet.ConceptSetComponent next : Iterables.concat(compose.getInclude(), compose.getExclude())) {
-			if (theCodeSystemUrl.equals(next.getSystem())) {
-				return true;
-			}
-		}
-		return false;
+		return myTermValueSetDao.findByExpansionStatusAndIncludedSystem(
+				TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, calculateReferenceHashUri(theCodeSystemUrl));
 	}
 
 	public void markValueSetAsFailedToExpand(String theUrl, String theVersion, String theFailureMessage) {

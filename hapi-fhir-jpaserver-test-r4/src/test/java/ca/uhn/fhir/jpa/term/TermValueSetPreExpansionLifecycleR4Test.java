@@ -539,6 +539,35 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 	}
 
 	/**
+	 * Marking a ValueSet as failed leaves the codes of its earlier expansion stored, so a failed ValueSet can still
+	 * hold codes of the CodeSystem it uses. Storing the CodeSystem again must pre-expand it all the same.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void preExpansion_codeSystemStoredAfterExpansionFailedKeepingEarlierCodes_expandsTheValueSet() {
+		myStorageSettings.setPreExpandValueSets(true);
+
+		// Given a ValueSet pre-expanded with A, then marked as failed, which keeps A stored
+		CodeSystem codeSystem = newCodeSystemHoldingConceptA(CS_URL);
+		codeSystem.setId("cs-failed-keeping-codes");
+		myCodeSystemDao.update(codeSystem, mySrd);
+		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
+		myBatch2JobHelper.awaitNoJobsRunning();
+		myTermValueSetStorageSvc.markValueSetAsFailedToExpand(VS_URL, null, "the failure");
+		assertEquals(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, findTermValueSet(VS_URL).getExpansionStatus());
+		assertThat(storedExpansionCodes(VS_URL)).containsExactly("A");
+
+		// When the CodeSystem is stored again with A and B
+		codeSystem.addConcept().setCode("B").setDisplay("Code B");
+		myCodeSystemDao.update(codeSystem, mySrd);
+		myBatch2JobHelper.awaitNoJobsRunning();
+
+		// Then the ValueSet is pre-expanded again, and holds A and B
+		assertEquals(TermValueSetPreExpansionStatusEnum.EXPANDED, findTermValueSet(VS_URL).getExpansionStatus());
+		assertThat(storedExpansionCodes(VS_URL)).containsExactly("A", "B");
+	}
+
+	/**
 	 * As {@link #preExpansion_codeSystemCreatedAfterExpansionFailed_expandsTheValueSet}, with the CodeSystem stored
 	 * the way {@code $upload-external-code-system} stores it: a not-present resource, and its concepts in the
 	 * terminology tables.

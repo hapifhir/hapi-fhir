@@ -163,7 +163,7 @@ public interface ITermValueSetStorageSvc {
 	 * job for each of those ValueSets, for each
 	 * {@link TermValueSetPreExpansionStatusEnum#NOT_EXPANDED NOT_EXPANDED} ValueSet that includes the CodeSystem
 	 * directly, and for each {@link TermValueSetPreExpansionStatusEnum#FAILED_TO_EXPAND FAILED_TO_EXPAND} ValueSet
-	 * whose compose names the CodeSystem. The jobs are created in the transaction, the caller's or one this method
+	 * that includes the CodeSystem directly. The jobs are created in the transaction, the caller's or one this method
 	 * opens, and start when it commits. The expansions are invalidated in any case; the jobs are started only when
 	 * ValueSet pre-expansion and its task are enabled.
 	 *
