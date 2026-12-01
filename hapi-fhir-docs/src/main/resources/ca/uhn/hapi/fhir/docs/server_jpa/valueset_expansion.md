@@ -47,17 +47,19 @@ job depends on which resource changed:
 - **Creating or updating a `ValueSet`** queues a pre-expansion job for that `ValueSet` in the same
   transaction that stores it. The job starts after that transaction commits, and the `ValueSet` is not
   stored if its job cannot be created.
-- **Creating, updating or uploading a `CodeSystem`** pre-expands the `ValueSet`s that include it again:
-  - `EXPANDED` ones whose expansion holds its codes, or holds none of them, such as one expanded while the
-    `CodeSystem` was a `content=not-present` placeholder.
+- **Creating, updating or uploading a `CodeSystem`** pre-expands again the ValueSets that include it:
+  - `EXPANDED` ones, including one expanded while the `CodeSystem` was a `content=not-present` placeholder.
   - `NOT_EXPANDED` ones.
   - `FAILED_TO_EXPAND` ones, such as one that failed because the `CodeSystem` was missing.
 
   Their stored expansion is cleared at once, and a job for each starts when the change commits. An upload
   with `$upload-external-code-system`, `$apply-codesystem-delta-add` or `$apply-codesystem-delta-remove` does
-  this when it finishes. A `ValueSet` that uses the `CodeSystem` only through another `ValueSet`
-  may not be pre-expanded again: invoke [`$invalidate-expansion`](#invalidate-expansion) on it. When the
-  pre-expansion task is disabled, the expansions are cleared but no job is queued.
+  this when it finishes.
+
+  If a `ValueSet` uses the `CodeSystem` only through another `ValueSet`, the `ValueSet` `reference` search
+  parameter is disabled, or the pre-expansion task is disabled
+  (`JpaStorageSettings#setEnableTaskPreExpandValueSets(false)`), the `ValueSet` may not be pre-expanded again:
+  invoke [`$invalidate-expansion`](#invalidate-expansion) on it.
 - **Calling [`$invalidate-expansion`](#invalidate-expansion)** on a `ValueSet` explicitly queues a
   pre-expansion job for it, regardless of its current status.
 
@@ -88,7 +90,7 @@ Each `ValueSet` has an expansion status stored in the `TRM_VALUESET` table:
 
 | Status | Meaning |
 |---|---|
-| `NOT_EXPANDED` | Not expanded yet, or its stored expansion was cleared. Queued for expansion only when the pre-expansion task is enabled |
+| `NOT_EXPANDED` | Not expanded yet, or its stored expansion was cleared |
 | `EXPANSION_IN_PROGRESS` | Currently being expanded |
 | `EXPANDED` | Successfully expanded; served from the persisted concept tables |
 | `FAILED_TO_EXPAND` | Expansion failed; see `EXPANSION_ERROR` for reason |
@@ -254,5 +256,6 @@ again and removes what the earlier job left behind.
 
 After resolving the root cause, use [`$invalidate-expansion`](#invalidate-expansion)
 on each affected `ValueSet` to reset its status to `NOT_EXPANDED` and immediately queue a new
-pre-expansion job. This is not needed for a `ValueSet` that storing or uploading the missing `CodeSystem`
-has already queued.
+pre-expansion job. A `ValueSet` that failed because a `CodeSystem` was missing is pre-expanded again when
+that `CodeSystem` is stored or uploaded, except in the cases listed under
+[The Background Pre-Expansion Job](#background-pre-expansion-job).
