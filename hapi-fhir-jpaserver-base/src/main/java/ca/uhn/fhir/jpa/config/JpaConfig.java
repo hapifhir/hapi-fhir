@@ -359,7 +359,7 @@ public class JpaConfig {
 			ISearchParamRegistry theSearchParamRegistry,
 			DaoRegistry theDaoRegistry,
 			IInterceptorService theInterceptorService,
-			JpaStorageSettings theSettings) {
+			PartitionSettings theSettings) {
 		return new PreResolveChainedSearchesInterceptor(
 				theContext, theInterceptorService, theSearchParamRegistry, theDaoRegistry, theSettings);
 	}

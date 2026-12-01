@@ -2,7 +2,6 @@ package ca.uhn.fhir.jpa.interceptor;
 
 import ca.uhn.fhir.interceptor.api.Hook;
 import ca.uhn.fhir.interceptor.api.Pointcut;
-import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.dao.r5.BaseJpaR5Test;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import ca.uhn.fhir.rest.api.server.IBundleProvider;
@@ -23,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 
 import java.util.ArrayList;
@@ -43,9 +43,6 @@ class PreResolveChainedSearchesInterceptorTest extends BaseJpaR5Test {
 
 	@Autowired
 	public PreResolveChainedSearchesInterceptor mySvc;
-
-	@Autowired
-	public JpaStorageSettings myStorageSettings;
 
 	@BeforeEach
 	public void before() throws Exception {
@@ -241,21 +238,101 @@ class PreResolveChainedSearchesInterceptorTest extends BaseJpaR5Test {
 	}
 
 	/**
+	 * {@code Observation.based-on} can point at several types, none of them Patient, so the chain is resolved
+	 * against each of them. Here a ServiceRequest and a CarePlan share the identifier, and both are matched.
+	 */
+	@Test
+	void testSearch_withChainOnReferenceWithSeveralNonPatientTargets_preResolvesAgainstEachTarget() {
+		// Setup
+		registerInterceptor(mySvc);
+		createResource("ServiceRequest", withId("SR0"), withIdentifier("http://order", "0"));
+		createResource("CarePlan", withId("CP0"), withIdentifier("http://order", "0"));
+		createObservation(withId("O-SR0"), withReference("basedOn", "ServiceRequest/SR0"), withObservationCode("http://code", "0"));
+		createObservation(withId("O-CP0"), withReference("basedOn", "CarePlan/CP0"), withObservationCode("http://code", "0"));
+		createObservation(withId("O-OTHER"), withObservationCode("http://code", "0"));
+
+		// Test
+		myCaptureQueriesListener.clear();
+		SearchParameterMap map = SearchParameterMap.newSynchronous();
+		map.add(Observation.SP_BASED_ON, new ReferenceParam("identifier", "http://order|0"));
+		map.add(Observation.SP_CODE, new TokenParam("http://code", "0"));
+		IBundleProvider result = myObservationDao.search(map, mySrd);
+
+		// Verify
+		assertThat(toUnqualifiedVersionlessIdValues(result)).containsExactlyInAnyOrder("Observation/O-SR0", "Observation/O-CP0");
+		assertThat(myLastSearch.get()).doesNotContain("based-on.identifier=");
+		assertThat(myLastSearch.get()).contains("based-on=");
+		assertThat(chainJoinSql()).isEmpty();
+	}
+
+	/**
+	 * The chain's only target type has no resource with the identifier, so the search can match nothing. The
+	 * chain is replaced rather than left for the database to join, which on a sharded database is a cross-shard
+	 * query only to find nothing.
+	 */
+	@Test
+	void testSearch_withChainOnUnknownIdentifier_matchesNothingWithoutChainJoin() {
+		// Setup
+		registerInterceptor(mySvc);
+		createEncounter(withId("E0"), withIdentifier("http://enc", "0"), withStatus("planned"));
+		createObservation(withId("O0"), withReference("encounter", "Encounter/E0"), withObservationCode("http://code", "0"));
+
+		// Test
+		myCaptureQueriesListener.clear();
+		SearchParameterMap map = SearchParameterMap.newSynchronous();
+		map.add(Observation.SP_ENCOUNTER, new ReferenceParam("identifier", "http://enc|unknown"));
+		map.add(Observation.SP_CODE, new TokenParam("http://code", "0"));
+		IBundleProvider result = myObservationDao.search(map, mySrd);
+
+		// Verify
+		assertThat(toUnqualifiedVersionlessIdValues(result)).isEmpty();
+		assertThat(myLastSearch.get()).doesNotContain("encounter.identifier=");
+		assertThat(chainJoinSql()).isEmpty();
+	}
+
+	/**
+	 * {@code Observation.subject} can point at several types, including Patient, so only Patient is tried. When no
+	 * Patient has the identifier, the chain is kept, so a Group with it is still found.
+	 */
+	@Test
+	void testSearch_withPatientFirstChainMatchingNoPatient_keepsChain() {
+		// Setup
+		registerInterceptor(mySvc);
+		createGroup(withId("G0"), withIdentifier("http://group", "0"));
+		createObservation(withId("O0"), withSubject("Group/G0"), withObservationCode("http://code", "0"));
+
+		// Test
+		SearchParameterMap map = SearchParameterMap.newSynchronous();
+		map.add(Observation.SP_SUBJECT, new ReferenceParam("identifier", "http://group|0"));
+		map.add(Observation.SP_CODE, new TokenParam("http://code", "0"));
+		IBundleProvider result = myObservationDao.search(map, mySrd);
+
+		// Verify
+		assertThat(toUnqualifiedVersionlessIdValues(result)).containsExactly("Observation/O0");
+		assertThat(myLastSearch.get()).contains("subject.identifier=");
+	}
+
+	/**
+	 * The captured queries that ran a chain as one join of the link and token tables.
+	 */
+	private List<String> chainJoinSql() {
+		return myCaptureQueriesListener.getSelectQueries().stream()
+			.map(t -> t.getSql(true, false))
+			.filter(t -> t.contains("HFJ_RES_LINK") && t.contains("HFJ_SPIDX_TOKEN"))
+			.toList();
+	}
+
+	/**
 	 * A conditional write resolves its match URL through {@code MatchResourceUrlService} and
-	 * {@code searchForIds()}, not through a search. A single parameter chain is pre-resolved there only when
-	 * {@link JpaStorageSettings#isPreResolveSingleParameterChainedSearches()} is enabled; otherwise it runs as a join
-	 * of {@code HFJ_RES_LINK} and {@code HFJ_SPIDX_TOKEN}. On a sharded database (e.g. Citus) that join is
-	 * cross-shard and takes seconds per write, against milliseconds for the same write with a direct reference.
+	 * {@code searchForIds()}, not through a search. Outside database partition mode a single parameter chain is not
+	 * pre-resolved there, so it runs as a join of {@code HFJ_RES_LINK} and {@code HFJ_SPIDX_TOKEN}, which a
+	 * non-sharded database handles well.
+	 *
+	 * @see ca.uhn.fhir.jpa.dao.r5.dbpartitionmode.PreResolveChainedSearchesInterceptorDbpmTest
 	 */
 	@ParameterizedTest
-	@CsvSource(useHeadersInDisplayName = true, textBlock = """
-		InTransaction, PreResolveSingleParameter, ExpectChainJoin, ExpectExecutedSearchUrl
-		false        , true                     , false          , ?practitioner=Practitioner/PR0
-		true         , true                     , false          , ?practitioner=Practitioner/PR0
-		false        , false                    , true           , ?practitioner.identifier=http%3A//license%7C0
-		true         , false                    , true           , ?practitioner.identifier=http%3A//license%7C0
-		""")
-	void testConditionalUpdate_withChainedIdentifierMatchUrl_preResolvesChainOnlyWhenEnabled(boolean theInTransaction, boolean thePreResolveSingleParameter, boolean theExpectChainJoin, String theExpectedExecutedSearchUrl) {
+	@ValueSource(booleans = {true, false})
+	void testConditionalUpdate_withChainedIdentifierMatchUrl_isNotPreResolvedOutsideDatabasePartitionMode(boolean theInTransaction) {
 		// Setup
 		registerInterceptor(mySvc);
 		createResource("Practitioner", withId("PR0"), withIdentifier("http://license", "0"));
@@ -267,32 +344,24 @@ class PreResolveChainedSearchesInterceptorTest extends BaseJpaR5Test {
 		String matchUrl = "PractitionerRole?practitioner.identifier=http://license|0";
 
 		// Test
-		try {
-			myStorageSettings.setPreResolveSingleParameterChainedSearches(thePreResolveSingleParameter);
-			myCaptureQueriesListener.clear();
-			if (theInTransaction) {
-				BundleBuilder bb = new BundleBuilder(myFhirContext);
-				bb.addTransactionUpdateEntry(update).conditional(matchUrl);
-				mySystemDao.transaction(mySrd, bb.getBundleTyped());
-			} else {
-				myPractitionerRoleDao.update(update, matchUrl, mySrd);
-			}
-			List<String> chainJoinSql = myCaptureQueriesListener.getSelectQueries().stream()
-				.map(t -> t.getSql(true, false))
-				.filter(t -> t.contains("HFJ_RES_LINK") && t.contains("HFJ_SPIDX_TOKEN"))
-				.toList();
-
-			// Verify - the existing PractitionerRole is updated in place
-			PractitionerRole updated = myPractitionerRoleDao.read(roleId, mySrd);
-			assertThat(updated.getActive()).isTrue();
-			assertThat(updated.getIdElement().getVersionIdPart()).isEqualTo("2");
-
-			// Verify - the chain was pre-resolved, or left for the database to join
-			assertThat(myLastSearch.get()).isEqualTo(theExpectedExecutedSearchUrl);
-			assertThat(chainJoinSql.isEmpty()).isEqualTo(!theExpectChainJoin);
-		} finally {
-			myStorageSettings.setPreResolveSingleParameterChainedSearches(false);
+		myCaptureQueriesListener.clear();
+		if (theInTransaction) {
+			BundleBuilder bb = new BundleBuilder(myFhirContext);
+			bb.addTransactionUpdateEntry(update).conditional(matchUrl);
+			mySystemDao.transaction(mySrd, bb.getBundleTyped());
+		} else {
+			myPractitionerRoleDao.update(update, matchUrl, mySrd);
 		}
+		List<String> chainJoinSql = chainJoinSql();
+
+		// Verify - the existing PractitionerRole is updated in place
+		PractitionerRole updated = myPractitionerRoleDao.read(roleId, mySrd);
+		assertThat(updated.getActive()).isTrue();
+		assertThat(updated.getIdElement().getVersionIdPart()).isEqualTo("2");
+
+		// Verify - the chain was left for the database to join
+		assertThat(myLastSearch.get()).isEqualTo("?practitioner.identifier=http%3A//license%7C0");
+		assertThat(chainJoinSql).isNotEmpty();
 	}
 
 	public class SearchCaptureInterceptor {
