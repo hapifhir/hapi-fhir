@@ -68,7 +68,7 @@ public abstract class BaseBatch2Config {
 	 * before the configuration exists.
 	 */
 	@Autowired
-	ObjectProvider<IJobPersistence> myPersistence;
+	ObjectProvider<IJobPersistence> myJobPersistenceProvider;
 
 	@Autowired
 	IBrokerClient myBrokerClient;
@@ -90,7 +90,7 @@ public abstract class BaseBatch2Config {
 			IJobStepExecutionServices theJobStepExecutionServices,
 			IReductionStepExecutorService theReductionStepExecutorService) {
 		return new WorkChunkProcessor(
-				myPersistence.getObject(),
+				myJobPersistenceProvider.getObject(),
 				theBatchJobSender,
 				myHapiTransactionService,
 				theJobStepExecutionServices,
@@ -106,7 +106,10 @@ public abstract class BaseBatch2Config {
 	public IJobCoordinator batch2JobCoordinator(
 			JobDefinitionRegistry theJobDefinitionRegistry, IHapiTransactionService theTransactionService) {
 		return new JobCoordinatorImpl(
-				myPersistence.getObject(), theJobDefinitionRegistry, theTransactionService, myInterceptorService);
+				myJobPersistenceProvider.getObject(),
+				theJobDefinitionRegistry,
+				theTransactionService,
+				myInterceptorService);
 	}
 
 	@Bean
@@ -135,7 +138,7 @@ public abstract class BaseBatch2Config {
 			IJobStepExecutionServices theJobStepExecutionServices) {
 		return new JobMaintenanceServiceImpl(
 				theSchedulerService,
-				myPersistence.getObject(),
+				myJobPersistenceProvider.getObject(),
 				theStorageSettings,
 				theJobDefinitionRegistry,
 				theBatchJobSender,
