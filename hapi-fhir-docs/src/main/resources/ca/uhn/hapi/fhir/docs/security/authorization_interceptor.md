@@ -134,6 +134,18 @@ AuthorizationInterceptor can be used to provide nuanced control over the kinds o
 {{snippet:classpath:/ca/uhn/hapi/fhir/docs/AuthorizationInterceptors.java|bulkExport}}
 ```
 
+<a id="authorizing-trigger-subscription"></a>
+
+# Authorizing the Trigger Subscription Operation
+
+<div class="helpWarningCalloutBox">
+<code>$trigger-subscription</code> is a privileged operation. A user who can invoke it and can also create or update Subscription resources can use the two together to exfiltrate data, including resources they are not permitted to read.
+</div>
+
+The JPA Server <code>$trigger-subscription</code> operation re-delivers existing resources to Subscriptions. It does not return the resources to the caller, and it does not check whether the caller is permitted to read them. A resource is delivered only to an active Subscription whose criteria it matches. This is the case whether the resources are selected using <code>resourceId</code> or <code>searchUrl</code>, and whether the rule permitting the operation uses <code>andAllowAllResponses()</code> or <code>andRequireExplicitResponseAuthorization()</code>.
+
+Because the Subscription determines where the data is sent, a user who can create or update a Subscription can direct deliveries to an endpoint they control. Permit <code>$trigger-subscription</code> only for trusted users, and avoid permitting it for users who can also write Subscription resources unless they are trusted with all of the data those Subscriptions could deliver.
+
 # Advanced Compartment authorization
 
 AuthorizationInterceptor can be used to provide fine-grained control over compartment reads and writes as well.
