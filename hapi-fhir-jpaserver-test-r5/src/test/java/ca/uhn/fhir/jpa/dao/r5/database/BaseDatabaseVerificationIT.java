@@ -307,6 +307,10 @@ public abstract class BaseDatabaseVerificationIT extends BaseJpaTest implements 
 			SchemaMigrator schemaMigrator = new SchemaMigrator(
 				"HAPI FHIR", MIGRATION_TABLENAME, dataSource, new Properties(), tasks, hapiMigrationStorageSvc);
 			schemaMigrator.setDriverType(myJpaDatabaseContextConfigParamObject.getJpaEmbeddedDatabase().getDriverType());
+			if (isNotBlank(myInitSchemaClasspath)) {
+				// The schema was created from the DDL file above, without migration history
+				schemaMigrator.setExistingSchemaFromCurrentDdl(true);
+			}
 
 			ourLog.info("About to run migration...");
 			schemaMigrator.createMigrationTableIfRequired();
