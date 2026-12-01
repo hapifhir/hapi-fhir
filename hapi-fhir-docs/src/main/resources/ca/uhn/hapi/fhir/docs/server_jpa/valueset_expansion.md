@@ -197,13 +197,27 @@ invalidated).
 ### Invalidating Expansion: `$invalidate-expansion`
 
 `$invalidate-expansion` is a HAPI-specific operation (it is not part of the FHIR standard). It
-resets a ValueSet's status to `NOT_EXPANDED` and immediately queues a new pre-expansion job for it.
-The `EXPANSION_ERROR` from the previous failure is preserved on the `NOT_EXPANDED` entry so the
-failure reason remains visible while re-expansion is pending.
+queues a new pre-expansion job for a ValueSet. The ValueSet keeps its status, and the reason for any
+earlier failure, until the job starts; the job then sets it to `EXPANSION_IN_PROGRESS`.
 
 ```http request
 POST [base]/ValueSet/[id]/$invalidate-expansion
 ```
+
+<a id="invalidate-expansion-polling"></a>
+
+#### Polling for completion
+
+The operation answers `202 Accepted`, with the URL to poll for the job in its `Content-Location` header.
+Send it with `Prefer: respond-async`; without that header, the response carries a warning.
+
+```http request
+GET [base]/ValueSet/$hapi.fhir.invalidate-expansion.poll-for-status?jobInstanceId=[job ID]
+```
+
+The poll answers `202` while the job is queued or running, `200` once it has completed or was cancelled,
+and `500` if it failed. A `200` does not mean the ValueSet was expanded: check its status with
+[`$hapi.fhir.expansion-status`](#expansion-status).
 
 <a id="troubleshooting-expansion-failures"></a>
 
@@ -255,7 +269,7 @@ again and removes what the earlier job left behind.
 ### Triggering re-expansion
 
 After resolving the root cause, use [`$invalidate-expansion`](#invalidate-expansion)
-on each affected `ValueSet` to reset its status to `NOT_EXPANDED` and immediately queue a new
-pre-expansion job. A `ValueSet` that failed because a `CodeSystem` was missing is pre-expanded again when
-that `CodeSystem` is stored or uploaded, except in the cases listed under
-[The Background Pre-Expansion Job](#background-pre-expansion-job).
+on each affected `ValueSet` to queue a new pre-expansion job. A `ValueSet` that failed because a
+`CodeSystem` was missing is pre-expanded again when that `CodeSystem` is stored or uploaded, unless it uses
+the `CodeSystem` only through another `ValueSet`, or the `reference` search parameter or the pre-expansion
+task is disabled (see [The Background Pre-Expansion Job](#background-pre-expansion-job)).
