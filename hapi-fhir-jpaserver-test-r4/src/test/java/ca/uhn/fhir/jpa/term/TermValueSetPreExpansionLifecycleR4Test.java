@@ -102,6 +102,10 @@ import static org.junit.jupiter.api.Assertions.fail;
  * allowed to start at all - including the content a job produces when it runs against terminology
  * that is not in the state it needs. {@link ValueSetExpansionR4Test} covers {@code $expand}
  * content/query behavior generally.
+ * <p>
+ * {@link WhenACodeSystemIsStored} covers the pre-expansion that storing a CodeSystem starts, and
+ * {@link WhenAnImportChangesTheCodeSystem} the one that a terminology import starts.
+ * </p>
  */
 // Created by claude-sonnet-5
 class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
@@ -111,8 +115,6 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 	 * to {@link ITermDeferredStorageSvc}.
 	 */
 	private static final int LARGE_CODE_SYSTEM_CONCEPT_COUNT = 150;
-
-	private static final String VS_INVALIDATION_URL = "http://vs-invalidation-clears-timestamp";
 
 	@Autowired
 	private TerminologyTestHelper myTerminologyTestHelper;
@@ -363,364 +365,6 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 				.contains("CodeSystem could not be found: http://unknown-system-success-then-broken");
 			assertThat(termValueSet.getExpansionTimestamp()).isNull();
 		});
-	}
-
-	@Test
-	void preExpansion_onCodeSystemContentUpdate_preExpandsTheValueSetAgainWithTheNewContent() {
-		myStorageSettings.setPreExpandValueSets(true);
-
-		// Given a ValueSet pre-expanded against a CodeSystem — this is a distinct trigger from the two
-		// tests above: the CodeSystem itself still resolves, its *content* changed, which auto-invalidates
-		// (not fails) any dependent EXPANDED ValueSets.
-		CodeSystem cs = givenValueSetPreExpandedAgainstCodeSystemHoldingConceptA();
-
-		// When the underlying CodeSystem's content is updated
-		cs.getConcept().clear();
-		cs.addConcept().setCode("B").setDisplay("Code B");
-		myCodeSystemDao.update(cs, mySrd);
-		myBatch2JobHelper.awaitNoJobsRunning();
-
-		// Then the ValueSet is pre-expanded again without being stored again, and holds only B
-		assertEquals(
-			TermValueSetPreExpansionStatusEnum.EXPANDED,
-			findTermValueSet(VS_INVALIDATION_URL).getExpansionStatus());
-		ValueSet expansion = myValueSetDao.expandByIdentifier(VS_INVALIDATION_URL, null);
-		assertThat(expansion.getExpansion().getContains())
-			.extracting(ValueSet.ValueSetExpansionContainsComponent::getCode)
-			.containsExactly("B");
-	}
-
-	/**
-	 * Control for {@link #preExpansion_onCodeSystemContentUpdate_preExpandsTheValueSetAgainWithTheNewContent}: with the
-	 * pre-expansion task disabled, the outdated expansion is still invalidated, but no pre-expansion is started.
-	 */
-	// Created by Claude Opus 5.5
-	@Test
-	void preExpansion_onCodeSystemContentUpdateWithPreExpansionTaskDisabled_onlyInvalidatesTheExpansion() {
-		myStorageSettings.setPreExpandValueSets(true);
-
-		// Given a pre-expanded ValueSet, and the pre-expansion task then disabled
-		CodeSystem cs = givenValueSetPreExpandedAgainstCodeSystemHoldingConceptA();
-		myStorageSettings.setEnableTaskPreExpandValueSets(false);
-		int preExpansionJobCount = myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET).size();
-
-		// When the underlying CodeSystem's content is updated
-		cs.getConcept().clear();
-		cs.addConcept().setCode("B").setDisplay("Code B");
-		myCodeSystemDao.update(cs, mySrd);
-		myBatch2JobHelper.awaitNoJobsRunning();
-
-		// Then the ValueSet's expansion is marked NOT_EXPANDED (not failed), its timestamp is cleared, and no
-		// pre-expansion is started
-		TermValueSet termValueSet = findTermValueSet(VS_INVALIDATION_URL);
-		assertEquals(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED, termValueSet.getExpansionStatus());
-		assertThat(termValueSet.getExpansionTimestamp()).isNull();
-		assertThat(myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET)).hasSize(preExpansionJobCount);
-	}
-
-	// Created by Claude Opus 5.5
-	@Test
-	void preExpansion_onCodeSystemContentUpdateDuringPreExpansion_preExpandsTheValueSetNotItsStagingCopy() {
-		myStorageSettings.setPreExpandValueSets(true);
-
-		// Given a pre-expanded ValueSet, and a pre-expansion of it that has started writing its staging copy, as when
-		// an IG is reinstalled or a CodeSystem is updated twice in quick succession. The staging copy has a generated
-		// version and is written here the way the job's steps write it, since a running job cannot be paused there.
-		CodeSystem cs = givenValueSetPreExpandedAgainstCodeSystemHoldingConceptA();
-		String stagingVersion = myTermValueSetStorageSvc.startStagingVersion(VS_INVALIDATION_URL, null);
-		ValueSet stagedConcepts = new ValueSet();
-		stagedConcepts.setUrl(VS_INVALIDATION_URL);
-		stagedConcepts.setVersion(stagingVersion);
-		stagedConcepts.getExpansion().addContains().setSystem(cs.getUrl()).setCode("A").setDisplay("Code A");
-		myTermValueSetStorageSvc.addConceptsToExpansion(stagedConcepts, 0);
-		long valueSetJobCount = countPreExpansionJobsForUnversionedValueSet(VS_INVALIDATION_URL);
-
-		// When the underlying CodeSystem's content is updated
-		cs.getConcept().clear();
-		cs.addConcept().setCode("B").setDisplay("Code B");
-		myCodeSystemDao.update(cs, mySrd);
-		myBatch2JobHelper.awaitNoJobsRunning();
-
-		// Then no pre-expansion is started for the staging copy, exactly one is started for the ValueSet, and the
-		// ValueSet holds only B
-		assertThat(myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET))
-			.extracting(job -> job.getParameters(PreExpandValueSetParameters.class).getVersion())
-			.doesNotContain(stagingVersion);
-		assertThat(countPreExpansionJobsForUnversionedValueSet(VS_INVALIDATION_URL)).isEqualTo(valueSetJobCount + 1);
-		assertEquals(
-			TermValueSetPreExpansionStatusEnum.EXPANDED,
-			findTermValueSet(VS_INVALIDATION_URL).getExpansionStatus());
-		ValueSet expansion = myValueSetDao.expandByIdentifier(VS_INVALIDATION_URL, null);
-		assertThat(expansion.getExpansion().getContains())
-			.extracting(ValueSet.ValueSetExpansionContainsComponent::getCode)
-			.containsExactly("B");
-	}
-
-	// Created by Claude Opus 5.5
-	private long countPreExpansionJobsForUnversionedValueSet(String theUrl) {
-		return myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET).stream()
-			.map(job -> job.getParameters(PreExpandValueSetParameters.class))
-			.filter(parameters -> theUrl.equals(parameters.getUrl()) && parameters.getVersion() == null)
-			.count();
-	}
-
-	// Created by Claude Opus 5.5
-	@AfterEach
-	void restorePreExpansionTask() {
-		myStorageSettings.setEnableTaskPreExpandValueSets(new JpaStorageSettings().isEnableTaskPreExpandValueSets());
-	}
-
-	private CodeSystem givenValueSetPreExpandedAgainstCodeSystemHoldingConceptA() {
-		CodeSystem cs = new CodeSystem();
-		cs.setId("cs-invalidation-clears-timestamp");
-		cs.setUrl("http://cs-invalidation-clears-timestamp");
-		cs.setContent(CodeSystem.CodeSystemContentMode.COMPLETE);
-		cs.setStatus(Enumerations.PublicationStatus.ACTIVE);
-		cs.addConcept().setCode("A").setDisplay("Code A");
-		myCodeSystemDao.update(cs, mySrd);
-
-		ValueSet vs = new ValueSet();
-		vs.setId("vs-invalidation-clears-timestamp");
-		vs.setUrl(VS_INVALIDATION_URL);
-		vs.setStatus(Enumerations.PublicationStatus.ACTIVE);
-		vs.getCompose().addInclude().setSystem("http://cs-invalidation-clears-timestamp");
-		myValueSetDao.update(vs, mySrd);
-		myBatch2JobHelper.awaitNoJobsRunning();
-
-		assertThat(findTermValueSet(VS_INVALIDATION_URL).getExpansionTimestamp()).isNotNull();
-		return cs;
-	}
-
-	/**
-	 * Unlike {@link #preExpansion_onFailureThenFixedRetry_updatesToExpansionSuccess}, the ValueSet is not stored
-	 * again: creating the CodeSystem its pre-expansion could not find is enough.
-	 */
-	// Created by Claude Opus 5.5
-	@Test
-	void preExpansion_codeSystemCreatedAfterExpansionFailed_expandsTheValueSet() {
-		myStorageSettings.setPreExpandValueSets(true);
-
-		// Given a ValueSet including all of a CodeSystem the server does not have yet, so its pre-expansion fails
-		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
-		myBatch2JobHelper.awaitNoJobsRunning();
-		assertEquals(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, findTermValueSet(VS_URL).getExpansionStatus());
-
-		// When the CodeSystem is created with A
-		myCodeSystemDao.create(newCodeSystemHoldingConceptA(CS_URL), mySrd);
-		myBatch2JobHelper.awaitNoJobsRunning();
-
-		// Then the ValueSet is pre-expanded again, and holds A
-		TermValueSet termValueSet = findTermValueSet(VS_URL);
-		assertEquals(TermValueSetPreExpansionStatusEnum.EXPANDED, termValueSet.getExpansionStatus());
-		assertThat(termValueSet.getTotalConcepts()).isEqualTo(1L);
-	}
-
-	/**
-	 * Control for {@link #preExpansion_codeSystemCreatedAfterExpansionFailed_expandsTheValueSet}: a CodeSystem the
-	 * ValueSet does not use starts no pre-expansion.
-	 */
-	// Created by Claude Opus 5.5
-	@Test
-	void preExpansion_otherCodeSystemCreatedAfterExpansionFailed_leavesTheValueSetFailed() {
-		myStorageSettings.setPreExpandValueSets(true);
-
-		// Given a ValueSet whose pre-expansion failed because its CodeSystem is missing
-		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
-		myBatch2JobHelper.awaitNoJobsRunning();
-		int preExpansionJobCount = myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET).size();
-
-		// When a CodeSystem with another URL is created
-		myCodeSystemDao.create(newCodeSystemHoldingConceptA("http://other-code-system"), mySrd);
-		myBatch2JobHelper.awaitNoJobsRunning();
-
-		// Then no pre-expansion is started, and the ValueSet stays failed
-		assertThat(myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET)).hasSize(preExpansionJobCount);
-		assertEquals(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, findTermValueSet(VS_URL).getExpansionStatus());
-	}
-
-	/**
-	 * Marking a ValueSet as failed leaves the codes of its earlier expansion stored, so a failed ValueSet can still
-	 * hold codes of the CodeSystem it uses. Storing the CodeSystem again must pre-expand it all the same.
-	 */
-	// Created by Claude Opus 5.5
-	@Test
-	void preExpansion_codeSystemStoredAfterExpansionFailedKeepingEarlierCodes_expandsTheValueSet() {
-		myStorageSettings.setPreExpandValueSets(true);
-
-		// Given a ValueSet pre-expanded with A, then marked as failed, which keeps A stored
-		CodeSystem codeSystem = newCodeSystemHoldingConceptA(CS_URL);
-		codeSystem.setId("cs-failed-keeping-codes");
-		myCodeSystemDao.update(codeSystem, mySrd);
-		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
-		myBatch2JobHelper.awaitNoJobsRunning();
-		myTermValueSetStorageSvc.markValueSetAsFailedToExpand(VS_URL, null, "the failure");
-		assertEquals(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, findTermValueSet(VS_URL).getExpansionStatus());
-		assertThat(storedExpansionCodes(VS_URL)).containsExactly("A");
-
-		// When the CodeSystem is stored again with A and B
-		codeSystem.addConcept().setCode("B").setDisplay("Code B");
-		myCodeSystemDao.update(codeSystem, mySrd);
-		myBatch2JobHelper.awaitNoJobsRunning();
-
-		// Then the ValueSet is pre-expanded again, and holds A and B
-		assertEquals(TermValueSetPreExpansionStatusEnum.EXPANDED, findTermValueSet(VS_URL).getExpansionStatus());
-		assertThat(storedExpansionCodes(VS_URL)).containsExactly("A", "B");
-	}
-
-	/**
-	 * As {@link #preExpansion_codeSystemCreatedAfterExpansionFailed_expandsTheValueSet}, with the CodeSystem stored
-	 * the way {@code $upload-external-code-system} stores it: a not-present resource, and its concepts in the
-	 * terminology tables.
-	 */
-	@Test
-	void preExpansion_codeSystemVersionStoredAfterExpansionFailed_expandsTheValueSet() {
-		myStorageSettings.setPreExpandValueSets(true);
-
-		// Given a ValueSet including all of a CodeSystem the server does not have yet, so its pre-expansion fails
-		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
-		myBatch2JobHelper.awaitNoJobsRunning();
-		assertEquals(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, findTermValueSet(VS_URL).getExpansionStatus());
-
-		// When a version of the CodeSystem holding A is stored directly, as an import's last step stores it
-		CodeSystem codeSystem = new CodeSystem();
-		codeSystem.setUrl(CS_URL);
-		codeSystem.setContent(CodeSystem.CodeSystemContentMode.NOTPRESENT);
-		TermCodeSystemVersion codeSystemVersion = new TermCodeSystemVersion();
-		codeSystemVersion.addConcept().setCode("A").setDisplay("Code A");
-		myTermCodeSystemStorageSvc.storeNewCodeSystemVersion(codeSystem, codeSystemVersion, mySrd, List.of(), List.of());
-		myBatch2JobHelper.awaitNoJobsRunning();
-
-		// Then the ValueSet is pre-expanded again, and holds A
-		TermValueSet termValueSet = findTermValueSet(VS_URL);
-		assertEquals(TermValueSetPreExpansionStatusEnum.EXPANDED, termValueSet.getExpansionStatus());
-		assertThat(termValueSet.getTotalConcepts()).isEqualTo(1L);
-	}
-
-	/**
-	 * Same as {@link #preExpansion_codeSystemVersionStoredAfterExpansionFailed_expandsTheValueSet}, but through the
-	 * {@code $upload-external-code-system} import job. The job stores the CodeSystem resource in its first step and
-	 * makes the uploaded version current only in its last.
-	 */
-	// Created by Claude Opus 5.5
-	@Test
-	void preExpansion_codeSystemImportedAfterExpansionFailed_expandsTheValueSet() throws IOException {
-		myStorageSettings.setPreExpandValueSets(true);
-
-		// Given a ValueSet including all of a CodeSystem the server does not have yet, so its pre-expansion fails
-		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
-		myBatch2JobHelper.awaitNoJobsRunning();
-		assertEquals(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, findTermValueSet(VS_URL).getExpansionStatus());
-
-		// When the CodeSystem is imported with A
-		importCodeSystem("1", "A");
-
-		// Then the ValueSet is pre-expanded again, and holds A
-		assertEquals(TermValueSetPreExpansionStatusEnum.EXPANDED, findTermValueSet(VS_URL).getExpansionStatus());
-		assertThat(storedExpansionCodes(VS_URL)).containsExactly("A");
-	}
-
-	/**
-	 * Importing a new version of a CodeSystem clears the stored expansions that hold its codes. The ValueSet must
-	 * end up expanded from the new version, not from the version that was current while the import ran.
-	 */
-	// Created by Claude Opus 5.5
-	@Test
-	void preExpansion_newCodeSystemVersionImported_preExpandsTheValueSetFromTheNewVersion() throws IOException {
-		myStorageSettings.setPreExpandValueSets(true);
-
-		// Given a ValueSet pre-expanded from version 1 of an imported CodeSystem, holding A
-		importCodeSystem("1", "A");
-		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
-		myBatch2JobHelper.awaitNoJobsRunning();
-		assertEquals(TermValueSetPreExpansionStatusEnum.EXPANDED, findTermValueSet(VS_URL).getExpansionStatus());
-		assertThat(storedExpansionCodes(VS_URL)).containsExactly("A");
-
-		// When version 2, holding only B, is imported and made current
-		importCodeSystem("2", "B");
-
-		// Then the ValueSet is pre-expanded again from version 2, and holds only B
-		assertEquals(TermValueSetPreExpansionStatusEnum.EXPANDED, findTermValueSet(VS_URL).getExpansionStatus());
-		assertThat(storedExpansionCodes(VS_URL)).containsExactly("B");
-	}
-
-	/**
-	 * Control for {@link #preExpansion_newCodeSystemVersionImported_preExpandsTheValueSetFromTheNewVersion}: a version
-	 * imported without being made current does not change what the ValueSet expands to.
-	 */
-	// Created by Claude Opus 5.5
-	@Test
-	void preExpansion_newCodeSystemVersionImportedNotCurrent_stillExpandsFromTheCurrentVersion() throws IOException {
-		myStorageSettings.setPreExpandValueSets(true);
-
-		// Given a ValueSet pre-expanded from version 1 of an imported CodeSystem, holding A
-		importCodeSystem("1", "A");
-		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
-		myBatch2JobHelper.awaitNoJobsRunning();
-		assertThat(storedExpansionCodes(VS_URL)).containsExactly("A");
-
-		// When version 2, holding only B, is imported without being made current
-		myTerminologyTestHelper.startImportCustomJobAndWaitForCompletion(
-			CS_URL, "2", newConceptsZip("B"), ImportTerminologyModeEnum.SNAPSHOT, true);
-		myBatch2JobHelper.awaitNoJobsRunning();
-
-		// Then the ValueSet is still expanded from version 1, and holds A
-		assertEquals(TermValueSetPreExpansionStatusEnum.EXPANDED, findTermValueSet(VS_URL).getExpansionStatus());
-		assertThat(storedExpansionCodes(VS_URL)).containsExactly("A");
-	}
-
-	/**
-	 * A delta import ({@code $apply-codesystem-delta-add}) changes the version it names in place. When that is the
-	 * current version, the ValueSet must be expanded again even though the import does not make the version current.
-	 */
-	// Created by Claude Opus 5.5
-	@Test
-	void preExpansion_deltaAddedToCurrentVersionNotMadeCurrent_preExpandsTheValueSetWithTheAddedCode() throws IOException {
-		myStorageSettings.setPreExpandValueSets(true);
-
-		// Given a ValueSet pre-expanded from version 1 of an imported CodeSystem, holding A
-		importCodeSystem("1", "A");
-		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
-		myBatch2JobHelper.awaitNoJobsRunning();
-		assertThat(storedExpansionCodes(VS_URL)).containsExactly("A");
-
-		// When B is added to version 1 by a delta import that does not make the version current
-		myTerminologyTestHelper.startImportCustomJobAndWaitForCompletion(
-			CS_URL, "1", newConceptsZip("B"), ImportTerminologyModeEnum.ADD, true);
-		myBatch2JobHelper.awaitNoJobsRunning();
-
-		// Then the ValueSet is pre-expanded again, and holds A and B
-		assertEquals(TermValueSetPreExpansionStatusEnum.EXPANDED, findTermValueSet(VS_URL).getExpansionStatus());
-		assertThat(storedExpansionCodes(VS_URL)).containsExactly("A", "B");
-	}
-
-	/**
-	 * Runs the custom terminology import job ({@code $upload-external-code-system}) for {@code CS_URL} and waits for it
-	 * and the pre-expansions it leaves behind.
-	 */
-	// Created by Claude Opus 5.5
-	private void importCodeSystem(String theVersion, String... theCodes) throws IOException {
-		myTerminologyTestHelper.startImportCustomJobAndWaitForCompletion(CS_URL, theVersion, newConceptsZip(theCodes));
-		myBatch2JobHelper.awaitNoJobsRunning();
-	}
-
-	// Created by Claude Opus 5.5
-	private static ZipCollectionBuilder newConceptsZip(String... theCodes) throws IOException {
-		StringBuilder concepts = new StringBuilder("CODE,DISPLAY\n");
-		for (String code : theCodes) {
-			concepts.append(code).append(",Code ").append(code).append("\n");
-		}
-		ZipCollectionBuilder files = new ZipCollectionBuilder(true);
-		files.addFileText(concepts.toString(), TerminologyConstants.CUSTOM_CONCEPTS_FILE);
-		return files;
-	}
-
-	// Created by Claude Opus 5.5
-	private List<String> storedExpansionCodes(String theValueSetUrl) {
-		return runInTransaction(() -> myTermValueSetConceptDao.findAll().stream()
-			.filter(concept -> theValueSetUrl.equals(concept.getValueSet().getUrl()))
-			.map(TermValueSetConcept::getCode)
-			.sorted()
-			.toList());
 	}
 
 	@Test
@@ -1004,6 +648,36 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 	// Created by Claude Opus 5.5
 	private TermValueSet findTermValueSet(String theUrl) {
 		return runInTransaction(() -> myTermValueSetDao.findTermValueSetByUrlAndNullVersion(theUrl).orElseThrow());
+	}
+
+	/**
+	 * Runs the custom terminology import job ({@code $upload-external-code-system}) for {@code CS_URL} and waits for it
+	 * and the pre-expansions it leaves behind.
+	 */
+	// Created by Claude Opus 5.5
+	private void importCodeSystem(String theVersion, String... theCodes) throws IOException {
+		myTerminologyTestHelper.startImportCustomJobAndWaitForCompletion(CS_URL, theVersion, newConceptsZip(theCodes));
+		myBatch2JobHelper.awaitNoJobsRunning();
+	}
+
+	// Created by Claude Opus 5.5
+	private static ZipCollectionBuilder newConceptsZip(String... theCodes) throws IOException {
+		StringBuilder concepts = new StringBuilder("CODE,DISPLAY\n");
+		for (String code : theCodes) {
+			concepts.append(code).append(",Code ").append(code).append("\n");
+		}
+		ZipCollectionBuilder files = new ZipCollectionBuilder(true);
+		files.addFileText(concepts.toString(), TerminologyConstants.CUSTOM_CONCEPTS_FILE);
+		return files;
+	}
+
+	// Created by Claude Opus 5.5
+	private List<String> storedExpansionCodes(String theValueSetUrl) {
+		return runInTransaction(() -> myTermValueSetConceptDao.findAll().stream()
+			.filter(concept -> theValueSetUrl.equals(concept.getValueSet().getUrl()))
+			.map(TermValueSetConcept::getCode)
+			.sorted()
+			.toList());
 	}
 
 	/**
@@ -1510,6 +1184,273 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 	}
 
 	/**
+	 * Storing a CodeSystem pre-expands again the ValueSets that use it: one expanded from its earlier content, and one
+	 * whose pre-expansion failed because the CodeSystem was missing. An import is covered by
+	 * {@link WhenAnImportChangesTheCodeSystem}.
+	 */
+	@Nested
+	// Created by Claude Opus 5.5
+	class WhenACodeSystemIsStored {
+
+		private static final String VS_INVALIDATION_URL = "http://vs-invalidation-clears-timestamp";
+
+		// Created by Claude Opus 5.5
+		@AfterEach
+		void restorePreExpansionTask() {
+			myStorageSettings.setEnableTaskPreExpandValueSets(new JpaStorageSettings().isEnableTaskPreExpandValueSets());
+		}
+
+		@Test
+		void preExpansion_onCodeSystemContentUpdate_preExpandsTheValueSetAgainWithTheNewContent() {
+			myStorageSettings.setPreExpandValueSets(true);
+
+			// Given a ValueSet pre-expanded against a CodeSystem — this is a distinct trigger from
+			// preExpansion_onFailureThenFixedRetry_updatesToExpansionSuccess and
+			// preExpansion_onSuccessThenBrokenInclude_updatesExpansionForFailure: the CodeSystem itself still resolves,
+			// its *content* changed, which auto-invalidates (not fails) any dependent EXPANDED ValueSets.
+			CodeSystem cs = givenValueSetPreExpandedAgainstCodeSystemHoldingConceptA();
+
+			// When the underlying CodeSystem's content is updated
+			cs.getConcept().clear();
+			cs.addConcept().setCode("B").setDisplay("Code B");
+			myCodeSystemDao.update(cs, mySrd);
+			myBatch2JobHelper.awaitNoJobsRunning();
+
+			// Then the ValueSet is pre-expanded again without being stored again, and holds only B
+			assertEquals(
+				TermValueSetPreExpansionStatusEnum.EXPANDED,
+				findTermValueSet(VS_INVALIDATION_URL).getExpansionStatus());
+			ValueSet expansion = myValueSetDao.expandByIdentifier(VS_INVALIDATION_URL, null);
+			assertThat(expansion.getExpansion().getContains())
+				.extracting(ValueSet.ValueSetExpansionContainsComponent::getCode)
+				.containsExactly("B");
+		}
+
+		/**
+		 * Control for {@link #preExpansion_onCodeSystemContentUpdate_preExpandsTheValueSetAgainWithTheNewContent}: with the
+		 * pre-expansion task disabled, the outdated expansion is still invalidated, but no pre-expansion is started.
+		 */
+		// Created by Claude Opus 5.5
+		@Test
+		void preExpansion_onCodeSystemContentUpdateWithPreExpansionTaskDisabled_onlyInvalidatesTheExpansion() {
+			myStorageSettings.setPreExpandValueSets(true);
+
+			// Given a pre-expanded ValueSet, and the pre-expansion task then disabled
+			CodeSystem cs = givenValueSetPreExpandedAgainstCodeSystemHoldingConceptA();
+			myStorageSettings.setEnableTaskPreExpandValueSets(false);
+			int preExpansionJobCount = myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET).size();
+
+			// When the underlying CodeSystem's content is updated
+			cs.getConcept().clear();
+			cs.addConcept().setCode("B").setDisplay("Code B");
+			myCodeSystemDao.update(cs, mySrd);
+			myBatch2JobHelper.awaitNoJobsRunning();
+
+			// Then the ValueSet's expansion is marked NOT_EXPANDED (not failed), its timestamp is cleared, and no
+			// pre-expansion is started
+			TermValueSet termValueSet = findTermValueSet(VS_INVALIDATION_URL);
+			assertEquals(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED, termValueSet.getExpansionStatus());
+			assertThat(termValueSet.getExpansionTimestamp()).isNull();
+			assertThat(myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET)).hasSize(preExpansionJobCount);
+		}
+
+		// Created by Claude Opus 5.5
+		@Test
+		void preExpansion_onCodeSystemContentUpdateDuringPreExpansion_preExpandsTheValueSetNotItsStagingCopy() {
+			myStorageSettings.setPreExpandValueSets(true);
+
+			// Given a pre-expanded ValueSet, and a pre-expansion of it that has started writing its staging copy, as when
+			// an IG is reinstalled or a CodeSystem is updated twice in quick succession. The staging copy has a generated
+			// version and is written here the way the job's steps write it, since a running job cannot be paused there.
+			CodeSystem cs = givenValueSetPreExpandedAgainstCodeSystemHoldingConceptA();
+			String stagingVersion = myTermValueSetStorageSvc.startStagingVersion(VS_INVALIDATION_URL, null);
+			ValueSet stagedConcepts = new ValueSet();
+			stagedConcepts.setUrl(VS_INVALIDATION_URL);
+			stagedConcepts.setVersion(stagingVersion);
+			stagedConcepts.getExpansion().addContains().setSystem(cs.getUrl()).setCode("A").setDisplay("Code A");
+			myTermValueSetStorageSvc.addConceptsToExpansion(stagedConcepts, 0);
+			long valueSetJobCount = countPreExpansionJobsForUnversionedValueSet(VS_INVALIDATION_URL);
+
+			// When the underlying CodeSystem's content is updated
+			cs.getConcept().clear();
+			cs.addConcept().setCode("B").setDisplay("Code B");
+			myCodeSystemDao.update(cs, mySrd);
+			myBatch2JobHelper.awaitNoJobsRunning();
+
+			// Then no pre-expansion is started for the staging copy, exactly one is started for the ValueSet, and the
+			// ValueSet holds only B
+			assertThat(myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET))
+				.extracting(job -> job.getParameters(PreExpandValueSetParameters.class).getVersion())
+				.doesNotContain(stagingVersion);
+			assertThat(countPreExpansionJobsForUnversionedValueSet(VS_INVALIDATION_URL)).isEqualTo(valueSetJobCount + 1);
+			assertEquals(
+				TermValueSetPreExpansionStatusEnum.EXPANDED,
+				findTermValueSet(VS_INVALIDATION_URL).getExpansionStatus());
+			ValueSet expansion = myValueSetDao.expandByIdentifier(VS_INVALIDATION_URL, null);
+			assertThat(expansion.getExpansion().getContains())
+				.extracting(ValueSet.ValueSetExpansionContainsComponent::getCode)
+				.containsExactly("B");
+		}
+
+		/**
+		 * Unlike {@link #preExpansion_onFailureThenFixedRetry_updatesToExpansionSuccess}, the ValueSet is not stored
+		 * again: creating the CodeSystem its pre-expansion could not find is enough.
+		 */
+		// Created by Claude Opus 5.5
+		@Test
+		void preExpansion_codeSystemCreatedAfterExpansionFailed_expandsTheValueSet() {
+			myStorageSettings.setPreExpandValueSets(true);
+
+			// Given a ValueSet including all of a CodeSystem the server does not have yet, so its pre-expansion fails
+			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
+			myBatch2JobHelper.awaitNoJobsRunning();
+			assertEquals(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, findTermValueSet(VS_URL).getExpansionStatus());
+
+			// When the CodeSystem is created with A
+			myCodeSystemDao.create(newCodeSystemHoldingConceptA(CS_URL), mySrd);
+			myBatch2JobHelper.awaitNoJobsRunning();
+
+			// Then the ValueSet is pre-expanded again, and holds A
+			TermValueSet termValueSet = findTermValueSet(VS_URL);
+			assertEquals(TermValueSetPreExpansionStatusEnum.EXPANDED, termValueSet.getExpansionStatus());
+			assertThat(termValueSet.getTotalConcepts()).isEqualTo(1L);
+		}
+
+		/**
+		 * Control for {@link #preExpansion_codeSystemCreatedAfterExpansionFailed_expandsTheValueSet}: a CodeSystem the
+		 * ValueSet does not use starts no pre-expansion.
+		 */
+		// Created by Claude Opus 5.5
+		@Test
+		void preExpansion_otherCodeSystemCreatedAfterExpansionFailed_leavesTheValueSetFailed() {
+			myStorageSettings.setPreExpandValueSets(true);
+
+			// Given a ValueSet whose pre-expansion failed because its CodeSystem is missing
+			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
+			myBatch2JobHelper.awaitNoJobsRunning();
+			int preExpansionJobCount = myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET).size();
+
+			// When a CodeSystem with another URL is created
+			myCodeSystemDao.create(newCodeSystemHoldingConceptA("http://other-code-system"), mySrd);
+			myBatch2JobHelper.awaitNoJobsRunning();
+
+			// Then no pre-expansion is started, and the ValueSet stays failed
+			assertThat(myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET)).hasSize(preExpansionJobCount);
+			assertEquals(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, findTermValueSet(VS_URL).getExpansionStatus());
+		}
+
+		/**
+		 * Marking a ValueSet as failed leaves the codes of its earlier expansion stored, so a failed ValueSet can still
+		 * hold codes of the CodeSystem it uses. Storing the CodeSystem again must pre-expand it all the same.
+		 */
+		// Created by Claude Opus 5.5
+		@Test
+		void preExpansion_codeSystemStoredAfterExpansionFailedKeepingEarlierCodes_expandsTheValueSet() {
+			myStorageSettings.setPreExpandValueSets(true);
+
+			// Given a ValueSet pre-expanded with A, then marked as failed, which keeps A stored
+			CodeSystem codeSystem = newCodeSystemHoldingConceptA(CS_URL);
+			codeSystem.setId("cs-failed-keeping-codes");
+			myCodeSystemDao.update(codeSystem, mySrd);
+			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
+			myBatch2JobHelper.awaitNoJobsRunning();
+			myTermValueSetStorageSvc.markValueSetAsFailedToExpand(VS_URL, null, "the failure");
+			assertEquals(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, findTermValueSet(VS_URL).getExpansionStatus());
+			assertThat(storedExpansionCodes(VS_URL)).containsExactly("A");
+
+			// When the CodeSystem is stored again with A and B
+			codeSystem.addConcept().setCode("B").setDisplay("Code B");
+			myCodeSystemDao.update(codeSystem, mySrd);
+			myBatch2JobHelper.awaitNoJobsRunning();
+
+			// Then the ValueSet is pre-expanded again, and holds A and B
+			assertEquals(TermValueSetPreExpansionStatusEnum.EXPANDED, findTermValueSet(VS_URL).getExpansionStatus());
+			assertThat(storedExpansionCodes(VS_URL)).containsExactly("A", "B");
+		}
+
+		/**
+		 * As {@link #preExpansion_codeSystemCreatedAfterExpansionFailed_expandsTheValueSet}, with the CodeSystem stored
+		 * the way {@code $upload-external-code-system} stores it: a not-present resource, and its concepts in the
+		 * terminology tables.
+		 */
+		@Test
+		void preExpansion_codeSystemVersionStoredAfterExpansionFailed_expandsTheValueSet() {
+			myStorageSettings.setPreExpandValueSets(true);
+
+			// Given a ValueSet including all of a CodeSystem the server does not have yet, so its pre-expansion fails
+			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
+			myBatch2JobHelper.awaitNoJobsRunning();
+			assertEquals(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, findTermValueSet(VS_URL).getExpansionStatus());
+
+			// When a version of the CodeSystem holding A is stored directly, as an import's last step stores it
+			CodeSystem codeSystem = new CodeSystem();
+			codeSystem.setUrl(CS_URL);
+			codeSystem.setContent(CodeSystem.CodeSystemContentMode.NOTPRESENT);
+			TermCodeSystemVersion codeSystemVersion = new TermCodeSystemVersion();
+			codeSystemVersion.addConcept().setCode("A").setDisplay("Code A");
+			myTermCodeSystemStorageSvc.storeNewCodeSystemVersion(codeSystem, codeSystemVersion, mySrd, List.of(), List.of());
+			myBatch2JobHelper.awaitNoJobsRunning();
+
+			// Then the ValueSet is pre-expanded again, and holds A
+			TermValueSet termValueSet = findTermValueSet(VS_URL);
+			assertEquals(TermValueSetPreExpansionStatusEnum.EXPANDED, termValueSet.getExpansionStatus());
+			assertThat(termValueSet.getTotalConcepts()).isEqualTo(1L);
+		}
+
+		/**
+		 * Same as {@link #preExpansion_codeSystemVersionStoredAfterExpansionFailed_expandsTheValueSet}, but through the
+		 * {@code $upload-external-code-system} import job. The job stores the CodeSystem resource in its first step and
+		 * makes the uploaded version current only in its last.
+		 */
+		// Created by Claude Opus 5.5
+		@Test
+		void preExpansion_codeSystemImportedAfterExpansionFailed_expandsTheValueSet() throws IOException {
+			myStorageSettings.setPreExpandValueSets(true);
+
+			// Given a ValueSet including all of a CodeSystem the server does not have yet, so its pre-expansion fails
+			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
+			myBatch2JobHelper.awaitNoJobsRunning();
+			assertEquals(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, findTermValueSet(VS_URL).getExpansionStatus());
+
+			// When the CodeSystem is imported with A
+			importCodeSystem("1", "A");
+
+			// Then the ValueSet is pre-expanded again, and holds A
+			assertEquals(TermValueSetPreExpansionStatusEnum.EXPANDED, findTermValueSet(VS_URL).getExpansionStatus());
+			assertThat(storedExpansionCodes(VS_URL)).containsExactly("A");
+		}
+
+		// Created by Claude Opus 5.5
+		private long countPreExpansionJobsForUnversionedValueSet(String theUrl) {
+			return myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET).stream()
+				.map(job -> job.getParameters(PreExpandValueSetParameters.class))
+				.filter(parameters -> theUrl.equals(parameters.getUrl()) && parameters.getVersion() == null)
+				.count();
+		}
+
+		private CodeSystem givenValueSetPreExpandedAgainstCodeSystemHoldingConceptA() {
+			CodeSystem cs = new CodeSystem();
+			cs.setId("cs-invalidation-clears-timestamp");
+			cs.setUrl("http://cs-invalidation-clears-timestamp");
+			cs.setContent(CodeSystem.CodeSystemContentMode.COMPLETE);
+			cs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+			cs.addConcept().setCode("A").setDisplay("Code A");
+			myCodeSystemDao.update(cs, mySrd);
+
+			ValueSet vs = new ValueSet();
+			vs.setId("vs-invalidation-clears-timestamp");
+			vs.setUrl(VS_INVALIDATION_URL);
+			vs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+			vs.getCompose().addInclude().setSystem("http://cs-invalidation-clears-timestamp");
+			myValueSetDao.update(vs, mySrd);
+			myBatch2JobHelper.awaitNoJobsRunning();
+
+			assertThat(findTermValueSet(VS_INVALIDATION_URL).getExpansionTimestamp()).isNotNull();
+			return cs;
+		}
+	}
+
+	/**
 	 * What a stored pre-expansion answers after a terminology import changes the codes of a CodeSystem it
 	 * uses. Nothing is invalidated by hand here, so each test checks that the import alone brings the
 	 * ValueSet up to date.
@@ -1736,6 +1677,80 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 			assertThat(removed.isOk()).as(removed.getMessage()).isFalse();
 			IValidationSupport.CodeValidationResult kept = validateCode(VS_URL, CS_URL, "A");
 			assertThat(kept.isOk()).as(kept.getMessage()).isTrue();
+		}
+
+		/**
+		 * Importing a new version of a CodeSystem clears the stored expansions that hold its codes. The ValueSet must
+		 * end up expanded from the new version, not from the version that was current while the import ran.
+		 */
+		// Created by Claude Opus 5.5
+		@Test
+		void preExpansion_newCodeSystemVersionImported_preExpandsTheValueSetFromTheNewVersion() throws IOException {
+			myStorageSettings.setPreExpandValueSets(true);
+
+			// Given a ValueSet pre-expanded from version 1 of an imported CodeSystem, holding A
+			importCodeSystem("1", "A");
+			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
+			myBatch2JobHelper.awaitNoJobsRunning();
+			assertEquals(TermValueSetPreExpansionStatusEnum.EXPANDED, findTermValueSet(VS_URL).getExpansionStatus());
+			assertThat(storedExpansionCodes(VS_URL)).containsExactly("A");
+
+			// When version 2, holding only B, is imported and made current
+			importCodeSystem("2", "B");
+
+			// Then the ValueSet is pre-expanded again from version 2, and holds only B
+			assertEquals(TermValueSetPreExpansionStatusEnum.EXPANDED, findTermValueSet(VS_URL).getExpansionStatus());
+			assertThat(storedExpansionCodes(VS_URL)).containsExactly("B");
+		}
+
+		/**
+		 * Control for {@link #preExpansion_newCodeSystemVersionImported_preExpandsTheValueSetFromTheNewVersion}: a version
+		 * imported without being made current does not change what the ValueSet expands to.
+		 */
+		// Created by Claude Opus 5.5
+		@Test
+		void preExpansion_newCodeSystemVersionImportedNotCurrent_stillExpandsFromTheCurrentVersion() throws IOException {
+			myStorageSettings.setPreExpandValueSets(true);
+
+			// Given a ValueSet pre-expanded from version 1 of an imported CodeSystem, holding A
+			importCodeSystem("1", "A");
+			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
+			myBatch2JobHelper.awaitNoJobsRunning();
+			assertThat(storedExpansionCodes(VS_URL)).containsExactly("A");
+
+			// When version 2, holding only B, is imported without being made current
+			myTerminologyTestHelper.startImportCustomJobAndWaitForCompletion(
+				CS_URL, "2", newConceptsZip("B"), ImportTerminologyModeEnum.SNAPSHOT, true);
+			myBatch2JobHelper.awaitNoJobsRunning();
+
+			// Then the ValueSet is still expanded from version 1, and holds A
+			assertEquals(TermValueSetPreExpansionStatusEnum.EXPANDED, findTermValueSet(VS_URL).getExpansionStatus());
+			assertThat(storedExpansionCodes(VS_URL)).containsExactly("A");
+		}
+
+		/**
+		 * A delta import ({@code $apply-codesystem-delta-add}) changes the version it names in place. When that is the
+		 * current version, the ValueSet must be expanded again even though the import does not make the version current.
+		 */
+		// Created by Claude Opus 5.5
+		@Test
+		void preExpansion_deltaAddedToCurrentVersionNotMadeCurrent_preExpandsTheValueSetWithTheAddedCode() throws IOException {
+			myStorageSettings.setPreExpandValueSets(true);
+
+			// Given a ValueSet pre-expanded from version 1 of an imported CodeSystem, holding A
+			importCodeSystem("1", "A");
+			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
+			myBatch2JobHelper.awaitNoJobsRunning();
+			assertThat(storedExpansionCodes(VS_URL)).containsExactly("A");
+
+			// When B is added to version 1 by a delta import that does not make the version current
+			myTerminologyTestHelper.startImportCustomJobAndWaitForCompletion(
+				CS_URL, "1", newConceptsZip("B"), ImportTerminologyModeEnum.ADD, true);
+			myBatch2JobHelper.awaitNoJobsRunning();
+
+			// Then the ValueSet is pre-expanded again, and holds A and B
+			assertEquals(TermValueSetPreExpansionStatusEnum.EXPANDED, findTermValueSet(VS_URL).getExpansionStatus());
+			assertThat(storedExpansionCodes(VS_URL)).containsExactly("A", "B");
 		}
 
 		private void importCustomTerminology(ImportTerminologyModeEnum theMode, String... theCodes) {
