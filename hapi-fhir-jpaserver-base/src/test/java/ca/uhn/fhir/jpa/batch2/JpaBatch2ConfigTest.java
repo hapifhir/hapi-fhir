@@ -2,6 +2,7 @@ package ca.uhn.fhir.jpa.batch2;
 
 import ca.uhn.fhir.batch2.api.IJobCoordinator;
 import ca.uhn.fhir.batch2.api.IJobPersistence;
+import ca.uhn.fhir.batch2.coordinator.JobCoordinatorImpl;
 import ca.uhn.fhir.broker.api.IBrokerClient;
 import ca.uhn.fhir.interceptor.api.IInterceptorService;
 import ca.uhn.fhir.jpa.dao.data.IBatch2AttachmentChunkRepository;
@@ -12,7 +13,8 @@ import ca.uhn.fhir.jpa.dao.data.IBatch2WorkChunkRepository;
 import ca.uhn.fhir.jpa.dao.tx.IHapiTransactionService;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.support.BeanDefinitionRegistry;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 
@@ -29,9 +31,9 @@ class JpaBatch2ConfigTest {
 	 * to ask for that bean or for one of those others, so neither order may close a circular dependency.
 	 */
 	@ParameterizedTest
-	@ValueSource(classes = {IJobPersistence.class, IJobCoordinator.class})
+	@MethodSource("firstRequestedBeans")
 	void testContextStartup_whenBeanIsRequestedBeforeTheConfigurationExists_createsItWithoutCircularReference(
-			Class<?> theFirstRequestedType) {
+			Class<?> theFirstRequestedType, Class<?> theExpectedImplementation) {
 		try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
 			// Setup: lazy beans make the test decide which bean is created first
 			context.setAllowCircularReferences(false);
@@ -59,9 +61,15 @@ class JpaBatch2ConfigTest {
 			Object bean = context.getBean(theFirstRequestedType);
 
 			// Verify
-			assertThat(bean).isInstanceOf(theFirstRequestedType);
+			assertThat(bean).isInstanceOf(theExpectedImplementation);
 			assertThat(context.getBean(IJobPersistence.class)).isInstanceOf(JpaJobPersistenceImpl.class);
 		}
+	}
+
+	private static Stream<Arguments> firstRequestedBeans() {
+		return Stream.of(
+				Arguments.of(IJobPersistence.class, JpaJobPersistenceImpl.class),
+				Arguments.of(IJobCoordinator.class, JobCoordinatorImpl.class));
 	}
 
 	private static <T> void registerMock(AnnotationConfigApplicationContext theContext, Class<T> theType) {
