@@ -1,0 +1,5 @@
+---
+type: fix
+issue: 8952
+title: "IPS narrative now displays Quantity.comparator and falls back to Quantity.code when Quantity.unit
+ is absent on Observation.valueQuantity"
