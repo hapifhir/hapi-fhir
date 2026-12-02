@@ -1247,8 +1247,8 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 		}
 
 		/**
-		 * Unlike {@link #preExpansion_onFailureThenFixedRetry_updatesToExpansionSuccess}, the ValueSet is not stored
-		 * again: creating the CodeSystem its pre-expansion could not find makes it eligible for pre-expansion again.
+		 * The ValueSet is not stored again: creating the CodeSystem its pre-expansion could not find is enough to reset
+		 * it.
 		 */
 		// Created by Claude Opus 5.5
 		@Test

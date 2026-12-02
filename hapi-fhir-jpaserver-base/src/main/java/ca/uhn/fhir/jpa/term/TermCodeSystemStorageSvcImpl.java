@@ -1233,10 +1233,6 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 		return retVal;
 	}
 
-	/**
-	 * Invalidates the stored ValueSet expansions and, once the transaction commits, the validation caches that may
-	 * hold the old codes of a code system, unless the given version is a staging version.
-	 */
 	private void invalidateExpansionsAndCachesUnlessStaging(
 			TermCodeSystemVersion theCodeSystemVersion, String theCodeSystemUrl) {
 		if (theCodeSystemVersion.isStagingVersion()) {

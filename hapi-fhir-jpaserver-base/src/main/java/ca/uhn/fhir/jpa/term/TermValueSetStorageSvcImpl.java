@@ -832,9 +832,7 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 
 	/**
 	 * Returns the {@link TermValueSetPreExpansionStatusEnum#FAILED_TO_EXPAND FAILED_TO_EXPAND} ValueSets that include
-	 * the given CodeSystem directly, which may have failed because the CodeSystem was missing or held other codes.
-	 * ValueSets that use the CodeSystem only through a ValueSet they include, or name it only in an exclude, are not
-	 * returned: the {@code reference} search parameter indexes only {@code compose.include.system}.
+	 * the given CodeSystem directly (see {@link ITermValueSetDao#findByIncludedSystem}).
 	 */
 	// Created by Claude Opus 5.5
 	private List<TermValueSet> findFailedValueSetsIncludingCodeSystem(String theCodeSystemUrl) {

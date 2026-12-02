@@ -145,8 +145,8 @@ public interface ITermValueSetStorageSvc {
 	/**
 	 * Invalidates pre-calculated expansions for all ValueSets whose expansions contain
 	 * concepts from the given CodeSystem URL, and the expansions of ValueSets that include it directly but hold
-	 * none of its concepts. ValueSets that include it directly and failed to expand, possibly because it was missing,
-	 * are reset too, and lose their expansion error. All of them are left
+	 * none of its concepts. ValueSets that include it directly and failed to expand are reset too,
+	 * and lose their expansion error. All of them are left
 	 * {@link TermValueSetPreExpansionStatusEnum#NOT_EXPANDED NOT_EXPANDED}; no pre-expansion job is started.
 	 * Should be called whenever a CodeSystem is created or updated so that stale expansions are
 	 * not used for code validation.
