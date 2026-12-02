@@ -251,8 +251,8 @@ public class JpaResourceDaoCodeSystem<T extends IBaseResource> extends BaseHapiF
 				theTransactionDetails,
 				theForceUpdate,
 				theCreateNewHistoryEntry);
-		// Storing the CodeSystem version below empties the validation cache only when it resets an expansion, and
-		// never on delete.
+		// Empty the validation cache after commit: storing the version below empties it only when it invalidates an
+		// expansion, and never on delete.
 		if (!retVal.isUnchangedInCurrentOperation()) {
 			HapiTransactionService.executeAfterCommitOrExecuteNowIfNoTransactionIsActive(
 					myValidationSupport::invalidateCaches);
