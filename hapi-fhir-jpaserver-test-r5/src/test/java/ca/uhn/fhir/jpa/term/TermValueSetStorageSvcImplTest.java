@@ -588,7 +588,8 @@ public class TermValueSetStorageSvcImplTest extends BaseJpaR5Test {
 
 	/**
 	 * Two pre-expansions of one ValueSet run at once when a CodeSystem it uses is updated while the first is still
-	 * running. If the first, started before the update, finishes last, its result must not replace the newer one.
+	 * running, and the ValueSet is then pre-expanded again, such as by {@code $invalidate-expansion}. If the first,
+	 * started before the update, finishes last, its result must not replace the newer one.
 	 */
 	// Created by Claude Opus 5.5
 	@Test

@@ -1786,7 +1786,8 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 	/**
 	 * A CodeSystem stored while a ValueSet that includes it is pre-expanded must not leave the ValueSet expanded
 	 * without the CodeSystem's codes. Each test holds the job after it has written its concepts and before it
-	 * activates them, then stores the CodeSystem.
+	 * activates them, then stores the CodeSystem. The job's result is discarded, so the ValueSet stays
+	 * {@code NOT_EXPANDED} and is expanded from the current codes on request.
 	 *
 	 * @see <a href="https://github.com/hapifhir/hapi-fhir/issues/8948">Issue #8948</a>
 	 */
@@ -1834,14 +1835,14 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 			}
 			myBatch2JobHelper.awaitNoJobsRunning();
 
-			// Then the stored expansion holds A and B
-			assertEquals(TermValueSetPreExpansionStatusEnum.EXPANDED, findTermValueSet(INCLUDING_VS_URL).getExpansionStatus());
-			assertThat(storedExpansionCodes(INCLUDING_VS_URL)).containsExactly("A", "B");
+			// Then the job's expansion, which lacks A, is not stored, and the ValueSet expands to A and B
+			assertEquals(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED, findTermValueSet(INCLUDING_VS_URL).getExpansionStatus());
+			assertThat(storedExpansionCodes(INCLUDING_VS_URL)).isEmpty();
+			assertThat(expandedCodes(INCLUDING_VS_URL)).containsExactly("A", "B");
 		}
 
 		/**
-		 * The job has written some of the stored CodeSystem's codes when the CodeSystem is stored, and finishes after the
-		 * pre-expansion that the store queues.
+		 * The job has written some of the stored CodeSystem's codes when the CodeSystem is stored.
 		 */
 		@Test
 		void preExpansion_codeSystemStoredAfterTheJobWroteSomeOfItsCodes_expansionHoldsItsNewCodes() throws InterruptedException {
@@ -1859,12 +1860,11 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 				myValueSetDao.create(newValueSetIncluding(STORED_CS_URL), mySrd);
 				awaitHeld(hold);
 
-				// When the CodeSystem is stored with A and C, and the pre-expansion that store queues finishes
+				// When the CodeSystem is stored with A and C
 				storedCodeSystem.addConcept().setCode("C").setDisplay("Code C");
 				myCodeSystemDao.update(storedCodeSystem, mySrd);
-				awaitOtherPreExpansionJobsCompleted(hold.getJobInstanceId());
 
-				// and the held job finishes last
+				// and the held job finishes
 				hold.release();
 				assertTrue(hold.awaitDone(30, TimeUnit.SECONDS));
 			} finally {
@@ -1873,9 +1873,10 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 			}
 			myBatch2JobHelper.awaitNoJobsRunning();
 
-			// Then the stored expansion holds A and C
-			assertEquals(TermValueSetPreExpansionStatusEnum.EXPANDED, findTermValueSet(INCLUDING_VS_URL).getExpansionStatus());
-			assertThat(storedExpansionCodes(INCLUDING_VS_URL)).containsExactly("A", "C");
+			// Then the job's expansion, which lacks C, is not stored, and the ValueSet expands to A and C
+			assertEquals(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED, findTermValueSet(INCLUDING_VS_URL).getExpansionStatus());
+			assertThat(storedExpansionCodes(INCLUDING_VS_URL)).isEmpty();
+			assertThat(expandedCodes(INCLUDING_VS_URL)).containsExactly("A", "C");
 		}
 
 		private CodeSystem newCodeSystem(String theId, String theUrl) {
@@ -1901,16 +1902,6 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 			await().atMost(Batch2JobHelper.DEFAULT_WAIT_DURATION).until(() -> {
 				myBatch2JobHelper.forceRunActiveJobMaintenancePass();
 				return theHold.isPickedUp();
-			});
-		}
-
-		private void awaitOtherPreExpansionJobsCompleted(String theHeldJobInstanceId) {
-			await().atMost(Batch2JobHelper.DEFAULT_WAIT_DURATION).until(() -> {
-				myBatch2JobHelper.forceRunActiveJobMaintenancePass();
-				List<JobInstance> others = myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET).stream()
-					.filter(job -> !job.getInstanceId().equals(theHeldJobInstanceId))
-					.toList();
-				return !others.isEmpty() && others.stream().allMatch(job -> job.getStatus() == StatusEnum.COMPLETED);
 			});
 		}
 	}
