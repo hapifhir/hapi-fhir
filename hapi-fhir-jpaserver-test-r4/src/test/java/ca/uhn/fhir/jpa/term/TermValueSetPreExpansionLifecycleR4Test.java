@@ -88,6 +88,7 @@ import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValue
 import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetJobAppCtx.JOB_ID_PRE_EXPAND_VALUESET_CLEANUP;
 import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetJobAppCtx.STEP_ID_GENERATE_REPORT;
 import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetJobAppCtx.STEP_ID_INITIATE_JOB;
+import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetJobAppCtx.STEP_ID_LOAD_ALL_CONCEPT_IDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
@@ -104,8 +105,10 @@ import static org.junit.jupiter.api.Assertions.fail;
  * that is not in the state it needs. {@link ValueSetExpansionR4Test} covers {@code $expand}
  * content/query behavior generally.
  * <p>
- * {@link WhenACodeSystemIsStored} covers the expansions that storing a CodeSystem resets, and
- * {@link WhenAnImportChangesTheCodeSystem} the ones that a terminology import resets.
+ * {@link WhenACodeSystemIsStored} covers the expansions that storing a CodeSystem resets,
+ * {@link WhenAnImportChangesTheCodeSystem} the ones that a terminology import resets, and
+ * {@link WhenACodeSystemIsStoredDuringPreExpansion} a CodeSystem stored while a ValueSet that includes it is
+ * being pre-expanded.
  * </p>
  */
 // Created by claude-sonnet-5
@@ -1781,6 +1784,138 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 		}
 	}
 	/**
+	 * A CodeSystem stored while a ValueSet that includes it is pre-expanded must not leave the ValueSet expanded
+	 * without the CodeSystem's codes. Each test holds the job after it has written its concepts and before it
+	 * activates them, then stores the CodeSystem.
+	 *
+	 * @see <a href="https://github.com/hapifhir/hapi-fhir/issues/8948">Issue #8948</a>
+	 */
+	// Created by Claude Opus 5.5
+	@Nested
+	class WhenACodeSystemIsStoredDuringPreExpansion {
+
+		private static final String STORED_CS_URL = "http://cs-stored-during-preexpansion";
+		private static final String OTHER_CS_URL = "http://cs-other-during-preexpansion";
+		private static final String INCLUDING_VS_URL = "http://vs-codesystem-stored-during-preexpansion";
+
+		/**
+		 * The job has written none of the stored CodeSystem's codes when the CodeSystem is stored.
+		 */
+		@Test
+		void preExpansion_codeSystemStoredBeforeTheJobWroteAnyOfItsCodes_expansionHoldsItsCodes() throws InterruptedException {
+			myStorageSettings.setPreExpandValueSets(true);
+
+			// Given a ValueSet including a not-present placeholder of one CodeSystem, and another holding B
+			CodeSystem storedCodeSystem = newCodeSystem("cs-stored-during-preexpansion", STORED_CS_URL);
+			storedCodeSystem.setContent(CodeSystem.CodeSystemContentMode.NOTPRESENT);
+			myCodeSystemDao.update(storedCodeSystem, mySrd);
+			CodeSystem otherCodeSystem = newCodeSystem("cs-other-during-preexpansion", OTHER_CS_URL);
+			otherCodeSystem.addConcept().setCode("B").setDisplay("Code B");
+			myCodeSystemDao.update(otherCodeSystem, mySrd);
+
+			HoldStepInterceptor hold = new HoldStepInterceptor(STEP_ID_LOAD_ALL_CONCEPT_IDS);
+			registerInterceptor(hold);
+			try {
+				// and its pre-expansion held after writing B
+				myValueSetDao.create(newValueSetIncluding(STORED_CS_URL, OTHER_CS_URL), mySrd);
+				awaitHeld(hold);
+
+				// When the placeholder is stored with A
+				storedCodeSystem.setContent(CodeSystem.CodeSystemContentMode.COMPLETE);
+				storedCodeSystem.addConcept().setCode("A").setDisplay("Code A");
+				myCodeSystemDao.update(storedCodeSystem, mySrd);
+
+				// and the held job finishes
+				hold.release();
+				assertTrue(hold.awaitDone(30, TimeUnit.SECONDS));
+			} finally {
+				hold.release();
+				unregisterInterceptor(hold);
+			}
+			myBatch2JobHelper.awaitNoJobsRunning();
+
+			// Then the stored expansion holds A and B
+			assertEquals(TermValueSetPreExpansionStatusEnum.EXPANDED, findTermValueSet(INCLUDING_VS_URL).getExpansionStatus());
+			assertThat(storedExpansionCodes(INCLUDING_VS_URL)).containsExactly("A", "B");
+		}
+
+		/**
+		 * The job has written some of the stored CodeSystem's codes when the CodeSystem is stored, and finishes after the
+		 * pre-expansion that the store queues.
+		 */
+		@Test
+		void preExpansion_codeSystemStoredAfterTheJobWroteSomeOfItsCodes_expansionHoldsItsNewCodes() throws InterruptedException {
+			myStorageSettings.setPreExpandValueSets(true);
+
+			// Given a ValueSet including a CodeSystem holding A
+			CodeSystem storedCodeSystem = newCodeSystem("cs-stored-during-preexpansion", STORED_CS_URL);
+			storedCodeSystem.addConcept().setCode("A").setDisplay("Code A");
+			myCodeSystemDao.update(storedCodeSystem, mySrd);
+
+			HoldStepInterceptor hold = new HoldStepInterceptor(STEP_ID_LOAD_ALL_CONCEPT_IDS);
+			registerInterceptor(hold);
+			try {
+				// and its pre-expansion held after writing A
+				myValueSetDao.create(newValueSetIncluding(STORED_CS_URL), mySrd);
+				awaitHeld(hold);
+
+				// When the CodeSystem is stored with A and C, and the pre-expansion that store queues finishes
+				storedCodeSystem.addConcept().setCode("C").setDisplay("Code C");
+				myCodeSystemDao.update(storedCodeSystem, mySrd);
+				awaitOtherPreExpansionJobsCompleted(hold.getJobInstanceId());
+
+				// and the held job finishes last
+				hold.release();
+				assertTrue(hold.awaitDone(30, TimeUnit.SECONDS));
+			} finally {
+				hold.release();
+				unregisterInterceptor(hold);
+			}
+			myBatch2JobHelper.awaitNoJobsRunning();
+
+			// Then the stored expansion holds A and C
+			assertEquals(TermValueSetPreExpansionStatusEnum.EXPANDED, findTermValueSet(INCLUDING_VS_URL).getExpansionStatus());
+			assertThat(storedExpansionCodes(INCLUDING_VS_URL)).containsExactly("A", "C");
+		}
+
+		private CodeSystem newCodeSystem(String theId, String theUrl) {
+			CodeSystem retVal = new CodeSystem();
+			retVal.setId(theId);
+			retVal.setUrl(theUrl);
+			retVal.setContent(CodeSystem.CodeSystemContentMode.COMPLETE);
+			retVal.setStatus(Enumerations.PublicationStatus.ACTIVE);
+			return retVal;
+		}
+
+		private ValueSet newValueSetIncluding(String... theCodeSystemUrls) {
+			ValueSet retVal = new ValueSet();
+			retVal.setUrl(INCLUDING_VS_URL);
+			retVal.setStatus(Enumerations.PublicationStatus.ACTIVE);
+			for (String next : theCodeSystemUrls) {
+				retVal.getCompose().addInclude().setSystem(next);
+			}
+			return retVal;
+		}
+
+		private void awaitHeld(HoldStepInterceptor theHold) {
+			await().atMost(Batch2JobHelper.DEFAULT_WAIT_DURATION).until(() -> {
+				myBatch2JobHelper.forceRunActiveJobMaintenancePass();
+				return theHold.isPickedUp();
+			});
+		}
+
+		private void awaitOtherPreExpansionJobsCompleted(String theHeldJobInstanceId) {
+			await().atMost(Batch2JobHelper.DEFAULT_WAIT_DURATION).until(() -> {
+				myBatch2JobHelper.forceRunActiveJobMaintenancePass();
+				List<JobInstance> others = myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET).stream()
+					.filter(job -> !job.getInstanceId().equals(theHeldJobInstanceId))
+					.toList();
+				return !others.isEmpty() && others.stream().allMatch(job -> job.getStatus() == StatusEnum.COMPLETED);
+			});
+		}
+	}
+
+	/**
 	 * What a pre-expansion job leaves behind when it fails or is cancelled before its last step, which is
 	 * the only step that reports an outcome on the ValueSet. Without anything handling the end of such a job,
 	 * the ValueSet stays at {@link TermValueSetPreExpansionStatusEnum#EXPANSION_IN_PROGRESS} and its staging
@@ -1839,7 +1974,7 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 		@Test
 		void preExpansion_cancelledWhileItsFirstStepRuns_marksFailedToExpandAndDropsTheStagingVersion() throws InterruptedException {
 			myStorageSettings.setPreExpandValueSets(true);
-			HoldFirstStepInterceptor interceptor = new HoldFirstStepInterceptor();
+			HoldStepInterceptor interceptor = new HoldStepInterceptor(STEP_ID_INITIATE_JOB);
 			registerInterceptor(interceptor);
 			try {
 				givenCodeSystemAndValueSetIncludingIt();
@@ -1847,9 +1982,9 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 				// the first step is picked up, and held before it does anything
 				await().atMost(Batch2JobHelper.DEFAULT_WAIT_DURATION).until(() -> {
 					myBatch2JobHelper.forceRunActiveJobMaintenancePass();
-					return interceptor.myFirstStepPickedUp.getCount() == 0;
+					return interceptor.isPickedUp();
 				});
-				String jobInstanceId = interceptor.myJobInstanceId;
+				String jobInstanceId = interceptor.getJobInstanceId();
 
 				// the cancel is processed while the step is held
 				myJobCoordinator.cancelInstance(jobInstanceId);
@@ -1858,10 +1993,10 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 				assertThat(findStagingVersionIds()).isEmpty();
 
 				// the step now runs to its end
-				interceptor.myLetFirstStepRun.countDown();
-				assertTrue(interceptor.myFirstStepDone.await(30, TimeUnit.SECONDS));
+				interceptor.release();
+				assertTrue(interceptor.awaitDone(30, TimeUnit.SECONDS));
 			} finally {
-				interceptor.myLetFirstStepRun.countDown();
+				interceptor.release();
 				unregisterInterceptor(interceptor);
 			}
 			myBatch2JobHelper.awaitNoJobsRunning();
@@ -2046,41 +2181,87 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 				.containsOnly(StatusEnum.COMPLETED);
 			assertThat(runInTransaction(() -> myTermValueSetDao.count())).isEqualTo(1);
 		}
+	}
+
+	/**
+	 * Holds one step of the first pre-expansion job that reaches it, between being picked up and running, until the
+	 * test releases it. Other jobs run that step unheld. Register it before the job starts.
+	 */
+	// Created by Claude Opus 5.5
+	public static class HoldStepInterceptor {
+		private final String myStepId;
+		private final CountDownLatch myPickedUp = new CountDownLatch(1);
+		private final CountDownLatch myRelease = new CountDownLatch(1);
+		private final CountDownLatch myDone = new CountDownLatch(1);
+		private volatile String myJobInstanceId;
 
 		/**
-		 * Holds the first step of a pre-expansion job between being picked up and running.
+		 * @param theStepId the pre-expansion job step to hold
 		 */
-		public static class HoldFirstStepInterceptor {
-			private final CountDownLatch myFirstStepPickedUp = new CountDownLatch(1);
-			private final CountDownLatch myLetFirstStepRun = new CountDownLatch(1);
-			private final CountDownLatch myFirstStepDone = new CountDownLatch(1);
-			private volatile String myJobInstanceId;
+		public HoldStepInterceptor(String theStepId) {
+			myStepId = theStepId;
+		}
 
-			@Hook(Pointcut.BATCH2_CHUNK_PROCESS_FILTER)
-			public IInterceptorFilterHook holdFirstStep(JobInstance theJobInstance, WorkChunk theWorkChunk) {
-				return theContinuation -> {
-					boolean firstStep = JOB_ID_PRE_EXPAND_VALUESET.equals(theJobInstance.getJobDefinitionId())
-						&& STEP_ID_INITIATE_JOB.equals(theWorkChunk.getTargetStepId());
-					if (!firstStep) {
-						theContinuation.run();
-						return;
-					}
+		@Hook(Pointcut.BATCH2_CHUNK_PROCESS_FILTER)
+		public IInterceptorFilterHook holdStep(JobInstance theJobInstance, WorkChunk theWorkChunk) {
+			return theContinuation -> {
+				boolean held = JOB_ID_PRE_EXPAND_VALUESET.equals(theJobInstance.getJobDefinitionId())
+						&& myStepId.equals(theWorkChunk.getTargetStepId())
+						&& claim(theJobInstance.getInstanceId());
+				if (!held) {
+					theContinuation.run();
+					return;
+				}
 
-					myJobInstanceId = theJobInstance.getInstanceId();
-					myFirstStepPickedUp.countDown();
-					try {
-						if (!myLetFirstStepRun.await(60, TimeUnit.SECONDS)) {
-							throw new IllegalStateException("The test did not let the first step run");
-						}
-						theContinuation.run();
-					} catch (InterruptedException e) {
-						Thread.currentThread().interrupt();
-						throw new IllegalStateException(e);
-					} finally {
-						myFirstStepDone.countDown();
+				myPickedUp.countDown();
+				try {
+					if (!myRelease.await(60, TimeUnit.SECONDS)) {
+						throw new IllegalStateException("The test did not release the held step");
 					}
-				};
+					theContinuation.run();
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+					throw new IllegalStateException(e);
+				} finally {
+					myDone.countDown();
+				}
+			};
+		}
+
+		/**
+		 * @return whether a job has picked up the held step
+		 */
+		public boolean isPickedUp() {
+			return myPickedUp.getCount() == 0;
+		}
+
+		/**
+		 * @return the ID of the job instance whose step is held, or {@code null} before one picks it up
+		 */
+		public String getJobInstanceId() {
+			return myJobInstanceId;
+		}
+
+		/**
+		 * Lets the held step run. Calling it again, or before the step is picked up, does no harm.
+		 */
+		public void release() {
+			myRelease.countDown();
+		}
+
+		/**
+		 * @return whether the held step finished running within the given time
+		 */
+		public boolean awaitDone(long theTimeout, TimeUnit theUnit) throws InterruptedException {
+			return myDone.await(theTimeout, theUnit);
+		}
+
+		private synchronized boolean claim(String theJobInstanceId) {
+			if (myJobInstanceId == null) {
+				myJobInstanceId = theJobInstanceId;
+				return true;
 			}
+			return false;
 		}
 	}
 }

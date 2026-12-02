@@ -42,6 +42,7 @@ import ca.uhn.fhir.jpa.entity.TermValueSetConcept;
 import ca.uhn.fhir.jpa.entity.TermValueSetConceptDesignation;
 import ca.uhn.fhir.jpa.entity.TermValueSetPreExpansionStatusEnum;
 import ca.uhn.fhir.jpa.model.config.PartitionSettings;
+import ca.uhn.fhir.jpa.model.entity.IdAndPartitionId;
 import ca.uhn.fhir.jpa.model.entity.PartitionablePartitionId;
 import ca.uhn.fhir.jpa.model.entity.ResourceIndexedSearchParamUri;
 import ca.uhn.fhir.jpa.model.entity.ResourceTable;
@@ -77,6 +78,7 @@ import org.springframework.transaction.annotation.Propagation;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
@@ -396,9 +398,24 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 				.withSystemRequestOnDefaultPartition()
 				.execute(() -> {
 					TermValueSet stagingValueSet = fetchTermValueSet(theValueSetUrl, theStagingVersionId);
+					myEntityManager.refresh(stagingValueSet, LockModeType.PESSIMISTIC_WRITE);
 					if (stagingValueSet.getIntendedVersionId() == null) {
 						throw new InvalidRequestException(Msg.code(2988) + "ValueSet URL[" + theValueSetUrl
 								+ "] Version[" + theStagingVersionId + "] is not a staging version");
+					}
+
+					/*
+					 * A CodeSystem update while this pre-expansion ran invalidated the staging copy and deleted
+					 * its concepts. Activating it would replace the expansion of any newer pre-expansion, so it is
+					 * deleted instead.
+					 */
+					if (stagingValueSet.getExpansionStatus()
+							!= TermValueSetPreExpansionStatusEnum.EXPANSION_IN_PROGRESS) {
+						ourLog.info(
+								"Not activating staging version {} of ValueSet[url={}] because it was invalidated while it was expanded",
+								theStagingVersionId,
+								theValueSetUrl);
+						return theStagingVersionId;
 					}
 
 					String intendedVersion = stagingValueSet.getIntendedVersionId();
@@ -419,9 +436,11 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 					return temporaryVersion;
 				});
 
+		boolean activated = !versionToDelete.equals(theStagingVersionId);
 		myTxService.withSystemRequestOnDefaultPartition().execute(() -> {
 			ourLog.atInfo()
-					.setMessage("Deleting former version of ValueSet[url={}, version={}]")
+					.setMessage("Deleting {} version of ValueSet[url={}, version={}]")
+					.addArgument(activated ? "former" : "invalidated staging")
 					.addArgument(theValueSetUrl)
 					.addArgument(versionToDelete)
 					.log();
@@ -484,7 +503,7 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 	private void updateValueSetStatisticsWithPessimisticLock(String url, String version, UploadStatistics statistics) {
 		myTxService.withSystemRequestOnDefaultPartition().execute(() -> {
 			TermValueSet termValueSet = fetchTermValueSet(url, version);
-			myEntityManager.lock(termValueSet, LockModeType.PESSIMISTIC_WRITE);
+			myEntityManager.refresh(termValueSet, LockModeType.PESSIMISTIC_WRITE);
 
 			termValueSet.setTotalConcepts(termValueSet.getTotalConcepts() + statistics.getAddedConceptCount());
 			termValueSet.setTotalConcepts(termValueSet.getTotalConcepts() - statistics.getRemovedConceptCount());
@@ -552,10 +571,21 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 	 * requested version by then is not the row that was asked for, and is not returned.
 	 */
 	private Optional<TermValueSet> fetchAndLockTermValueSetOpt(String theUrl, @Nullable String theVersion) {
-		return fetchTermValueSetOpt(theUrl, theVersion).filter(valueSet -> {
-			myEntityManager.refresh(valueSet, LockModeType.PESSIMISTIC_WRITE);
-			return Objects.equals(defaultIfBlank(theVersion, null), defaultIfBlank(valueSet.getVersion(), null));
-		});
+		return fetchTermValueSetOpt(theUrl, theVersion)
+				.flatMap(this::lockByPrimaryKey)
+				.filter(valueSet ->
+						Objects.equals(defaultIfBlank(theVersion, null), defaultIfBlank(valueSet.getVersion(), null)));
+	}
+
+	/**
+	 * Reloads a row by its primary key and locks it until the transaction ends. Returns empty when another
+	 * transaction deleted the row after it was loaded. The given instance is detached, and any change to it is lost.
+	 */
+	// Created by Claude Opus 5.5
+	private Optional<TermValueSet> lockByPrimaryKey(TermValueSet theValueSet) {
+		IdAndPartitionId id = theValueSet.getPartitionedId();
+		myEntityManager.detach(theValueSet);
+		return Optional.ofNullable(myEntityManager.find(TermValueSet.class, id, LockModeType.PESSIMISTIC_WRITE));
 	}
 
 	private static void flattenValueSetInto(
@@ -773,19 +803,41 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 	@Override
 	public int invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(String theCodeSystemUrl) {
 		return myTxService.withSystemRequestOnDefaultPartition().execute(() -> {
-			List<TermValueSet> affectedValueSets = new ArrayList<>(myTermValueSetDao.findExpandedByCodeSystemUrl(
-					theCodeSystemUrl,
-					List.of(
-							TermValueSetPreExpansionStatusEnum.EXPANDED,
-							TermValueSetPreExpansionStatusEnum.EXPANSION_IN_PROGRESS)));
-			affectedValueSets.addAll(findExpansionsMissingIncludedCodeSystem(theCodeSystemUrl));
-			affectedValueSets.addAll(findFailedValueSetsIncludingCodeSystem(theCodeSystemUrl));
+			/*
+			 * One query, so that a pre-expansion committing the CodeSystem's codes meanwhile cannot be missed: the
+			 * rows that include the CodeSystem directly are found whatever codes they hold. Failed ones are reset
+			 * too, as they may have failed because the CodeSystem was missing.
+			 */
+			List<TermValueSetPreExpansionStatusEnum> statuses = List.of(
+					TermValueSetPreExpansionStatusEnum.EXPANDED,
+					TermValueSetPreExpansionStatusEnum.EXPANSION_IN_PROGRESS,
+					TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND);
+			long referenceHashUri = calculateReferenceHashUri(theCodeSystemUrl);
+			List<TermValueSet> affectedValueSets =
+					new ArrayList<>(myTermValueSetDao.findByExpansionStatusInAndUsingCodeSystem(
+							statuses, theCodeSystemUrl, referenceHashUri));
 
 			if (affectedValueSets.isEmpty()) {
 				return 0;
 			}
 
-			for (TermValueSet termValueSet : affectedValueSets) {
+			/*
+			 * Locked in one order, so that this cannot deadlock with activateStagingVersion, which locks a staging
+			 * version before the live one, or with another CodeSystem store that clears some of the same rows.
+			 */
+			affectedValueSets.sort(Comparator.comparing(TermValueSet::isStagingVersion)
+					.reversed()
+					.thenComparing(TermValueSet::getId));
+
+			int invalidated = 0;
+			for (TermValueSet loadedValueSet : affectedValueSets) {
+				// By primary key, so a row an activation renamed meanwhile keeps its new name
+				Optional<TermValueSet> lockedValueSet = lockByPrimaryKey(loadedValueSet);
+				if (lockedValueSet.isEmpty()) {
+					continue;
+				}
+
+				TermValueSet termValueSet = lockedValueSet.get();
 				ourLog.info(
 						"Invalidating pre-calculated expansion of ValueSet {} due to update of CodeSystem {}",
 						termValueSet.getUrl(),
@@ -794,27 +846,13 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 				termValueSet.setExpansionStatus(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED);
 				termValueSet.setExpansionTimestamp(null);
 				termValueSet.setExpansionError(null);
-				myEntityManager.merge(termValueSet);
+				invalidated++;
 			}
 
 			afterValueSetExpansionStatusChange();
 
-			return affectedValueSets.size();
+			return invalidated;
 		});
-	}
-
-	/**
-	 * Returns the {@code EXPANDED} ValueSets that include the given CodeSystem directly but whose stored expansion
-	 * holds none of its codes, such as one pre-expanded while the CodeSystem was a {@code content=not-present} stub.
-	 * Having none of its codes, such an expansion is not found by
-	 * {@link ITermValueSetDao#findExpandedByCodeSystemUrl(String, Collection)}.
-	 */
-	// Created by Claude Opus 5.5
-	private List<TermValueSet> findExpansionsMissingIncludedCodeSystem(String theCodeSystemUrl) {
-		return myTermValueSetDao.findByIncludedSystemWithoutItsConcepts(
-				TermValueSetPreExpansionStatusEnum.EXPANDED,
-				calculateReferenceHashUri(theCodeSystemUrl),
-				theCodeSystemUrl);
 	}
 
 	/**
@@ -828,18 +866,6 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 				"ValueSet",
 				ValueSet.SP_REFERENCE,
 				theCodeSystemUrl);
-	}
-
-	/**
-	 * Returns the {@link TermValueSetPreExpansionStatusEnum#FAILED_TO_EXPAND FAILED_TO_EXPAND} ValueSets that include
-	 * the given CodeSystem directly, which may have failed because the CodeSystem was missing or held other codes.
-	 * ValueSets that use the CodeSystem only through a ValueSet they include, or name it only in an exclude, are not
-	 * returned: the {@code reference} search parameter indexes only {@code compose.include.system}.
-	 */
-	// Created by Claude Opus 5.5
-	private List<TermValueSet> findFailedValueSetsIncludingCodeSystem(String theCodeSystemUrl) {
-		return myTermValueSetDao.findByIncludedSystem(
-				TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, calculateReferenceHashUri(theCodeSystemUrl));
 	}
 
 	public void markValueSetAsFailedToExpand(String theUrl, String theVersion, String theFailureMessage) {
