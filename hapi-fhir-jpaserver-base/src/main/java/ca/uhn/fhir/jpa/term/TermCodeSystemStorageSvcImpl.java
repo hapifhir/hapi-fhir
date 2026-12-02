@@ -312,7 +312,9 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 
 	@Override
 	public void storeNewCodeSystemVersionIfNeeded(
-			IBaseResource theCodeSystem, ResourceTable theResourceEntity, RequestDetails theRequestDetails) {
+			@Nullable IBaseResource theCodeSystem,
+			@Nonnull ResourceTable theResourceEntity,
+			@Nullable RequestDetails theRequestDetails) {
 		HapiTransactionService.requireTransaction();
 
 		CodeSystem codeSystem = myVersionCanonicalizer.codeSystemToCanonical(theCodeSystem);

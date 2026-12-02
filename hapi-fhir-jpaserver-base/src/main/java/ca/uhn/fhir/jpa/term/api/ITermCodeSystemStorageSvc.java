@@ -105,9 +105,16 @@ public interface ITermCodeSystemStorageSvc {
 	 * version not to be made current (see {@link #isMakeVersionCurrent(RequestDetails)}), this also resets the
 	 * pre-expansion of the ValueSets that use the code system (see
 	 * {@link ca.uhn.fhir.jpa.term.api.ITermValueSetStorageSvc#invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(String)}).
+	 *
+	 * @param theCodeSystem      the stored CodeSystem resource, or null when it was deleted; nothing is stored or reset
+	 *                           when it is null or has no URL
+	 * @param theResourceEntity  the entity of the stored CodeSystem resource
+	 * @param theRequestDetails  the request storing the resource; when null, the version is made current
 	 */
 	void storeNewCodeSystemVersionIfNeeded(
-			IBaseResource theCodeSystem, ResourceTable theResourceEntity, RequestDetails theRequestDetails);
+			@Nullable IBaseResource theCodeSystem,
+			@Nonnull ResourceTable theResourceEntity,
+			@Nullable RequestDetails theRequestDetails);
 
 	/**
 	 * The default implementation supports the previous signature of the method which was added RequestDetails parameter
