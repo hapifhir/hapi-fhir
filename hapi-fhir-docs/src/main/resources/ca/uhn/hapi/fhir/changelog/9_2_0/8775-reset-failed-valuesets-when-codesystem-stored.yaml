@@ -1,8 +1,8 @@
 ---
 type: fix
 issue: 8775
-title: "Previously, storing a `CodeSystem` left a `ValueSet` whose pre-expansion had failed because that `CodeSystem`
-  was missing at `FAILED_TO_EXPAND`. Storing or uploading a `CodeSystem` already reset the ValueSets whose stored
+title: "Previously, when the pre-expansion of a `ValueSet` failed because a `CodeSystem` it includes was missing,
+  storing that `CodeSystem` left the `ValueSet` at `FAILED_TO_EXPAND`. Storing or uploading a `CodeSystem` already reset the ValueSets whose stored
   expansion holds its codes, and now also resets every failed `ValueSet` that includes it directly to `NOT_EXPANDED`,
   keeping the error of its last pre-expansion. It does not queue their pre-expansion: invoke `$invalidate-expansion`
   on them."

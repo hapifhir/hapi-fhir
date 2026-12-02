@@ -219,9 +219,11 @@ public interface ITermCodeSystemStorageSvc {
 	 * Invalidates the stored ValueSet expansions and the validation caches that may hold the old codes of a code
 	 * system (see
 	 * {@link ca.uhn.fhir.jpa.term.api.ITermValueSetStorageSvc#invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(String)}).
-	 * Call it once the changed codes can be used, such as at the end of a terminology import after
-	 * {@link #activateStagingCodeSystemVersion(String, String, boolean)}, not after each part of it. If called
-	 * inside a transaction, the validation caches are cleared once it commits.
+	 * {@link #addCodeSystemConcepts(RequestDetails, IBaseResource)} and
+	 * {@link #removeCodeSystemConcepts(RequestDetails, IBaseResource)} already call it for a version that is not a
+	 * staging version, so callers need it only once a staging version is activated with
+	 * {@link #activateStagingCodeSystemVersion(String, String, boolean)}. If called inside a transaction, the
+	 * validation caches are cleared once it commits.
 	 * <p>
 	 * The default implementation does nothing.
 	 * </p>

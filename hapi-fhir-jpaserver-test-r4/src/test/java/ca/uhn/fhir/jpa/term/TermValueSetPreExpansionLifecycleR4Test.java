@@ -655,7 +655,7 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 	}
 
 	/**
-	 * Runs the custom terminology import job ({@code $upload-external-code-system}) for version {@code 1.0} of
+	 * Runs the terminology import job for version {@code 1.0} of
 	 * {@code CS_URL}, makes that version current, and waits for the job and the pre-expansions it leaves behind.
 	 */
 	private void importCustomTerminology(ImportTerminologyModeEnum theMode, String... theCodes) {
@@ -1354,7 +1354,7 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 
 		/**
 		 * As {@link #preExpansion_codeSystemCreatedAfterExpansionFailed_resetsTheValueSetToNotExpanded}, but
-		 * through the {@code $upload-external-code-system} import job. The job stores the CodeSystem resource in its
+		 * through the terminology import job. The job stores the CodeSystem resource in its
 		 * first step and makes the uploaded version current only in its last.
 		 */
 		// Created by Claude Opus 5.5
@@ -1663,7 +1663,7 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 		}
 
 		/**
-		 * A delta import ({@code $apply-codesystem-delta-add}) changes the version it names in place. When that is the
+		 * An {@code ADD} import changes the version it names in place. When that is the
 		 * current version, the stored expansion must be reset even though the import does not make the version current.
 		 */
 		// Created by Claude Opus 5.5

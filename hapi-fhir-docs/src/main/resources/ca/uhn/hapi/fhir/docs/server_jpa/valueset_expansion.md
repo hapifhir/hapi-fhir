@@ -56,9 +56,9 @@ job depends on which resource changed:
   This does **not** queue a pre-expansion job. These ValueSets stay `NOT_EXPANDED`, and are expanded in memory
   on each request, until something else queues one, such as an update of the `ValueSet` or an explicit
   [`$invalidate-expansion`](#invalidate-expansion) call. To find them, call
-  [`$hapi.fhir.expansion-status`](#expansion-status) with `expansionStatus=NOT_EXPANDED`. An upload with
-  `$upload-external-code-system`, `$apply-codesystem-delta-add` or `$apply-codesystem-delta-remove` resets them
-  when it finishes.
+  [`$hapi.fhir.expansion-status`](#expansion-status) with `expansionStatus=NOT_EXPANDED`. A terminology upload
+  (`$hapi.fhir.upload-terminology.create-job`) resets them when it finishes; an `ADD` or `REMOVE` upload also
+  resets them as each part of it is stored.
 
   A `ValueSet` that uses the `CodeSystem` only through an included `ValueSet` keeps its status and expansion:
   invoke `$invalidate-expansion` on it after loading the `CodeSystem`. While the `ValueSet` `reference` search
