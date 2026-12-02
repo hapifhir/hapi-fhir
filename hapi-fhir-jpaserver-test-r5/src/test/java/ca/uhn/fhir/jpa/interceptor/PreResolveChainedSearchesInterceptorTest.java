@@ -2,18 +2,20 @@ package ca.uhn.fhir.jpa.interceptor;
 
 import ca.uhn.fhir.interceptor.api.Hook;
 import ca.uhn.fhir.interceptor.api.Pointcut;
+import ca.uhn.fhir.jpa.api.model.DaoMethodOutcome;
 import ca.uhn.fhir.jpa.dao.r5.BaseJpaR5Test;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
+import ca.uhn.fhir.rest.api.SearchTotalModeEnum;
+import ca.uhn.fhir.rest.api.SummaryEnum;
 import ca.uhn.fhir.rest.api.server.IBundleProvider;
-import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.param.ReferenceParam;
 import ca.uhn.fhir.rest.param.TokenParam;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
-import ca.uhn.fhir.rest.server.util.ICachedSearchDetails;
 import ca.uhn.fhir.util.BundleBuilder;
 import ca.uhn.test.util.LogbackTestExtension;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r5.model.AuditEvent;
+import org.hl7.fhir.r5.model.Enumerations;
 import org.hl7.fhir.r5.model.Observation;
 import org.hl7.fhir.r5.model.PractitionerRole;
 import org.hl7.fhir.r5.model.Reference;
@@ -27,8 +29,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 
 import static ca.uhn.fhir.storage.test.CircularQueueCaptureQueriesListenerAssertions.onAllThreads;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -50,7 +52,6 @@ class PreResolveChainedSearchesInterceptorTest extends BaseJpaR5Test {
 		registerInterceptor(new SearchCaptureInterceptor());
 		registerInterceptor(new PerformanceTracingLoggingInterceptor());
 	}
-
 
 	@ParameterizedTest
 	@CsvSource(useHeadersInDisplayName = true, textBlock = """
@@ -284,10 +285,109 @@ class PreResolveChainedSearchesInterceptorTest extends BaseJpaR5Test {
 		map.add(Observation.SP_CODE, new TokenParam("http://code", "0"));
 		IBundleProvider result = myObservationDao.search(map, mySrd);
 
+		// Verify - only the identifier lookup ran; the search itself, which would read the reference links, did not
+		assertThat(toUnqualifiedVersionlessIdValues(result)).isEmpty();
+		assertThat(myLastSearch.get()).contains(SearchParameterMap.RETURN_NOTHING_PARAM);
+		assertThat(referenceLinkSql()).isEmpty();
+	}
+
+	/**
+	 * As above, for a count: a search that can match nothing counts zero without querying.
+	 */
+	@Test
+	void testSearch_withChainOnUnknownIdentifierAndCountOnly_countsZero() {
+		// Setup
+		registerInterceptor(mySvc);
+		createEncounter(withId("E0"), withIdentifier("http://enc", "0"), withStatus("planned"));
+		createObservation(withId("O0"), withReference("encounter", "Encounter/E0"), withObservationCode("http://code", "0"));
+
+		// Test
+		myCaptureQueriesListener.clear();
+		SearchParameterMap map = new SearchParameterMap();
+		map.setSummaryMode(SummaryEnum.COUNT);
+		map.setSearchTotalMode(SearchTotalModeEnum.ACCURATE);
+		map.add(Observation.SP_ENCOUNTER, new ReferenceParam("identifier", "http://enc|unknown"));
+		map.add(Observation.SP_CODE, new TokenParam("http://code", "0"));
+		IBundleProvider result = myObservationDao.search(map, mySrd);
+
+		// Verify
+		assertThat(result.size()).isZero();
+		assertThat(referenceLinkSql()).isEmpty();
+	}
+
+	/**
+	 * One parameter that can match nothing makes the whole search match nothing, since search parameters are
+	 * ANDed, even when another chained parameter would match.
+	 */
+	@Test
+	void testSearch_withOneChainOnUnknownIdentifierAndOneMatchingChain_matchesNothing() {
+		// Setup
+		registerInterceptor(mySvc);
+		createPatient(withId("P0"), withIdentifier("http://system", "0"));
+		createEncounter(withId("E0"), withIdentifier("http://enc", "0"), withStatus("planned"));
+		createObservation(withId("O0"), withSubject("Patient/P0"), withReference("encounter", "Encounter/E0"));
+
+		// Test
+		myCaptureQueriesListener.clear();
+		SearchParameterMap map = SearchParameterMap.newSynchronous();
+		map.add(Observation.SP_ENCOUNTER, new ReferenceParam("identifier", "http://enc|unknown"));
+		map.add(Observation.SP_SUBJECT, new ReferenceParam("identifier", "http://system|0"));
+		IBundleProvider result = myObservationDao.search(map, mySrd);
+
 		// Verify
 		assertThat(toUnqualifiedVersionlessIdValues(result)).isEmpty();
-		assertThat(myLastSearch.get()).doesNotContain("encounter.identifier=");
-		assertThat(chainJoinSql()).isEmpty();
+		assertThat(referenceLinkSql()).isEmpty();
+	}
+
+	/**
+	 * A chain with a single target type is checked exhaustively, but when its identifier matches more resources
+	 * than are pre-resolved, the chain is kept rather than treated as matching nothing.
+	 */
+	@Test
+	void testSearch_withChainOnSingleTargetTypeMatchingTooMany_keepsChain() {
+		// Setup
+		registerInterceptor(mySvc);
+		int encounterCount = PreResolveChainedSearchesInterceptor.IDENTIFIER_CAP + 1;
+		List<String> expectedIds = new ArrayList<>();
+		for (int i = 0; i < encounterCount; i++) {
+			createEncounter(withId("E" + i), withIdentifier("http://enc", "shared"), withStatus("planned"));
+			IIdType obsId = createObservation(withId("O" + i), withReference("encounter", "Encounter/E" + i), withObservationCode("http://code", "0"));
+			expectedIds.add(obsId.toUnqualifiedVersionless().getValue());
+		}
+		// Found only if the encounter parameter is dropped rather than kept
+		createObservation(withId("O-NO-ENCOUNTER"), withObservationCode("http://code", "0"));
+
+		// Test
+		SearchParameterMap map = SearchParameterMap.newSynchronous();
+		map.add(Observation.SP_ENCOUNTER, new ReferenceParam("identifier", "http://enc|shared"));
+		map.add(Observation.SP_CODE, new TokenParam("http://code", "0"));
+		IBundleProvider result = myObservationDao.search(map, mySrd);
+
+		// Verify
+		assertThat(toUnqualifiedVersionlessIdValues(result)).containsExactlyInAnyOrderElementsOf(expectedIds);
+		assertThat(myLastSearch.get()).contains("encounter.identifier=");
+	}
+
+	/**
+	 * The parameter that marks a search as matching nothing is internal. When a client sends it in a match URL it
+	 * has no effect, or a conditional create could be forced to always create.
+	 */
+	@Test
+	void testConditionalCreate_withReturnNothingInMatchUrl_stillMatchesExisting() {
+		// Setup
+		registerInterceptor(mySvc);
+		IIdType existingId = createObservation(withId("O0"), withIdentifier("http://obs", "0")).toUnqualifiedVersionless();
+
+		Observation observation = new Observation();
+		observation.setStatus(Enumerations.ObservationStatus.FINAL);
+		observation.addIdentifier().setSystem("http://obs").setValue("0");
+
+		// Test
+		DaoMethodOutcome outcome = myObservationDao.create(observation, "Observation?identifier=http://obs|0&_returnNothing=true", mySrd);
+
+		// Verify - the existing Observation matched, and nothing was created
+		assertThat(outcome.getCreated()).isNotEqualTo(Boolean.TRUE);
+		assertThat(outcome.getId().toUnqualifiedVersionless().getValue()).isEqualTo(existingId.getValue());
 	}
 
 	/**
@@ -313,12 +413,25 @@ class PreResolveChainedSearchesInterceptorTest extends BaseJpaR5Test {
 	}
 
 	/**
-	 * The captured queries that ran a chain as one join of the link and token tables.
+	 * The captured queries that read the reference link table, which every reference search does.
 	 */
-	private List<String> chainJoinSql() {
+	private List<String> referenceLinkSql() {
 		return myCaptureQueriesListener.getSelectQueries().stream()
 			.map(t -> t.getSql(true, false))
-			.filter(t -> t.contains("HFJ_RES_LINK") && t.contains("HFJ_SPIDX_TOKEN"))
+			.filter(t -> t.contains("HFJ_RES_LINK"))
+			.toList();
+	}
+
+	/**
+	 * The captured queries that ran a chain in SQL: the token table matched against the reference's target, by join
+	 * or by subquery. A search that also has a token parameter (e.g. {@code code}) joins the token table on the
+	 * searched resource instead, which is not a chain.
+	 */
+	private List<String> chainJoinSql() {
+		Pattern chainOnTarget = Pattern.compile("TARGET_RESOURCE_ID\\s*(=\\s*\\w+\\.RES_ID|IN\\s*\\(\\s*SELECT)");
+		return myCaptureQueriesListener.getSelectQueries().stream()
+			.map(t -> t.getSql(true, false))
+			.filter(t -> t.contains("HFJ_SPIDX_TOKEN") && chainOnTarget.matcher(t).find())
 			.toList();
 	}
 

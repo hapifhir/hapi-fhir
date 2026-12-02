@@ -1,0 +1,7 @@
+---
+type: perf
+issue: 8872
+title: "PreResolveChainedSearchesInterceptor skipped searches whose sole
+  parameter was a chain.
+  On sharded databases (e.g. Citus), this causes a serious performance hit.
+  This has been fixed for databases with Partition Mode set to `true`."
