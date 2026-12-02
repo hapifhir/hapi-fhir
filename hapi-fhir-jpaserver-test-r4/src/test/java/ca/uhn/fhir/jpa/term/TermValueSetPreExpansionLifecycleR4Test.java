@@ -1273,8 +1273,8 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 		void preExpansion_onCodeSystemContentUpdateDuringPreExpansion_preExpandsTheValueSetNotItsStagingCopy() {
 			myStorageSettings.setPreExpandValueSets(true);
 
-			// Given a pre-expanded ValueSet, and a pre-expansion of it that has started writing its staging copy. The
-			// staging copy is written here the way the job's steps write it, since a running job cannot be paused there.
+			// Given a pre-expanded ValueSet, and a pre-expansion of it that has started writing its staging copy, written
+			// here the way the job's steps write it
 			CodeSystem cs = givenValueSetPreExpandedAgainstCodeSystemHoldingConceptA();
 			String stagingVersion = myTermValueSetStorageSvc.startStagingVersion(VS_INVALIDATION_URL, null, "earlier-pre-expansion-job");
 			ValueSet stagedConcepts = new ValueSet();

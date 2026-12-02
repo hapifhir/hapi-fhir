@@ -187,8 +187,8 @@ public interface ITermCodeSystemStorageSvc {
 	 * <p>
 	 * Unless the version is a staging version (see
 	 * {@link #startStagingCodeSystemVersion(String, String, String)}), this also invalidates the stored ValueSet
-	 * expansions and the validation caches that may hold the old codes of the code system, the caches once the
-	 * transaction commits.
+	 * expansions that may hold the old codes of the code system, and, once the transaction commits, the validation
+	 * caches.
 	 * </p>
 	 *
 	 * @since 8.12.0
@@ -200,8 +200,8 @@ public interface ITermCodeSystemStorageSvc {
 	/**
 	 * Removes concepts from a content=not-present CodeSystem in the database.
 	 * <p>
-	 * Unless the version is a staging version, this also invalidates the stored ValueSet expansions and the
-	 * validation caches that may hold the old codes of the code system, the caches once the transaction commits.
+	 * Unless the version is a staging version, this also invalidates the stored ValueSet expansions that may hold
+	 * the old codes of the code system, and, once the transaction commits, the validation caches.
 	 * </p>
 	 *
 	 * @since 8.2.0
