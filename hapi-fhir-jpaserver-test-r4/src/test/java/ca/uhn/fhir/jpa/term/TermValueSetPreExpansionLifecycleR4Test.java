@@ -87,6 +87,7 @@ import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValue
 import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetJobAppCtx.JOB_ID_PRE_EXPAND_VALUESET_CLEANUP;
 import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetJobAppCtx.STEP_ID_GENERATE_REPORT;
 import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetJobAppCtx.STEP_ID_INITIATE_JOB;
+import static ca.uhn.fhir.jpa.term.api.ITermCodeSystemStorageSvc.MAKE_LOADING_VERSION_CURRENT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
@@ -1074,8 +1075,6 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 	// Created by Claude Opus 5.5
 	class WhenACodeSystemIsStored {
 
-		private static final String VS_INVALIDATION_URL = "http://vs-invalidation-clears-timestamp";
-
 		@Test
 		void preExpansion_onCodeSystemContentUpdate_resetsTheExpansionAndStartsNoPreExpansion() {
 			myStorageSettings.setPreExpandValueSets(true);
@@ -1092,12 +1091,41 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 
 			// Then the ValueSet is NOT_EXPANDED with no timestamp or stored codes, no pre-expansion is started, and it
 			// expands to B
-			TermValueSet termValueSet = findTermValueSet(VS_INVALIDATION_URL);
+			TermValueSet termValueSet = findTermValueSet(VS_URL);
 			assertEquals(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED, termValueSet.getExpansionStatus());
 			assertThat(termValueSet.getExpansionTimestamp()).isNull();
-			assertThat(storedExpansionCodes(VS_INVALIDATION_URL)).isEmpty();
+			assertThat(storedExpansionCodes(VS_URL)).isEmpty();
 			assertThat(myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET)).hasSize(preExpansionJobCount);
-			assertThat(expandedCodes(VS_INVALIDATION_URL)).containsExactly("B");
+			assertThat(expandedCodes(VS_URL)).containsExactly("B");
+		}
+
+		/**
+		 * A version stored without being made current, as the first step of a terminology import stores it, is not
+		 * used by expansions yet, so the ValueSets that use the CodeSystem are left as they are.
+		 */
+		// Created by Claude Opus 5.5
+		@Test
+		void preExpansion_codeSystemStoredWithoutMakingItCurrent_leavesTheValueSetFailed() {
+			myStorageSettings.setPreExpandValueSets(true);
+
+			// Given a ValueSet including all of a CodeSystem the server does not have yet, so its pre-expansion fails
+			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
+			myBatch2JobHelper.awaitNoJobsRunning();
+			String expansionError = assertFailedWithError(VS_URL);
+
+			// When the CodeSystem is stored as a not-present placeholder whose version is not made current
+			CodeSystem placeholder = new CodeSystem();
+			placeholder.setUrl(CS_URL);
+			placeholder.setVersion("1");
+			placeholder.setContent(CodeSystem.CodeSystemContentMode.NOTPRESENT);
+			placeholder.setStatus(Enumerations.PublicationStatus.ACTIVE);
+			RequestDetails notCurrentRequest = newSrd();
+			notCurrentRequest.getUserData().put(MAKE_LOADING_VERSION_CURRENT, Boolean.FALSE);
+			myCodeSystemDao.create(placeholder, notCurrentRequest);
+			myBatch2JobHelper.awaitNoJobsRunning();
+
+			// Then the ValueSet stays failed with its error
+			assertEquals(expansionError, assertFailedWithError(VS_URL));
 		}
 
 		/**
@@ -1119,8 +1147,9 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 			myCodeSystemDao.create(newCodeSystemHoldingConceptA(CS_URL), mySrd);
 			myBatch2JobHelper.awaitNoJobsRunning();
 
-			// Then the ValueSet is NOT_EXPANDED keeping its error, and no pre-expansion is started
+			// Then the ValueSet is NOT_EXPANDED keeping its error, no pre-expansion is started, and it expands to A
 			assertResetToNotExpandedWithNoPreExpansionStarted(VS_URL, expansionError, preExpansionJobCount);
+			assertThat(expandedCodes(VS_URL)).containsExactly("A");
 		}
 
 		/**
@@ -1217,23 +1246,16 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 		}
 
 		private CodeSystem givenValueSetPreExpandedAgainstCodeSystemHoldingConceptA() {
-			CodeSystem cs = new CodeSystem();
-			cs.setId("cs-invalidation-clears-timestamp");
-			cs.setUrl("http://cs-invalidation-clears-timestamp");
-			cs.setContent(CodeSystem.CodeSystemContentMode.COMPLETE);
-			cs.setStatus(Enumerations.PublicationStatus.ACTIVE);
-			cs.addConcept().setCode("A").setDisplay("Code A");
+			CodeSystem cs = newCodeSystemHoldingConceptA(CS_URL);
+			cs.setId("cs-holding-a");
 			myCodeSystemDao.update(cs, mySrd);
-
-			ValueSet vs = new ValueSet();
-			vs.setId("vs-invalidation-clears-timestamp");
-			vs.setUrl(VS_INVALIDATION_URL);
-			vs.setStatus(Enumerations.PublicationStatus.ACTIVE);
-			vs.getCompose().addInclude().setSystem("http://cs-invalidation-clears-timestamp");
-			myValueSetDao.update(vs, mySrd);
+			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
 			myBatch2JobHelper.awaitNoJobsRunning();
 
-			assertThat(findTermValueSet(VS_INVALIDATION_URL).getExpansionTimestamp()).isNotNull();
+			TermValueSet termValueSet = findTermValueSet(VS_URL);
+			assertEquals(TermValueSetPreExpansionStatusEnum.EXPANDED, termValueSet.getExpansionStatus());
+			assertThat(termValueSet.getExpansionTimestamp()).isNotNull();
+			assertThat(storedExpansionCodes(VS_URL)).containsExactly("A");
 			return cs;
 		}
 	}
@@ -1418,7 +1440,12 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 			// When version 2.0 is imported in SNAPSHOT mode holding A and C, and becomes current
 			importCustomTerminology("2.0", ImportTerminologyModeEnum.SNAPSHOT, "A", "C");
 
-			// Then C validates against the ValueSet and B no longer does
+			// Then the ValueSet is NOT_EXPANDED with no stored codes, and expands from 2.0
+			assertEquals(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED, findTermValueSet(VS_URL).getExpansionStatus());
+			assertThat(storedExpansionCodes(VS_URL)).isEmpty();
+			assertThat(expandedCodes(VS_URL)).containsExactly("A", "C");
+
+			// and C validates against the ValueSet and B no longer does
 			IValidationSupport.CodeValidationResult added = validateCode(VS_URL, CS_URL, "C");
 			assertThat(added.isOk()).as(added.getMessage()).isTrue();
 			IValidationSupport.CodeValidationResult dropped = validateCode(VS_URL, CS_URL, "B");
@@ -1468,33 +1495,8 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 		}
 
 		/**
-		 * Importing a new version of a CodeSystem clears the stored expansions that hold its codes. The ValueSet must
-		 * then expand from the new version, not from the version that was current while the import ran.
-		 */
-		// Created by Claude Opus 5.5
-		@Test
-		void preExpansion_newCodeSystemVersionImported_resetsTheExpansionAndExpandsFromTheNewVersion() {
-			myStorageSettings.setPreExpandValueSets(true);
-
-			// Given a ValueSet pre-expanded from version 1 of an imported CodeSystem, holding A
-			importCustomTerminology("1", ImportTerminologyModeEnum.SNAPSHOT, "A");
-			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
-			myBatch2JobHelper.awaitNoJobsRunning();
-			assertEquals(TermValueSetPreExpansionStatusEnum.EXPANDED, findTermValueSet(VS_URL).getExpansionStatus());
-			assertThat(storedExpansionCodes(VS_URL)).containsExactly("A");
-
-			// When version 2, holding only B, is imported and made current
-			importCustomTerminology("2", ImportTerminologyModeEnum.SNAPSHOT, "B");
-
-			// Then the ValueSet is NOT_EXPANDED with no stored codes, and expands from version 2 to only B
-			assertEquals(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED, findTermValueSet(VS_URL).getExpansionStatus());
-			assertThat(storedExpansionCodes(VS_URL)).isEmpty();
-			assertThat(expandedCodes(VS_URL)).containsExactly("B");
-		}
-
-		/**
-		 * Control for {@link #preExpansion_newCodeSystemVersionImported_resetsTheExpansionAndExpandsFromTheNewVersion}: a version
-		 * imported without being made current does not change what the ValueSet expands to.
+		 * Control for {@link #validateCode_snapshotImportOfNewCurrentVersion_acceptsTheNewCodeAndRejectsTheDroppedOne}: a
+		 * version imported without being made current does not change what the ValueSet expands to.
 		 */
 		// Created by Claude Opus 5.5
 		@Test

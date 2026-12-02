@@ -1214,6 +1214,7 @@ public class TermCodeSystemStorageSvcImplTest extends BaseJpaR5Test {
 		// Setup
 		givenVersionHoldingAWithItsValidationCached();
 		mySvc.addCodeSystemConcepts(newSrd(), newConcepts("1", "B"));
+		// adding B cleared the caches, so validate A again to cache it
 		assertThat(validateCode("A").isOk()).isTrue();
 		assertValidationOfAIsCached();
 
