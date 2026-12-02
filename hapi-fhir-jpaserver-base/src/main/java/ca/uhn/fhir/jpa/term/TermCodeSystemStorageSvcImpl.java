@@ -312,7 +312,9 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 
 	@Override
 	public void storeNewCodeSystemVersionIfNeeded(
-			IBaseResource theCodeSystem, ResourceTable theResourceEntity, RequestDetails theRequestDetails) {
+			@Nullable IBaseResource theCodeSystem,
+			@Nonnull ResourceTable theResourceEntity,
+			@Nullable RequestDetails theRequestDetails) {
 		HapiTransactionService.requireTransaction();
 
 		CodeSystem codeSystem = myVersionCanonicalizer.codeSystemToCanonical(theCodeSystem);
@@ -1194,10 +1196,12 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 			Set<String> codesToRemove = codeSystem.getConcept().stream()
 					.map(CodeSystem.ConceptDefinitionComponent::getCode)
 					.collect(Collectors.toSet());
-			QueryChunker.chunk(codesToRemove, codes -> {
-				TermCodeSystemVersion csv =
-						myCodeSystemVersionDao.findByCodeSystemUriAndVersion(systemUrl, systemVersionId);
+			TermCodeSystemVersion csv =
+					myCodeSystemVersionDao.findByCodeSystemUriAndVersion(systemUrl, systemVersionId);
+			ValidateUtil.isTrueOrThrowInvalidRequest(
+					csv != null, "CodeSystemVersion not found: [url=%s, versionId=%s]", systemUrl, systemVersionId);
 
+			QueryChunker.chunk(codesToRemove, codes -> {
 				// We need to delete all termconcepts, and their children. This stream flattens the TermConcepts and
 				// their
 				// children into a single set of TermConcept objects retrieved from the DB. Note that we have to do this
@@ -1220,8 +1224,7 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 				}
 			});
 
-			invalidateExpansionsAndCachesUnlessStaging(
-					myCodeSystemVersionDao.findByCodeSystemUriAndVersion(systemUrl, systemVersionId), systemUrl);
+			invalidateExpansionsAndCachesUnlessStaging(csv, systemUrl);
 			return null;
 		});
 
@@ -1230,10 +1233,6 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 		return retVal;
 	}
 
-	/**
-	 * Invalidates the stored ValueSet expansions and, once the transaction commits, the validation caches that may
-	 * hold the old codes of a code system, unless the given version is a staging version.
-	 */
 	private void invalidateExpansionsAndCachesUnlessStaging(
 			TermCodeSystemVersion theCodeSystemVersion, String theCodeSystemUrl) {
 		if (theCodeSystemVersion.isStagingVersion()) {
@@ -1272,8 +1271,8 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 					theStagingVersionId);
 
 			if (!stagingCodeSystemVersionEntity.isStagingVersion()) {
-				throw new PreconditionFailedException(Msg.code(2926)
-						+ "CodeSystem[url=%s, versionId=%s] is not currently being staged. Can not activate.");
+				throw new PreconditionFailedException(Msg.code(2926) + "CodeSystem[url=" + theCodeSystemUrl
+						+ ", versionId=" + theStagingVersionId + "] is not currently being staged. Can not activate.");
 			}
 			String intendedVersion = stagingCodeSystemVersionEntity.getCodeSystemIntendedVersionId();
 

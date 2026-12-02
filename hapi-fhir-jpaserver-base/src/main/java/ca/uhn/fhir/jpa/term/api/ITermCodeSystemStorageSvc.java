@@ -101,13 +101,21 @@ public interface ITermCodeSystemStorageSvc {
 			List<org.hl7.fhir.r4.model.ConceptMap> theConceptMaps);
 
 	/**
-	 * Stores the concepts of a stored CodeSystem resource in the terminology tables. Unless the request asks for the
-	 * version not to be made current (see {@link #isMakeVersionCurrent(RequestDetails)}), this also resets the
-	 * pre-expansion of the ValueSets that use the code system (see
+	 * Stores the concepts of a stored CodeSystem resource in the terminology tables when its content is complete or
+	 * not-present. Unless the request asks for the version not to be made current (see
+	 * {@link #isMakeVersionCurrent(RequestDetails)}), this also invalidates the pre-calculated expansions of the
+	 * ValueSets that use the code system (see
 	 * {@link ca.uhn.fhir.jpa.term.api.ITermValueSetStorageSvc#invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(String)}).
+	 *
+	 * @param theCodeSystem      the stored CodeSystem resource, or null when it was deleted; nothing is stored or reset
+	 *                           when it is null or has no URL
+	 * @param theResourceEntity  the entity of the stored CodeSystem resource
+	 * @param theRequestDetails  the request storing the resource; when null, the version is made current
 	 */
 	void storeNewCodeSystemVersionIfNeeded(
-			IBaseResource theCodeSystem, ResourceTable theResourceEntity, RequestDetails theRequestDetails);
+			@Nullable IBaseResource theCodeSystem,
+			@Nonnull ResourceTable theResourceEntity,
+			@Nullable RequestDetails theRequestDetails);
 
 	/**
 	 * The default implementation supports the previous signature of the method which was added RequestDetails parameter
@@ -204,6 +212,8 @@ public interface ITermCodeSystemStorageSvc {
 	 * the old codes of the code system, and, once the transaction commits, the validation caches.
 	 * </p>
 	 *
+	 * @throws ca.uhn.fhir.rest.server.exceptions.InvalidRequestException if the code system version is not in the
+	 *                                                                    terminology tables
 	 * @since 8.2.0
 	 */
 	UploadStatistics removeCodeSystemConcepts(RequestDetails theRequestDetails, IBaseResource theCodeSystem);
@@ -212,9 +222,12 @@ public interface ITermCodeSystemStorageSvc {
 	 * Invalidates the stored ValueSet expansions and the validation caches that may hold the old codes of a code
 	 * system (see
 	 * {@link ca.uhn.fhir.jpa.term.api.ITermValueSetStorageSvc#invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(String)}).
-	 * Call it once the changed codes can be used, such as at the end of a terminology import after
-	 * {@link #activateStagingCodeSystemVersion(String, String, boolean)}, not after each part of it. If called
-	 * inside a transaction, the validation caches are cleared once it commits.
+	 * {@link #addCodeSystemConcepts(RequestDetails, IBaseResource)} and
+	 * {@link #removeCodeSystemConcepts(RequestDetails, IBaseResource)} already call it for a version that is not a
+	 * staging version, so callers need it only after changing which version is current, with
+	 * {@link #activateStagingCodeSystemVersion(String, String, boolean)} or
+	 * {@link #makeCodeSystemCurrent(String, String)}. If called inside a transaction, the validation caches are
+	 * cleared once it commits.
 	 * <p>
 	 * The default implementation does nothing.
 	 * </p>

@@ -50,20 +50,21 @@ job depends on which resource changed:
 - **Creating, updating or uploading a `CodeSystem`** resets the ValueSets that include it to `NOT_EXPANDED`:
   - `EXPANDED` (or in-progress) ones, including one expanded while the `CodeSystem` was a `content=not-present`
     placeholder. Their stored expansion is cleared.
-  - `FAILED_TO_EXPAND` ones, such as one that failed because the `CodeSystem` was missing. Their error is
-    cleared.
+  - `FAILED_TO_EXPAND` ones, whatever the failure was. They keep their error until a pre-expansion job starts
+    for them.
 
   This does **not** queue a pre-expansion job. These ValueSets stay `NOT_EXPANDED`, and are expanded in memory
   on each request, until something else queues one, such as an update of the `ValueSet` or an explicit
   [`$invalidate-expansion`](#invalidate-expansion) call. To find them, call
-  [`$hapi.fhir.expansion-status`](#expansion-status) with `expansionStatus=NOT_EXPANDED`. An upload with
-  `$upload-external-code-system`, `$apply-codesystem-delta-add` or `$apply-codesystem-delta-remove` resets them
-  when it finishes. A pre-expansion that was already running is discarded when it finishes, so it
-  cannot store the old codes.
+  [`$hapi.fhir.expansion-status`](#expansion-status) with `expansionStatus=NOT_EXPANDED`. A terminology upload
+  (`$hapi.fhir.upload-terminology.create-job`) resets them when it finishes; an `ADD` or `REMOVE` upload also
+  resets them as each part of it is stored. A pre-expansion that was already running is
+  discarded when it finishes, so it cannot store the old codes.
 
   A `ValueSet` that uses the `CodeSystem` only through an included `ValueSet` keeps its status and expansion:
-  invoke `$invalidate-expansion` on it after loading the `CodeSystem`. So do failed ValueSets, and expanded ones
-  holding none of the `CodeSystem`'s codes, while the `ValueSet` `reference` search parameter is disabled.
+  invoke `$invalidate-expansion` on it after loading the `CodeSystem`. While the `ValueSet` `reference` search
+  parameter is disabled, the same applies to failed ValueSets and to expanded ones holding none of the
+  `CodeSystem`'s codes.
 - **Calling [`$invalidate-expansion`](#invalidate-expansion)** on a `ValueSet` explicitly queues a
   pre-expansion job for it, regardless of its current status.
 

@@ -179,8 +179,7 @@ public class TermCodeSystemVersion extends BasePartitionable implements Serializ
 	 * Returns whether this is a staging version: one started by
 	 * {@link ca.uhn.fhir.jpa.term.api.ITermCodeSystemStorageSvc#startStagingCodeSystemVersion(String, String, String)}
 	 * and not yet activated by
-	 * {@link ca.uhn.fhir.jpa.term.api.ITermCodeSystemStorageSvc#activateStagingCodeSystemVersion(String, String, boolean)},
-	 * which clears the intended version ID.
+	 * {@link ca.uhn.fhir.jpa.term.api.ITermCodeSystemStorageSvc#activateStagingCodeSystemVersion(String, String, boolean)}.
 	 *
 	 * @since 9.2.0
 	 */

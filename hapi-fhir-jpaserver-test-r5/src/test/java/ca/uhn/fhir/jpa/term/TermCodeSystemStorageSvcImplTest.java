@@ -15,6 +15,8 @@ import ca.uhn.fhir.jpa.model.entity.ResourceTable;
 import ca.uhn.fhir.jpa.term.api.ITermCodeSystemStorageSvc;
 import ca.uhn.fhir.jpa.term.api.ITermDeferredStorageSvc;
 import ca.uhn.fhir.jpa.test.Batch2JobHelper;
+import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
+import ca.uhn.fhir.rest.server.exceptions.PreconditionFailedException;
 import ca.uhn.fhir.rest.server.exceptions.UnprocessableEntityException;
 import ca.uhn.test.util.LogbackTestExtension;
 import ch.qos.logback.classic.Level;
@@ -111,6 +113,20 @@ public class TermCodeSystemStorageSvcImplTest extends BaseJpaR5Test {
 			}
 		});
 		assertNoHHH000502Warnings();
+	}
+
+	// Created by Claude Opus 5.5
+	@Test
+	void activateStagingCodeSystemVersion_versionNotStaged_namesTheVersionInTheError() {
+		// Setup
+		createCodeSystem(withUrl("http://foo"), withVersion("A"), withCodeSystemContent("not-present"));
+
+		// Test
+		assertThatThrownBy(() -> mySvc.activateStagingCodeSystemVersion("http://foo", "A", true))
+			// Verify
+			.isInstanceOf(PreconditionFailedException.class)
+			.hasMessage(Msg.code(2926)
+				+ "CodeSystem[url=http://foo, versionId=A] is not currently being staged. Can not activate.");
 	}
 
 
@@ -1198,6 +1214,7 @@ public class TermCodeSystemStorageSvcImplTest extends BaseJpaR5Test {
 		// Setup
 		givenVersionHoldingAWithItsValidationCached();
 		mySvc.addCodeSystemConcepts(newSrd(), newConcepts("1", "B"));
+		// adding B cleared the caches, so validate A again to cache it
 		assertThat(validateCode("A").isOk()).isTrue();
 		assertValidationOfAIsCached();
 
@@ -1206,6 +1223,29 @@ public class TermCodeSystemStorageSvcImplTest extends BaseJpaR5Test {
 
 		// Verify
 		assertValidationOfAReadsTheDatabase();
+	}
+
+	/**
+	 * A not-present CodeSystem resource whose version is no longer in the terminology tables, as when that version
+	 * was renamed for deletion, is rejected.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void removeCodeSystemConcepts_versionNotInTerminologyTables_throwsInvalidRequest() {
+		// Setup
+		createCodeSystem(withUrl(URL_MY_CODE_SYSTEM), withVersion("1"), withCodeSystemContent("not-present"));
+		runInTransaction(() -> {
+			TermCodeSystemVersion version =
+				myTermCodeSystemVersionDao.findByCodeSystemUriAndVersion(URL_MY_CODE_SYSTEM, "1");
+			version.setCodeSystemVersionId("DELETED_1");
+			myTermCodeSystemVersionDao.save(version);
+		});
+
+		// Test
+		assertThatThrownBy(() -> mySvc.removeCodeSystemConcepts(newSrd(), newConcepts("1")))
+			// Verify
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessageContaining("CodeSystemVersion not found: [url=" + URL_MY_CODE_SYSTEM + ", versionId=1]");
 	}
 
 	private void givenVersionHoldingAWithItsValidationCached() {
