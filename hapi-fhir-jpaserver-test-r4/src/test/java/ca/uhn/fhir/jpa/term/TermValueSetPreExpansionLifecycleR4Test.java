@@ -1636,7 +1636,7 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 		 * The job has written none of the stored CodeSystem's codes when the CodeSystem is stored.
 		 */
 		@Test
-		void preExpansion_codeSystemStoredBeforeTheJobWroteAnyOfItsCodes_expansionHoldsItsCodes() throws InterruptedException {
+		void preExpansion_codeSystemStoredBeforeTheJobWroteAnyOfItsCodes_discardsTheJobsExpansion() throws InterruptedException {
 			myStorageSettings.setPreExpandValueSets(true);
 
 			// Given a ValueSet including a not-present placeholder of one CodeSystem, and another holding B
@@ -1678,7 +1678,7 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 		 * The job has written some of the stored CodeSystem's codes when the CodeSystem is stored.
 		 */
 		@Test
-		void preExpansion_codeSystemStoredAfterTheJobWroteSomeOfItsCodes_expansionHoldsItsNewCodes() throws InterruptedException {
+		void preExpansion_codeSystemStoredAfterTheJobWroteSomeOfItsCodes_discardsTheJobsExpansion() throws InterruptedException {
 			myStorageSettings.setPreExpandValueSets(true);
 
 			// Given a ValueSet including a CodeSystem holding A
