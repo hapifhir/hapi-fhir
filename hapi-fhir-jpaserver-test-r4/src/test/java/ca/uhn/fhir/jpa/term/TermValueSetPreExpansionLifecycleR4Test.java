@@ -1323,39 +1323,7 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 		}
 
 		/**
-		 * As {@link #preExpansion_codeSystemCreatedAfterExpansionFailed_resetsTheValueSetToNotExpanded}, with the
-		 * CodeSystem stored the way {@code $upload-external-code-system} stores it: a not-present resource, and its
-		 * concepts in the terminology tables.
-		 */
-		@Test
-		void preExpansion_codeSystemVersionStoredAfterExpansionFailed_resetsTheValueSetToNotExpanded() {
-			myStorageSettings.setPreExpandValueSets(true);
-
-			// Given a ValueSet including all of a CodeSystem the server does not have yet, so its pre-expansion fails
-			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
-			myBatch2JobHelper.awaitNoJobsRunning();
-			assertEquals(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, findTermValueSet(VS_URL).getExpansionStatus());
-			int preExpansionJobCount = myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET).size();
-
-			// When a version of the CodeSystem holding A is stored directly, as an import's last step stores it
-			CodeSystem codeSystem = new CodeSystem();
-			codeSystem.setUrl(CS_URL);
-			codeSystem.setContent(CodeSystem.CodeSystemContentMode.NOTPRESENT);
-			runInTransaction(() -> {
-				ResourceTable table = (ResourceTable) myCodeSystemDao.create(codeSystem, mySrd).getEntity();
-				TermCodeSystemVersion codeSystemVersion = new TermCodeSystemVersion();
-				codeSystemVersion.setResource(table);
-				codeSystemVersion.addConcept().setCode("A").setDisplay("Code A");
-				myTermCodeSystemStorageSvc.storeNewCodeSystemVersion(CS_URL, null, null, codeSystemVersion, table);
-			});
-			myBatch2JobHelper.awaitNoJobsRunning();
-
-			// Then the ValueSet is NOT_EXPANDED without its error, and no pre-expansion is started
-			assertResetToNotExpandedWithNoPreExpansionStarted(VS_URL, preExpansionJobCount);
-		}
-
-		/**
-		 * Same as {@link #preExpansion_codeSystemVersionStoredAfterExpansionFailed_resetsTheValueSetToNotExpanded}, but
+		 * As {@link #preExpansion_codeSystemCreatedAfterExpansionFailed_resetsTheValueSetToNotExpanded}, but
 		 * through the {@code $upload-external-code-system} import job. The job stores the CodeSystem resource in its
 		 * first step and makes the uploaded version current only in its last.
 		 */
