@@ -61,8 +61,9 @@ job depends on which resource changed:
   when it finishes.
 
   A `ValueSet` that uses the `CodeSystem` only through an included `ValueSet` keeps its status and expansion:
-  invoke `$invalidate-expansion` on it after loading the `CodeSystem`. So do failed ValueSets, and expanded ones
-  holding none of the `CodeSystem`'s codes, while the `ValueSet` `reference` search parameter is disabled.
+  invoke `$invalidate-expansion` on it after loading the `CodeSystem`. While the `ValueSet` `reference` search
+  parameter is disabled, the same applies to failed ValueSets and to expanded ones holding none of the
+  `CodeSystem`'s codes.
 - **Calling [`$invalidate-expansion`](#invalidate-expansion)** on a `ValueSet` explicitly queues a
   pre-expansion job for it, regardless of its current status.
 
