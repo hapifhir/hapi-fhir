@@ -367,9 +367,9 @@ public class PreResolveChainedSearchesInterceptor {
 			// 4
 			status = PreResolveStatus.RESOLVED;
 			referenceIds = nextRoundResourceIds.stream()
-				.map(id -> id.toUnqualifiedVersionless().getValue())
-				.distinct()
-				.toList();
+					.map(id -> id.toUnqualifiedVersionless().getValue())
+					.distinct()
+					.toList();
 		}
 
 		// logging
