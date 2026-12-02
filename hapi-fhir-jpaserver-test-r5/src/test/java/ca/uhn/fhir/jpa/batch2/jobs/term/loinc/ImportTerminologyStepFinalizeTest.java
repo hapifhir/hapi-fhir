@@ -167,7 +167,7 @@ class ImportTerminologyStepFinalizeTest extends BaseImportLoincStepTest {
 		// Verify
 		InOrder inOrder = inOrder(myTermCodeSystemStorageSvc, myValueSetDao);
 		inOrder.verify(myTermCodeSystemStorageSvc).activateStagingCodeSystemVersion(any(), eq("my-staging-version-id"), eq(true));
-		inOrder.verify(myTermCodeSystemStorageSvc).refreshExpansionsAndCachesForCodeSystem("http://loinc.org");
+		inOrder.verify(myTermCodeSystemStorageSvc).invalidateExpansionsAndCachesForCodeSystem("http://loinc.org");
 		inOrder.verify(myValueSetDao).patch(any(), isNull(), eq(PatchTypeEnum.FHIR_PATCH_JSON), any(), any(), any());
 	}
 
@@ -201,17 +201,17 @@ class ImportTerminologyStepFinalizeTest extends BaseImportLoincStepTest {
 		// Verify
 		InOrder inOrder = inOrder(myTermCodeSystemStorageSvc, myValueSetDao);
 		inOrder.verify(myTermCodeSystemStorageSvc).makeCodeSystemCurrent(any(), eq("1.234"));
-		inOrder.verify(myTermCodeSystemStorageSvc).refreshExpansionsAndCachesForCodeSystem("http://loinc.org");
+		inOrder.verify(myTermCodeSystemStorageSvc).invalidateExpansionsAndCachesForCodeSystem("http://loinc.org");
 		inOrder.verify(myValueSetDao).patch(any(), isNull(), eq(PatchTypeEnum.FHIR_PATCH_JSON), any(), any(), any());
 	}
 
 	/**
-	 * Every import pre-expands the ValueSets using the code system again and invalidates its caches once, before it
-	 * activates the import's ValueSets, so it cannot invalidate the pre-expansion that activation starts.
+	 * Every import invalidates the code system's expansions and caches once, before it activates the import's
+	 * ValueSets, so it cannot invalidate the pre-expansion that activation starts.
 	 */
 	@ParameterizedTest
 	@EnumSource(ImportTerminologyModeEnum.class)
-	void run_anyMode_reExpandsValueSetsAndInvalidatesCachesBeforeActivatingValueSets(ImportTerminologyModeEnum theMode) {
+	void run_anyMode_invalidatesExpansionsAndCachesBeforeActivatingValueSets(ImportTerminologyModeEnum theMode) {
 		// Setup
 		when(myJobPersistence.calculateStepStatistics(any())).thenReturn(new BatchInstanceStepStatisticsDTO(Map.of()));
 		mockFetchJobMetadataAttachment();
@@ -229,9 +229,9 @@ class ImportTerminologyStepFinalizeTest extends BaseImportLoincStepTest {
 
 		// Verify
 		InOrder inOrder = inOrder(myTermCodeSystemStorageSvc, myValueSetDao);
-		inOrder.verify(myTermCodeSystemStorageSvc).refreshExpansionsAndCachesForCodeSystem("http://loinc.org");
+		inOrder.verify(myTermCodeSystemStorageSvc).invalidateExpansionsAndCachesForCodeSystem("http://loinc.org");
 		inOrder.verify(myValueSetDao).patch(any(), isNull(), eq(PatchTypeEnum.FHIR_PATCH_JSON), any(), any(), any());
-		verify(myTermCodeSystemStorageSvc, times(1)).refreshExpansionsAndCachesForCodeSystem(any());
+		verify(myTermCodeSystemStorageSvc, times(1)).invalidateExpansionsAndCachesForCodeSystem(any());
 	}
 
 	private void runStep(ImportTerminologyJobParameters theParameters) {
@@ -243,11 +243,11 @@ class ImportTerminologyStepFinalizeTest extends BaseImportLoincStepTest {
 
 	/**
 	 * A delta import that does not make the version current still changed that version in place, so the ValueSets
-	 * that use the CodeSystem are expanded again.
+	 * that use the CodeSystem are invalidated.
 	 */
 	// Created by Claude Opus 5.5
 	@Test
-	void run_addModeNotMadeCurrent_reExpandsValueSetsWithoutMakingTheVersionCurrent() {
+	void run_addModeNotMadeCurrent_invalidatesExpansionsWithoutMakingTheVersionCurrent() {
 		// Setup
 		when(myJobPersistence.calculateStepStatistics(any())).thenReturn(new BatchInstanceStepStatisticsDTO(Map.of()));
 		mockFetchJobMetadataAttachment();
@@ -261,7 +261,7 @@ class ImportTerminologyStepFinalizeTest extends BaseImportLoincStepTest {
 		runStep(parameters);
 
 		// Verify
-		verify(myTermCodeSystemStorageSvc).refreshExpansionsAndCachesForCodeSystem("http://loinc.org");
+		verify(myTermCodeSystemStorageSvc).invalidateExpansionsAndCachesForCodeSystem("http://loinc.org");
 		verify(myTermCodeSystemStorageSvc, never()).makeCodeSystemCurrent(any(), any());
 	}
 

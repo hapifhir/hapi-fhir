@@ -76,29 +76,29 @@ public interface ITermValueSetDao extends JpaRepository<TermValueSet, IdAndParti
 			+ "WHERE uri.myHashUri = :hash_uri AND uri.myResource = vs.myResource) "
 			+ "AND NOT EXISTS (SELECT 1 FROM TermValueSetConcept concept "
 			+ "WHERE concept.myValueSet = vs AND concept.mySystem = :system)")
-	List<TermValueSet> findByExpansionStatusAndIncludedSystemWithoutItsConcepts(
+	List<TermValueSet> findByIncludedSystemWithoutItsConcepts(
 			@Nonnull @Param("expansion_status") TermValueSetPreExpansionStatusEnum theExpansionStatus,
 			@Param("hash_uri") long theHashUri,
 			@Nonnull @Param("system") String theSystem);
 
 	/**
-	 * Returns the ValueSets in one of the given pre-expansion statuses that include a CodeSystem directly. ValueSets
-	 * are found through the search index of their {@code compose.include.system}, so a ValueSet that names the
-	 * CodeSystem only in an exclude, or uses it only through an included ValueSet, is not returned.
+	 * Returns the ValueSets in the given pre-expansion status that include a CodeSystem directly. ValueSets are found
+	 * through the search index of their {@code compose.include.system}, so a ValueSet that names the CodeSystem only
+	 * in an exclude, or uses it only through an included ValueSet, is not returned.
 	 *
-	 * @param theExpansionStatuses the pre-expansion statuses to restrict the search to
-	 * @param theHashUri           the {@code HASH_URI} of the ValueSet {@code reference} search parameter for the
-	 *                             CodeSystem URL
+	 * @param theExpansionStatus the pre-expansion status to restrict the search to
+	 * @param theHashUri         the {@code HASH_URI} of the ValueSet {@code reference} search parameter for the
+	 *                           CodeSystem URL
 	 * @return the matching ValueSets
 	 */
 	// Created by Claude Opus 5.5
 	@Nonnull
 	@Query("SELECT vs FROM TermValueSet vs "
-			+ "WHERE vs.myExpansionStatus IN (:expansion_statuses) "
+			+ "WHERE vs.myExpansionStatus = :expansion_status "
 			+ "AND EXISTS (SELECT 1 FROM ResourceIndexedSearchParamUri uri "
 			+ "WHERE uri.myHashUri = :hash_uri AND uri.myResource = vs.myResource)")
-	List<TermValueSet> findByExpansionStatusInAndIncludedSystem(
-			@Nonnull @Param("expansion_statuses") Collection<TermValueSetPreExpansionStatusEnum> theExpansionStatuses,
+	List<TermValueSet> findByIncludedSystem(
+			@Nonnull @Param("expansion_status") TermValueSetPreExpansionStatusEnum theExpansionStatus,
 			@Param("hash_uri") long theHashUri);
 
 	@Query(

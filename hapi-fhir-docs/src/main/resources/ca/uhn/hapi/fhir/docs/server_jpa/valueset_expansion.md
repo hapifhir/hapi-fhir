@@ -47,19 +47,22 @@ job depends on which resource changed:
 - **Creating or updating a `ValueSet`** queues a pre-expansion job for that `ValueSet` in the same
   transaction that stores it. The job starts after that transaction commits, and the `ValueSet` is not
   stored if its job cannot be created.
-- **Creating, updating or uploading a `CodeSystem`** pre-expands again the ValueSets that include it:
-  - `EXPANDED` ones, including one expanded while the `CodeSystem` was a `content=not-present` placeholder.
-  - `NOT_EXPANDED` ones.
-  - `FAILED_TO_EXPAND` ones, such as one that failed because the `CodeSystem` was missing.
+- **Creating, updating or uploading a `CodeSystem`** resets the ValueSets that include it to `NOT_EXPANDED`:
+  - `EXPANDED` (or in-progress) ones, including one expanded while the `CodeSystem` was a `content=not-present`
+    placeholder. Their stored expansion is cleared.
+  - `FAILED_TO_EXPAND` ones, such as one that failed because the `CodeSystem` was missing. Their error is
+    cleared.
 
-  Their stored expansion is cleared at once, and a job for each starts when the change commits. An upload
-  with `$upload-external-code-system`, `$apply-codesystem-delta-add` or `$apply-codesystem-delta-remove` does
-  this when it finishes.
+  This does **not** queue a pre-expansion job. These ValueSets stay `NOT_EXPANDED`, and are expanded in memory
+  on each request, until something else queues one, such as an update of the `ValueSet` or an explicit
+  [`$invalidate-expansion`](#invalidate-expansion) call. To find them, call
+  [`$hapi.fhir.expansion-status`](#expansion-status) with `expansionStatus=NOT_EXPANDED`. An upload with
+  `$upload-external-code-system`, `$apply-codesystem-delta-add` or `$apply-codesystem-delta-remove` resets them
+  when it finishes.
 
-  If a `ValueSet` uses the `CodeSystem` only through another `ValueSet`, the `ValueSet` `reference` search
-  parameter is disabled, or the pre-expansion task is disabled
-  (`JpaStorageSettings#setEnableTaskPreExpandValueSets(false)`), the `ValueSet` may not be pre-expanded again:
-  invoke [`$invalidate-expansion`](#invalidate-expansion) on it.
+  A `ValueSet` that uses the `CodeSystem` only through an included `ValueSet` keeps its status and expansion:
+  invoke `$invalidate-expansion` on it after loading the `CodeSystem`. So do failed ValueSets, and expanded ones
+  holding none of the `CodeSystem`'s codes, while the `ValueSet` `reference` search parameter is disabled.
 - **Calling [`$invalidate-expansion`](#invalidate-expansion)** on a `ValueSet` explicitly queues a
   pre-expansion job for it, regardless of its current status.
 
@@ -90,7 +93,7 @@ Each `ValueSet` has an expansion status stored in the `TRM_VALUESET` table:
 
 | Status | Meaning |
 |---|---|
-| `NOT_EXPANDED` | Not expanded yet, or its stored expansion was cleared |
+| `NOT_EXPANDED` | Not expanded yet, or its pre-calculated expansion was invalidated |
 | `EXPANSION_IN_PROGRESS` | Currently being expanded |
 | `EXPANDED` | Successfully expanded; served from the persisted concept tables |
 | `FAILED_TO_EXPAND` | Expansion failed; see `EXPANSION_ERROR` for reason |
@@ -239,8 +242,8 @@ example: `Unable to expand ValueSet because CodeSystem could not be found: http:
 ### Common failure reasons
 
 - **CodeSystem not loaded** — The `ValueSet` references a CodeSystem, or a CodeSystem version (shown as
-  `url|version`), that has not been uploaded to the server. Storing or uploading the `CodeSystem` queues
-  re-expansion of the ValueSets that failed for it. For an unknown version, you can instead
+  `url|version`), that has not been uploaded to the server. Upload it and then invalidate the failed
+  ValueSets to trigger re-expansion. For an unknown version, you can instead
   [use the current version](/hapi-fhir/docs/validation/validation_support_modules.html#use-current-codesystem-version).
 - **Unsupported filter** — The `ValueSet` uses a filter operator not supported by the server for that
   CodeSystem type.
@@ -269,7 +272,4 @@ again and removes what the earlier job left behind.
 ### Triggering re-expansion
 
 After resolving the root cause, use [`$invalidate-expansion`](#invalidate-expansion)
-on each affected `ValueSet` to queue a new pre-expansion job. A `ValueSet` that failed because a
-`CodeSystem` was missing is pre-expanded again when that `CodeSystem` is stored or uploaded, unless it uses
-the `CodeSystem` only through another `ValueSet`, or the `reference` search parameter or the pre-expansion
-task is disabled (see [The Background Pre-Expansion Job](#background-pre-expansion-job)).
+on each affected `ValueSet` to queue a new pre-expansion job.

@@ -1133,7 +1133,7 @@ public class TermCodeSystemStorageSvcImplTest extends BaseJpaR5Test {
 	
 
 	@Test
-	void refreshExpansionsAndCachesForCodeSystem_insideTransaction_clearsValidationCachesOnCommit() {
+	void invalidateExpansionsAndCachesForCodeSystem_insideTransaction_clearsValidationCachesOnCommit() {
 		// Setup
 		CodeSystem cs = new CodeSystem();
 		cs.setUrl(URL_MY_CODE_SYSTEM);
@@ -1144,7 +1144,7 @@ public class TermCodeSystemStorageSvcImplTest extends BaseJpaR5Test {
 
 		// Test: validating A in the same transaction caches the answer after the call
 		runInTransaction(() -> {
-			mySvc.refreshExpansionsAndCachesForCodeSystem(URL_MY_CODE_SYSTEM);
+			mySvc.invalidateExpansionsAndCachesForCodeSystem(URL_MY_CODE_SYSTEM);
 			assertThat(validateCode("A").isOk()).isTrue();
 		});
 

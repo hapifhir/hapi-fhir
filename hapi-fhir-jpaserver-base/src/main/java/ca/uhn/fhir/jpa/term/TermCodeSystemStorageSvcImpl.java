@@ -325,7 +325,8 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 		if (codeSystem != null
 				&& isNotBlank(codeSystem.getUrl())
 				&& ITermCodeSystemStorageSvc.isMakeVersionCurrent(theRequestDetails)) {
-			myTermValueSetStorageSvc.reExpandValueSetsUsingCodeSystem(codeSystem.getUrl());
+			myTermValueSetStorageSvc.invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(
+					codeSystem.getUrl());
 		}
 	}
 
@@ -1238,14 +1239,12 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 		if (theCodeSystemVersion.isStagingVersion()) {
 			return;
 		}
-		myTermValueSetStorageSvc.invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(theCodeSystemUrl);
-		HapiTransactionService.executeAfterCommitOrExecuteNowIfNoTransactionIsActive(
-				myValidationSupport::invalidateCaches);
+		invalidateExpansionsAndCachesForCodeSystem(theCodeSystemUrl);
 	}
 
 	@Override
-	public void refreshExpansionsAndCachesForCodeSystem(@Nonnull String theCodeSystemUrl) {
-		myTermValueSetStorageSvc.reExpandValueSetsUsingCodeSystem(theCodeSystemUrl);
+	public void invalidateExpansionsAndCachesForCodeSystem(@Nonnull String theCodeSystemUrl) {
+		myTermValueSetStorageSvc.invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(theCodeSystemUrl);
 		HapiTransactionService.executeAfterCommitOrExecuteNowIfNoTransactionIsActive(
 				myValidationSupport::invalidateCaches);
 	}

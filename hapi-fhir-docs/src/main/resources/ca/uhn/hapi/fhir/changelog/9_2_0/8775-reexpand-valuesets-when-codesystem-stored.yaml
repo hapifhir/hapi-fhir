@@ -1,7 +1,0 @@
----
-type: fix
-issue: 8775
-title: "Previously, storing a `CodeSystem` did not pre-expand the ValueSets that include it, even one whose
-  pre-expansion had failed because that `CodeSystem` was missing. `$expand` and `:in` searches on such a `ValueSet`
-  failed with `HAPI-0832` if it had more codes than the maximum expansion size. Storing a `CodeSystem` now pre-expands
-  these ValueSets."

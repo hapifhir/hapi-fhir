@@ -102,9 +102,9 @@ public interface ITermCodeSystemStorageSvc {
 
 	/**
 	 * Stores the concepts of a stored CodeSystem resource in the terminology tables. Unless the request asks for the
-	 * version not to be made current (see {@link #isMakeVersionCurrent(RequestDetails)}), this also pre-expands again
-	 * the ValueSets that use the code system (see
-	 * {@link ca.uhn.fhir.jpa.term.api.ITermValueSetStorageSvc#reExpandValueSetsUsingCodeSystem(String)}).
+	 * version not to be made current (see {@link #isMakeVersionCurrent(RequestDetails)}), this also resets the
+	 * pre-expansion of the ValueSets that use the code system (see
+	 * {@link ca.uhn.fhir.jpa.term.api.ITermValueSetStorageSvc#invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(String)}).
 	 */
 	void storeNewCodeSystemVersionIfNeeded(
 			IBaseResource theCodeSystem, ResourceTable theResourceEntity, RequestDetails theRequestDetails);
@@ -209,12 +209,12 @@ public interface ITermCodeSystemStorageSvc {
 	UploadStatistics removeCodeSystemConcepts(RequestDetails theRequestDetails, IBaseResource theCodeSystem);
 
 	/**
-	 * Pre-expands again the ValueSets that use a code system whose codes have changed (see
-	 * {@link ca.uhn.fhir.jpa.term.api.ITermValueSetStorageSvc#reExpandValueSetsUsingCodeSystem(String)}), and
-	 * invalidates the validation caches that may hold its old codes. Call it once the changed codes can be used,
-	 * such as at the end of a terminology import after
+	 * Invalidates the stored ValueSet expansions and the validation caches that may hold the old codes of a code
+	 * system (see
+	 * {@link ca.uhn.fhir.jpa.term.api.ITermValueSetStorageSvc#invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(String)}).
+	 * Call it once the changed codes can be used, such as at the end of a terminology import after
 	 * {@link #activateStagingCodeSystemVersion(String, String, boolean)}, not after each part of it. If called
-	 * inside a transaction, the pre-expansion jobs start and the validation caches are cleared once it commits.
+	 * inside a transaction, the validation caches are cleared once it commits.
 	 * <p>
 	 * The default implementation does nothing.
 	 * </p>
@@ -222,8 +222,7 @@ public interface ITermCodeSystemStorageSvc {
 	 * @param theCodeSystemUrl the code system URL, without a version
 	 * @since 9.2.0
 	 */
-	// Created by Claude Opus 5.5
-	default void refreshExpansionsAndCachesForCodeSystem(@Nonnull String theCodeSystemUrl) {}
+	default void invalidateExpansionsAndCachesForCodeSystem(@Nonnull String theCodeSystemUrl) {}
 
 	/**
 	 * Takes a CodeSystemVersion that is being staged (see {@link #startStagingCodeSystemVersion(String, String, String)})
