@@ -69,9 +69,30 @@ import static org.hl7.fhir.r4.model.Patient.SP_IDENTIFIER;
 /// large-scale, since the resulting query has fewer joins and is therefore
 /// easier for the database query planner to execute efficiently.
 ///
+/// In database partition mode, a search whose only parameter is a chained identifier
+/// is pre-resolved too, since on a sharded database the chain's join runs across shards.
+/// This also covers conditional operations, whose match URLs are resolved as searches.
+///
+/// The identifier is looked up against the reference's target type when it has only one,
+/// against each target type when it has a few and none of them is Patient, and against
+/// Patient alone when Patient is one of a few targets. When the lookup checked every
+/// possible target type and found nothing, the search is marked to return nothing
+/// (see [SearchParameterMap#setReturnNothing()]) and no query is run. A Patient-only
+/// lookup that finds nothing leaves the chain in place, since another target type may
+/// still match.
+///
 /// @since 8.14.0
 @Interceptor
 public class PreResolveChainedSearchesInterceptor {
+
+	/**
+	 * we want a very high order because other listeners on the same pointcut could
+	 * (conceivably) widen the results we're seeing.
+	 * This resolution will (otherwise) opt to skip querying if what it sees returns nothing.
+	 * We don't use max_value in case we need tests to also listen on this hook
+	 * and check the results of *this* interceptor.
+	 */
+	private static final int STORAGE_PRESEARCH_EXECUTED_ORDER = Integer.MAX_VALUE - 100;
 
 	enum PreResolveStatus {
 		/**
@@ -86,8 +107,9 @@ public class PreResolveChainedSearchesInterceptor {
 		 */
 		MATCHES_NOTHING,
 		/**
-		 * There were too many resource ids returned from the
-		 * reference lookups. All resource ids could not be determined.
+		 * The chain can't be replaced, so the search runs with it as written: either the
+		 * lookups returned too many resource ids to pre-resolve, or a lookup that wasn't
+		 * exhaustive (Patient only) found nothing, so another target type may still match.
 		 */
 		NOT_RESOLVED;
 	}
@@ -135,12 +157,7 @@ public class PreResolveChainedSearchesInterceptor {
 		myPartitionSettings = theSettings;
 	}
 
-	/*
-	 * we set the order to last because other listeners on the same pointcut could
-	 * (conceivably) widen the results we're seeing.
-	 * This resolution will (otherwise) opt to skip querying if what it sees returns nohting.
-	 */
-	@Hook(value = Pointcut.STORAGE_PRESEARCH_EXECUTED, order = Integer.MAX_VALUE)
+	@Hook(value = Pointcut.STORAGE_PRESEARCH_EXECUTED, order = STORAGE_PRESEARCH_EXECUTED_ORDER)
 	void preResolveChainedSearches(
 			ICachedSearchDetails theSearchDetails,
 			SearchParameterMap theParamMap,

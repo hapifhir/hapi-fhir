@@ -6,7 +6,11 @@ title: "
     chained search parameters.
     On sharded databases (e.g. Citus), this causes a serious performance hit.
     This has been fixed for databases in database partition mode.
-  
+
+    Chained identifiers on references that can point to several resource types,
+    none of them Patient (e.g. `Observation?based-on.identifier=...`), are now
+    pre-resolved too, by looking up each type.
+
     If pre-resolving chained searches indicates that no matches
     could be found (ie, all resource types checked for the identifier return nothing),
     no query will be conducted and an empty result set will be returned without
