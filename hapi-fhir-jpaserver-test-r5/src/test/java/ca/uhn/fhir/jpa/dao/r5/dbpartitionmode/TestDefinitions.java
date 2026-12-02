@@ -542,8 +542,8 @@ abstract class TestDefinitions implements ITestDataBuilder {
 
 	/**
 	 * In database partition mode, the subqueries that find the ValueSets including a stored CodeSystem through
-	 * the search index must also match on {@literal PARTITION_ID}. There is one each for {@code EXPANDED} ValueSets
-	 * holding none of its codes, {@code NOT_EXPANDED} ones and {@code FAILED_TO_EXPAND} ones.
+	 * the search index must also match on {@literal PARTITION_ID}. There is one for {@code EXPANDED} ValueSets
+	 * holding none of its codes, and one for {@code NOT_EXPANDED} and {@code FAILED_TO_EXPAND} ones.
 	 */
 	@Test
 	void testCreate_CodeSystem_matchesValueSetSearchIndexOnPartition() {
@@ -562,7 +562,7 @@ abstract class TestDefinitions implements ITestDataBuilder {
 			.map(t -> t.getSql(true, false))
 			.filter(sql -> sql.startsWith("select") && sql.contains(" from TRM_VALUESET ") && sql.contains("HFJ_SPIDX_URI"))
 			.toList();
-		assertThat(includingValueSetSql).hasSize(3);
+		assertThat(includingValueSetSql).hasSize(2);
 		if (myIncludePartitionIdsInPks) {
 			assertThat(includingValueSetSql).allSatisfy(sql -> assertThat(sql).contains("(rispu1_0.RES_ID,rispu1_0.PARTITION_ID)=(tvs1_0.RES_ID,tvs1_0.PARTITION_ID)"));
 		} else {

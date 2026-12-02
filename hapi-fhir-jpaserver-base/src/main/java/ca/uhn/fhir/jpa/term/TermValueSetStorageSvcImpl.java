@@ -807,17 +807,10 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 	 */
 	// Created by Claude Opus 5.5
 	private List<TermValueSet> findExpansionsMissingIncludedCodeSystem(String theCodeSystemUrl) {
-		return findIncludingCodeSystemWithoutItsCodes(theCodeSystemUrl, TermValueSetPreExpansionStatusEnum.EXPANDED);
-	}
-
-	/**
-	 * Returns the ValueSets with the given status that include the given CodeSystem directly, found through the
-	 * ValueSet {@code reference} search parameter, and whose stored expansion holds none of its codes.
-	 */
-	private List<TermValueSet> findIncludingCodeSystemWithoutItsCodes(
-			String theCodeSystemUrl, TermValueSetPreExpansionStatusEnum theExpansionStatus) {
 		return myTermValueSetDao.findByExpansionStatusAndIncludedSystemWithoutItsConcepts(
-				theExpansionStatus, calculateReferenceHashUri(theCodeSystemUrl), theCodeSystemUrl);
+				TermValueSetPreExpansionStatusEnum.EXPANDED,
+				calculateReferenceHashUri(theCodeSystemUrl),
+				theCodeSystemUrl);
 	}
 
 	/**
@@ -835,7 +828,7 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 
 	// Created by Claude Opus 5.5
 	@Override
-	public int reExpandValueSetsUsingCodeSystem(String theCodeSystemUrl) {
+	public int reExpandValueSetsUsingCodeSystem(@Nonnull String theCodeSystemUrl) {
 		Integer retVal = myTxService
 				.withSystemRequestOnDefaultPartition()
 				.execute(() -> doReExpandValueSetsUsingCodeSystem(theCodeSystemUrl));
@@ -855,20 +848,14 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 			return 0;
 		}
 
-		/*
-		 * A NOT_EXPANDED ValueSet that includes the CodeSystem directly holds no stored expansion to invalidate, but its
-		 * expansion was cleared earlier, such as by each chunk of a delta upload of the CodeSystem.
-		 */
-		List<TermValueSet> notExpanded = findIncludingCodeSystemWithoutItsCodes(
-				theCodeSystemUrl, TermValueSetPreExpansionStatusEnum.NOT_EXPANDED);
-		List<TermValueSet> failed = findFailedValueSetsUsingCodeSystem(theCodeSystemUrl);
+		List<TermValueSet> notExpandedOrFailed = findNotExpandedOrFailedValueSetsUsingCodeSystem(theCodeSystemUrl);
 
 		/*
 		 * Keyed by the ValueSet resource: a staging row, written by a pre-expansion that is still running, belongs to
 		 * the same resource as the ValueSet it will replace.
 		 */
 		Map<String, TermValueSet> valueSets = new LinkedHashMap<>();
-		for (TermValueSet next : Iterables.concat(invalidated, notExpanded, failed)) {
+		for (TermValueSet next : Iterables.concat(invalidated, notExpandedOrFailed)) {
 			valueSets.putIfAbsent(
 					next.getResource().getIdDt().toUnqualifiedVersionless().getValue(), next);
 		}
@@ -913,19 +900,22 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 	}
 
 	/**
-	 * Returns the {@link TermValueSetPreExpansionStatusEnum#FAILED_TO_EXPAND FAILED_TO_EXPAND} ValueSets that include
-	 * the given CodeSystem directly, whether or not they still hold codes of an earlier expansion.
+	 * Returns the {@link TermValueSetPreExpansionStatusEnum#NOT_EXPANDED NOT_EXPANDED} and
+	 * {@link TermValueSetPreExpansionStatusEnum#FAILED_TO_EXPAND FAILED_TO_EXPAND} ValueSets that include the given
+	 * CodeSystem directly. They hold no stored expansion to invalidate: a {@code NOT_EXPANDED} one was cleared
+	 * earlier, such as by each chunk of a delta upload of the CodeSystem, and a {@code FAILED_TO_EXPAND} one may have
+	 * failed because the CodeSystem was missing.
 	 * <p>
-	 * ValueSets that reach the CodeSystem only through a ValueSet they include are not returned: when an included
-	 * ValueSet fails to expand, the pre-expansion of the ValueSet including it does not end
-	 * {@code FAILED_TO_EXPAND}, so there is no failed ValueSet to find that way. Neither are ValueSets that name the
-	 * CodeSystem only in an exclude, which the {@code reference} search parameter does not index.
+	 * ValueSets that use the CodeSystem only through a ValueSet they include, or name it only in an exclude, are not
+	 * returned: the {@code reference} search parameter indexes only {@code compose.include.system}.
 	 * </p>
 	 */
 	// Created by Claude Opus 5.5
-	private List<TermValueSet> findFailedValueSetsUsingCodeSystem(String theCodeSystemUrl) {
-		return myTermValueSetDao.findByExpansionStatusAndIncludedSystem(
-				TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, calculateReferenceHashUri(theCodeSystemUrl));
+	private List<TermValueSet> findNotExpandedOrFailedValueSetsUsingCodeSystem(String theCodeSystemUrl) {
+		List<TermValueSetPreExpansionStatusEnum> statuses = List.of(
+				TermValueSetPreExpansionStatusEnum.NOT_EXPANDED, TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND);
+		long referenceHashUri = calculateReferenceHashUri(theCodeSystemUrl);
+		return myTermValueSetDao.findByExpansionStatusInAndIncludedSystem(statuses, referenceHashUri);
 	}
 
 	public void markValueSetAsFailedToExpand(String theUrl, String theVersion, String theFailureMessage) {

@@ -157,7 +157,7 @@ public interface ITermValueSetStorageSvc {
 
 	/**
 	 * Brings the pre-calculated expansions that depend on the given CodeSystem up to date after it is stored.
-	 * Invalidates the expansions that contain its codes (as
+	 * Invalidates the expansions that use it (as
 	 * {@link #invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(String)}), then starts a pre-expansion
 	 * job for each of those ValueSets, for each
 	 * {@link TermValueSetPreExpansionStatusEnum#NOT_EXPANDED NOT_EXPANDED} ValueSet that includes the CodeSystem
@@ -171,7 +171,7 @@ public interface ITermValueSetStorageSvc {
 	 * @since 9.2.0
 	 */
 	// Created by Claude Opus 5.5
-	int reExpandValueSetsUsingCodeSystem(String theCodeSystemUrl);
+	int reExpandValueSetsUsingCodeSystem(@Nonnull String theCodeSystemUrl);
 
 	/**
 	 * Set the expansion status of the given ValueSet to {@link TermValueSetPreExpansionStatusEnum#FAILED_TO_EXPAND}

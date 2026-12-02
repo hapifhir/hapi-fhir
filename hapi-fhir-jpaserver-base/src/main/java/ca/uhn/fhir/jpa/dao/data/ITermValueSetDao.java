@@ -82,23 +82,23 @@ public interface ITermValueSetDao extends JpaRepository<TermValueSet, IdAndParti
 			@Nonnull @Param("system") String theSystem);
 
 	/**
-	 * Returns the ValueSets with the given pre-expansion status that include a CodeSystem directly. ValueSets are
-	 * found through the search index of their {@code compose.include.system}, so a ValueSet that names the CodeSystem
-	 * only in an exclude, or uses it only through an included ValueSet, is not returned.
+	 * Returns the ValueSets in one of the given pre-expansion statuses that include a CodeSystem directly. ValueSets
+	 * are found through the search index of their {@code compose.include.system}, so a ValueSet that names the
+	 * CodeSystem only in an exclude, or uses it only through an included ValueSet, is not returned.
 	 *
-	 * @param theExpansionStatus the pre-expansion status to restrict the search to
-	 * @param theHashUri         the {@code HASH_URI} of the ValueSet {@code reference} search parameter for the
-	 *                           CodeSystem URL
+	 * @param theExpansionStatuses the pre-expansion statuses to restrict the search to
+	 * @param theHashUri           the {@code HASH_URI} of the ValueSet {@code reference} search parameter for the
+	 *                             CodeSystem URL
 	 * @return the matching ValueSets
 	 */
 	// Created by Claude Opus 5.5
 	@Nonnull
 	@Query("SELECT vs FROM TermValueSet vs "
-			+ "WHERE vs.myExpansionStatus = :expansion_status "
+			+ "WHERE vs.myExpansionStatus IN (:expansion_statuses) "
 			+ "AND EXISTS (SELECT 1 FROM ResourceIndexedSearchParamUri uri "
 			+ "WHERE uri.myHashUri = :hash_uri AND uri.myResource = vs.myResource)")
-	List<TermValueSet> findByExpansionStatusAndIncludedSystem(
-			@Nonnull @Param("expansion_status") TermValueSetPreExpansionStatusEnum theExpansionStatus,
+	List<TermValueSet> findByExpansionStatusInAndIncludedSystem(
+			@Nonnull @Param("expansion_statuses") Collection<TermValueSetPreExpansionStatusEnum> theExpansionStatuses,
 			@Param("hash_uri") long theHashUri);
 
 	@Query(
