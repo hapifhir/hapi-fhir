@@ -15,7 +15,10 @@ import ca.uhn.fhir.interceptor.api.Interceptor;
 import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
+import ca.uhn.fhir.jpa.api.model.ExpungeOptions;
+import ca.uhn.fhir.jpa.api.model.ExpungeOutcome;
 import ca.uhn.fhir.jpa.batch.models.Batch2JobStartResponse;
+import ca.uhn.fhir.jpa.entity.PartitionEntity;
 import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.model.entity.EntityIndexStatusEnum;
@@ -53,6 +56,7 @@ import ca.uhn.fhir.rest.server.exceptions.ForbiddenOperationException;
 import ca.uhn.fhir.rest.server.exceptions.InternalErrorException;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.PreconditionFailedException;
+import ca.uhn.fhir.rest.server.exceptions.ResourceGoneException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
 import ca.uhn.fhir.rest.server.exceptions.UnprocessableEntityException;
 import ca.uhn.fhir.util.BundleBuilder;
@@ -143,6 +147,8 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 		JpaStorageSettings defaults = new JpaStorageSettings();
 		myStorageSettings.setMarkResourcesForReindexingUponSearchParameterChange(defaults.isMarkResourcesForReindexingUponSearchParameterChange());
 		myStorageSettings.setMatchUrlCacheEnabled(defaults.isMatchUrlCacheEnabled());
+		myStorageSettings.setExpungeEnabled(defaults.isExpungeEnabled());
+		myStorageSettings.setAllowMultipleDelete(defaults.isAllowMultipleDelete());
 	}
 
 	@Test
@@ -751,6 +757,164 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 		assertDoesntExist(o1, RequestPartitionId.allPartitions());
 		assertNotGone(p2, RequestPartitionId.allPartitions());
 		assertNotGone(o2, RequestPartitionId.allPartitions());
+	}
+
+	@Test
+	void testExpunge_typeLevelInOnePartition_doesNotExpungeOtherPartitions() {
+		// setup
+		myStorageSettings.setExpungeEnabled(true);
+		IIdType partition1Id = createUpdatedAndDeletedObservation(fromPartitionId(myPartitionId));
+		IIdType partition2Id = createUpdatedAndDeletedObservation(fromPartitionId(myPartitionId2));
+		IIdType defaultPartitionId = createUpdatedAndDeletedObservation(defaultPartition(myPartitionSettings));
+		ExpungeOptions expungeOptions = new ExpungeOptions().setExpungeOldVersions(true).setExpungeDeletedResources(true);
+		SystemRequestDetails partition1Request = SystemRequestDetails.forRequestPartitionId(fromPartitionId(myPartitionId));
+
+		// execute
+		ExpungeOutcome outcome = myObservationDao.expunge(expungeOptions, partition1Request);
+
+		// verify
+		assertExpunged(partition1Id);
+		assertNotExpunged(partition2Id);
+		assertNotExpunged(defaultPartitionId);
+		// the 3 versions of the partition 1 Observation only
+		assertThat(outcome.getDeletedCount()).isEqualTo(3);
+	}
+
+	@Test
+	void testExpunge_systemLevelInOnePartition_doesNotExpungeOtherPartitions() {
+		// setup
+		myStorageSettings.setExpungeEnabled(true);
+		IIdType partition1Id = createUpdatedAndDeletedObservation(fromPartitionId(myPartitionId));
+		IIdType partition2Id = createUpdatedAndDeletedObservation(fromPartitionId(myPartitionId2));
+		IIdType defaultPartitionId = createUpdatedAndDeletedObservation(defaultPartition(myPartitionSettings));
+		ExpungeOptions expungeOptions = new ExpungeOptions().setExpungeOldVersions(true).setExpungeDeletedResources(true);
+		SystemRequestDetails partition1Request = SystemRequestDetails.forRequestPartitionId(fromPartitionId(myPartitionId));
+
+		// execute
+		mySystemDao.expunge(expungeOptions, partition1Request);
+
+		// verify
+		assertExpunged(partition1Id);
+		assertNotExpunged(partition2Id);
+		assertNotExpunged(defaultPartitionId);
+	}
+
+	/**
+	 * The default partition has a null partition ID, so a fix that filters with {@code IN (:partitionIds)}
+	 * would match nothing and expunge nothing for a default-partition request.
+	 */
+	@Test
+	void testExpunge_typeLevelInDefaultPartition_expungesOnlyDefaultPartition() {
+		// setup
+		myStorageSettings.setExpungeEnabled(true);
+		IIdType partition1Id = createUpdatedAndDeletedObservation(fromPartitionId(myPartitionId));
+		IIdType defaultPartitionId = createUpdatedAndDeletedObservation(defaultPartition(myPartitionSettings));
+		ExpungeOptions expungeOptions = new ExpungeOptions().setExpungeOldVersions(true).setExpungeDeletedResources(true);
+		SystemRequestDetails defaultPartitionRequest = SystemRequestDetails.forRequestPartitionId(defaultPartition(myPartitionSettings));
+
+		// execute
+		myObservationDao.expunge(expungeOptions, defaultPartitionRequest);
+
+		// verify
+		assertExpunged(defaultPartitionId);
+		assertNotExpunged(partition1Id);
+	}
+
+	/**
+	 * An all-partitions request remains the way to purge every partition at once.
+	 */
+	@Test
+	void testExpunge_typeLevelInAllPartitions_expungesEveryPartition() {
+		// setup
+		myStorageSettings.setExpungeEnabled(true);
+		IIdType partition1Id = createUpdatedAndDeletedObservation(fromPartitionId(myPartitionId));
+		IIdType partition2Id = createUpdatedAndDeletedObservation(fromPartitionId(myPartitionId2));
+		IIdType defaultPartitionId = createUpdatedAndDeletedObservation(defaultPartition(myPartitionSettings));
+		ExpungeOptions expungeOptions = new ExpungeOptions().setExpungeOldVersions(true).setExpungeDeletedResources(true);
+		SystemRequestDetails allPartitionsRequest = SystemRequestDetails.forAllPartitions();
+
+		// execute
+		ExpungeOutcome outcome = myObservationDao.expunge(expungeOptions, allPartitionsRequest);
+
+		// verify
+		assertExpunged(partition1Id);
+		assertExpunged(partition2Id);
+		assertExpunged(defaultPartitionId);
+		// 3 versions in each of the 3 partitions
+		assertThat(outcome.getDeletedCount()).isEqualTo(9);
+	}
+
+	/**
+	 * expungeEverything is not partition-aware, so with all partitions in one database it must be refused unless
+	 * the request is for all partitions. Otherwise it erases every partition's data and the partition definitions.
+	 */
+	@Test
+	void testExpungeEverything_inOnePartition_isRefusedAndErasesNothing() {
+		// setup
+		myStorageSettings.setExpungeEnabled(true);
+		myStorageSettings.setAllowMultipleDelete(true);
+		IIdType partition2Id = myObservationDao
+			.create(newObservation(), SystemRequestDetails.forRequestPartitionId(fromPartitionId(myPartitionId2)))
+			.getId()
+			.toUnqualifiedVersionless();
+		ExpungeOptions expungeOptions = new ExpungeOptions().setExpungeEverything(true);
+		SystemRequestDetails partition1Request = SystemRequestDetails.forRequestPartitionId(fromPartitionId(myPartitionId));
+
+		// execute
+		assertThatThrownBy(() -> mySystemDao.expunge(expungeOptions, partition1Request))
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessageContaining("expungeEverything");
+
+		// verify
+		assertThat(myPartitionConfigSvc.listPartitions())
+			.extracting(PartitionEntity::getName)
+			.contains(PARTITION_1, PARTITION_2, PARTITION_3, PARTITION_4);
+		assertNotGone(partition2Id, RequestPartitionId.allPartitions());
+	}
+
+	/**
+	 * Creates an Observation, updates it and deletes it, so it has two previous versions and a deleted current
+	 * version: both expungeOldVersions and expungeDeletedResources select it.
+	 *
+	 * @return the versionless ID of the Observation
+	 */
+	private IIdType createUpdatedAndDeletedObservation(RequestPartitionId thePartitionId) {
+		SystemRequestDetails requestDetails = SystemRequestDetails.forRequestPartitionId(thePartitionId);
+		IIdType id = myObservationDao.create(newObservation(), requestDetails).getId().toUnqualifiedVersionless();
+
+		Observation update = newObservation();
+		update.setId(id);
+		update.setStatus(Observation.ObservationStatus.AMENDED);
+		myObservationDao.update(update, requestDetails);
+		myObservationDao.delete(id, requestDetails);
+
+		return id;
+	}
+
+	private static Observation newObservation() {
+		Observation observation = new Observation();
+		observation.setStatus(Observation.ObservationStatus.FINAL);
+		return observation;
+	}
+
+	private void assertExpunged(IIdType theId) {
+		SystemRequestDetails allPartitions = SystemRequestDetails.forAllPartitions();
+		assertThatThrownBy(() -> myObservationDao.read(theId, allPartitions))
+			.as("%s should have been expunged", theId)
+			.isInstanceOf(ResourceNotFoundException.class);
+		assertThatThrownBy(() -> myObservationDao.read(theId.withVersion("1"), allPartitions))
+			.as("version 1 of %s should have been expunged", theId)
+			.isInstanceOf(ResourceNotFoundException.class);
+	}
+
+	private void assertNotExpunged(IIdType theId) {
+		SystemRequestDetails allPartitions = SystemRequestDetails.forAllPartitions();
+		assertThatThrownBy(() -> myObservationDao.read(theId, allPartitions))
+			.as("%s must still be deleted, not expunged", theId)
+			.isInstanceOf(ResourceGoneException.class);
+		assertThat(myObservationDao.read(theId.withVersion("1"), allPartitions).getIdElement().getVersionIdPart())
+			.as("version 1 of %s must not be expunged", theId)
+			.isEqualTo("1");
 	}
 
 	private void assertPersistedPartitionIdMatches(JpaPid patientId) {
