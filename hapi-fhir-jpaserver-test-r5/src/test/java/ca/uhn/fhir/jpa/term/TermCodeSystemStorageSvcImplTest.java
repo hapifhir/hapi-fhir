@@ -16,6 +16,7 @@ import ca.uhn.fhir.jpa.term.api.ITermCodeSystemStorageSvc;
 import ca.uhn.fhir.jpa.term.api.ITermDeferredStorageSvc;
 import ca.uhn.fhir.jpa.test.Batch2JobHelper;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
+import ca.uhn.fhir.rest.server.exceptions.PreconditionFailedException;
 import ca.uhn.fhir.rest.server.exceptions.UnprocessableEntityException;
 import ca.uhn.test.util.LogbackTestExtension;
 import ch.qos.logback.classic.Level;
@@ -112,6 +113,20 @@ public class TermCodeSystemStorageSvcImplTest extends BaseJpaR5Test {
 			}
 		});
 		assertNoHHH000502Warnings();
+	}
+
+	// Created by Claude Opus 5.5
+	@Test
+	void activateStagingCodeSystemVersion_versionNotStaged_namesTheVersionInTheError() {
+		// Setup
+		createCodeSystem(withUrl("http://foo"), withVersion("A"), withCodeSystemContent("not-present"));
+
+		// Test
+		assertThatThrownBy(() -> mySvc.activateStagingCodeSystemVersion("http://foo", "A", true))
+			// Verify
+			.isInstanceOf(PreconditionFailedException.class)
+			.hasMessage(Msg.code(2926)
+				+ "CodeSystem[url=http://foo, versionId=A] is not currently being staged. Can not activate.");
 	}
 
 

@@ -1273,8 +1273,8 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 					theStagingVersionId);
 
 			if (!stagingCodeSystemVersionEntity.isStagingVersion()) {
-				throw new PreconditionFailedException(Msg.code(2926)
-						+ "CodeSystem[url=%s, versionId=%s] is not currently being staged. Can not activate.");
+				throw new PreconditionFailedException(Msg.code(2926) + "CodeSystem[url=" + theCodeSystemUrl
+						+ ", versionId=" + theStagingVersionId + "] is not currently being staged. Can not activate.");
 			}
 			String intendedVersion = stagingCodeSystemVersionEntity.getCodeSystemIntendedVersionId();
 
