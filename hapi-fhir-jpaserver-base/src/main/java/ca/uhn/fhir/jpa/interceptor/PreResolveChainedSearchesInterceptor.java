@@ -46,6 +46,7 @@ import ca.uhn.fhir.rest.server.util.ISearchParamRegistry;
 import jakarta.annotation.Nonnull;
 import org.apache.commons.lang3.Validate;
 import org.hl7.fhir.instance.model.api.IIdType;
+import org.springframework.core.annotation.Order;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -91,7 +92,7 @@ public class PreResolveChainedSearchesInterceptor {
 		NOT_RESOLVED;
 	}
 
-	record PreResolution(PreResolveStatus Status, List<String> ReferenceIds) {}
+	record PreResolution(PreResolveStatus status, List<String> referenceIds) {}
 
 	public static final int IDENTIFIER_CAP = 100;
 	/**
@@ -125,7 +126,7 @@ public class PreResolveChainedSearchesInterceptor {
 		Validate.notNull(theSearchParamRegistry, "theSearchParamRegistry must not be null");
 		Validate.notNull(theDaoRegistry, "theDaoRegistry must not be null");
 		Validate.notNull(theInterceptorService, "theInterceptorService must not be null");
-		Validate.notNull(theSettings, "Storage settings must not be null");
+		Validate.notNull(theSettings, "Partition settings must not be null");
 
 		myContext = theContext;
 		mySearchParamRegistry = theSearchParamRegistry;
@@ -134,7 +135,12 @@ public class PreResolveChainedSearchesInterceptor {
 		myPartitionSettings = theSettings;
 	}
 
-	@Hook(Pointcut.STORAGE_PRESEARCH_EXECUTED)
+	/*
+	 * we set the order to last because other listeners on the same pointcut could
+	 * (conceivably) widen the results we're seeing.
+	 * This resolution will (otherwise) opt to skip querying if what it sees returns nohting.
+	 */
+	@Hook(value = Pointcut.STORAGE_PRESEARCH_EXECUTED, order = Integer.MAX_VALUE)
 	void preResolveChainedSearches(
 			ICachedSearchDetails theSearchDetails,
 			SearchParameterMap theParamMap,
@@ -176,8 +182,8 @@ public class PreResolveChainedSearchesInterceptor {
 									firstParam.getChain(),
 									theRequestPartitionId,
 									true);
-							switch (resolution.Status()) {
-								case RESOLVED -> replaceWithReferences(paramOrList, resolution.ReferenceIds());
+							switch (resolution.status()) {
+								case RESOLVED -> replaceWithReferences(paramOrList, resolution.referenceIds());
 								case MATCHES_NOTHING -> matchNothing = true;
 								case NOT_RESOLVED -> {
 									// no resolution; search must continue as written
@@ -197,6 +203,8 @@ public class PreResolveChainedSearchesInterceptor {
 							 * is a separate Observation with each one as a subject, we'll only end up pre-resolving the Patient and the Observation
 							 * pointing to the group will be missed. But this is such an incredibly rare scenario that the benefits still
 							 * seem worth it.
+							 *
+							 * Note, search is "non-exhaustive" here as a result.
 							 */
 							PreResolution resolution = lookupIdentifiers(
 									theRequestDetails,
@@ -207,8 +215,8 @@ public class PreResolveChainedSearchesInterceptor {
 									firstParam.getChain(),
 									theRequestPartitionId,
 									false);
-							switch (resolution.Status()) {
-								case RESOLVED -> replaceWithReferences(paramOrList, resolution.ReferenceIds());
+							switch (resolution.status()) {
+								case RESOLVED -> replaceWithReferences(paramOrList, resolution.referenceIds());
 								case MATCHES_NOTHING -> matchNothing = true;
 								case NOT_RESOLVED -> {
 									// no resolution; search must continue as written
@@ -228,8 +236,8 @@ public class PreResolveChainedSearchesInterceptor {
 									firstParam.getChain(),
 									theRequestPartitionId,
 									true);
-							switch (resolution.Status()) {
-								case RESOLVED -> replaceWithReferences(paramOrList, resolution.ReferenceIds());
+							switch (resolution.status()) {
+								case RESOLVED -> replaceWithReferences(paramOrList, resolution.referenceIds());
 								case MATCHES_NOTHING -> matchNothing = true;
 								case NOT_RESOLVED -> {
 									// no resolution; search must continue as written

@@ -5,6 +5,7 @@ import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.jpa.interceptor.PreResolveChainedSearchesInterceptor;
 import ca.uhn.fhir.jpa.model.util.JpaConstants;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
+import ca.uhn.fhir.rest.param.ReferenceParam;
 import ca.uhn.fhir.util.BundleBuilder;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r5.model.PractitionerRole;
@@ -92,6 +93,34 @@ public class PreResolveChainedSearchesInterceptorDbpmTest extends BaseDbpmResour
 		// Verify - the chain was pre-resolved
 		assertThat(myLastSearch.get()).isEqualTo("?practitioner=Practitioner/PR0");
 		assertThat(chainJoinSql).isEmpty();
+	}
+
+	/**
+	 * {@code searchForIds()} pre-resolves a copy of the caller's SearchParameterMap, never the map itself. A transaction
+	 * service may run the search once per partition (e.g. a sharded deployment), and each run must start from the
+	 * caller's search, not one an earlier run rewrote. Covers both rewrites: the chain replaced by the resolved
+	 * reference, and the search marked as matching nothing.
+	 */
+	@ParameterizedTest
+	@ValueSource(strings = {"0", "unknown"})
+	void testSearchForIds_withChainedIdentifier_leavesCallersMapUnchanged(String theLicense) {
+		// Setup
+		registerInterceptor(mySvc);
+		myPartitionSelectorInterceptor.setNextPartitionId(PARTITION_1);
+		createResource("Practitioner", withId("PR0"), withIdentifier("http://license", "0"));
+		createResource("PractitionerRole", withId("ROLE0"), withReference("practitioner", "Practitioner/PR0"));
+
+		SearchParameterMap map = SearchParameterMap.newSynchronous();
+		map.add(PractitionerRole.SP_PRACTITIONER, new ReferenceParam("identifier", "http://license|" + theLicense));
+		String callersSearch = map.toNormalizedQueryString();
+
+		// Test
+		myPractitionerRoleDao.searchForIds(map, mySrd);
+
+		// Verify - the hook saw a rewritten search, but the caller's map is as it was passed in
+		assertThat(myLastSearch.get()).isNotEqualTo(callersSearch);
+		assertThat(map.toNormalizedQueryString()).isEqualTo(callersSearch);
+		assertThat(map.isReturnNothing()).isFalse();
 	}
 
 	public class SearchCaptureInterceptor {

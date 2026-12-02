@@ -55,7 +55,7 @@ public class StorageInterceptorHooksFacade {
 	}
 
 	/**
-	 * Calls any interceptors listening on STORE_PRESEARCH_EXECUTED
+	 * Calls any interceptors listening on STORAGE_PRESEARCH_EXECUTED
 	 * Must only call:
 	 * * after a partition has been determined
 	 * * after a transaction has started
