@@ -4,6 +4,7 @@ import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.dao.data.IResourceHistoryProvenanceDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceHistoryTagDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceTagDao;
+import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.model.entity.BaseTag;
 import ca.uhn.fhir.jpa.model.entity.ResourceHistoryProvenanceEntity;
@@ -14,6 +15,8 @@ import ca.uhn.fhir.jpa.model.entity.ResourceTag;
 import ca.uhn.fhir.jpa.model.entity.StorageSettings.TagStorageModeEnum;
 import ca.uhn.fhir.jpa.model.entity.TagDefinition;
 import ca.uhn.fhir.jpa.model.entity.TagTypeEnum;
+import ca.uhn.fhir.jpa.util.DialectSvc;
+import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -48,6 +51,10 @@ public class ResourceMetadataExtractorSvcTest {
 	private IResourceTagDao myResourceTagDao;
 	@Mock
 	private IResourceHistoryProvenanceDao myResourceHistoryProvenanceDao;
+	@Mock
+	private DialectSvc myDialectSvc;
+	@Mock
+	private EntityManager myEntityManager;
 
 	private ResourceHistoryTable myHistoryEntity;
 	private ResourceTable myResourceTable;
@@ -59,7 +66,8 @@ public class ResourceMetadataExtractorSvcTest {
 		myStorageSettings = new JpaStorageSettings();
 		myStorageSettings.setAccessMetaSourceInformationFromProvenanceTable(false);
 		myResourceMetadataExtractorSvc = new ResourceMetadataExtractorSvcImpl(myStorageSettings,
-			myResourceHistoryTagDao, myResourceTagDao, myResourceHistoryProvenanceDao);
+			myResourceHistoryTagDao, myResourceTagDao, myResourceHistoryProvenanceDao, new PartitionSettings(),
+			myDialectSvc, myEntityManager);
 		myHistoryEntity = new ResourceHistoryTable();
 		myResourceTable = new ResourceTable();
 	}

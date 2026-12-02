@@ -421,9 +421,18 @@ public class JpaConfig {
 			JpaStorageSettings theStorageSettings,
 			IResourceHistoryTagDao theResourceHistoryTagDao,
 			IResourceTagDao theResourceTagDao,
-			IResourceHistoryProvenanceDao theResourceHistoryProvenanceDao) {
+			IResourceHistoryProvenanceDao theResourceHistoryProvenanceDao,
+			PartitionSettings thePartitionSettings,
+			DialectSvc theDialectSvc,
+			EntityManager theEntityManager) {
 		return new ResourceMetadataExtractorSvcImpl(
-				theStorageSettings, theResourceHistoryTagDao, theResourceTagDao, theResourceHistoryProvenanceDao);
+				theStorageSettings,
+				theResourceHistoryTagDao,
+				theResourceTagDao,
+				theResourceHistoryProvenanceDao,
+				thePartitionSettings,
+				theDialectSvc,
+				theEntityManager);
 	}
 
 	@Bean

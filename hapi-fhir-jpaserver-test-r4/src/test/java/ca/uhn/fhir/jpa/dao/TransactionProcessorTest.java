@@ -27,6 +27,7 @@ import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import ca.uhn.fhir.jpa.searchparam.matcher.InMemoryMatchResult;
 import ca.uhn.fhir.jpa.searchparam.matcher.InMemoryResourceMatcher;
 import ca.uhn.fhir.jpa.searchparam.matcher.SearchParamMatcher;
+import ca.uhn.fhir.jpa.util.DialectSvc;
 import ca.uhn.fhir.jpa.util.MemoryCacheService;
 import ca.uhn.fhir.jpa.util.TransactionSemanticsHeader;
 import ca.uhn.fhir.rest.api.RestOperationTypeEnum;
@@ -169,6 +170,8 @@ public class TransactionProcessorTest {
 	private ResourceSearchUrlSvc myResourceSearchUrlSvc;
 	@MockitoBean
 	private MemoryCacheService myMemoryCacheService;
+	@MockitoBean
+	private DialectSvc myDialectSvc;
 	@Captor
 	private ArgumentCaptor<Long> myLongCaptor;
 	@Captor

@@ -23,6 +23,7 @@ import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.dao.data.IResourceHistoryProvenanceDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceHistoryTagDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceTagDao;
+import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.model.entity.BaseTag;
 import ca.uhn.fhir.jpa.model.entity.ResourceHistoryProvenanceEntity;
@@ -31,7 +32,11 @@ import ca.uhn.fhir.jpa.model.entity.ResourceHistoryTablePk;
 import ca.uhn.fhir.jpa.model.entity.ResourceHistoryTag;
 import ca.uhn.fhir.jpa.model.entity.ResourceTable;
 import ca.uhn.fhir.jpa.model.entity.ResourceTag;
+import ca.uhn.fhir.jpa.util.DialectSvc;
+import ca.uhn.fhir.jpa.util.PartitionedPidInClause;
 import jakarta.annotation.Nonnull;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.TypedQuery;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -53,16 +58,25 @@ public class ResourceMetadataExtractorSvcImpl implements IResourceMetadataExtrac
 	private final IResourceHistoryTagDao myResourceHistoryTagDao;
 	private final IResourceTagDao myResourceTagDao;
 	private final IResourceHistoryProvenanceDao myResourceHistoryProvenanceDao;
+	private final PartitionSettings myPartitionSettings;
+	private final DialectSvc myDialectSvc;
+	private final EntityManager myEntityManager;
 
 	public ResourceMetadataExtractorSvcImpl(
 			JpaStorageSettings theStorageSettings,
 			IResourceHistoryTagDao theResourceHistoryTagDao,
 			IResourceTagDao theResourceTagDao,
-			IResourceHistoryProvenanceDao theResourceHistoryProvenanceDao) {
+			IResourceHistoryProvenanceDao theResourceHistoryProvenanceDao,
+			PartitionSettings thePartitionSettings,
+			DialectSvc theDialectSvc,
+			EntityManager theEntityManager) {
 		myStorageSettings = theStorageSettings;
 		myResourceHistoryTagDao = theResourceHistoryTagDao;
 		myResourceTagDao = theResourceTagDao;
 		myResourceHistoryProvenanceDao = theResourceHistoryProvenanceDao;
+		myPartitionSettings = thePartitionSettings;
+		myDialectSvc = theDialectSvc;
+		myEntityManager = theEntityManager;
 	}
 
 	@Override
@@ -134,7 +148,23 @@ public class ResourceMetadataExtractorSvcImpl implements IResourceMetadataExtrac
 		}
 
 		// -- get all tags for the idList
-		Collection<ResourceHistoryTag> tagList = myResourceHistoryTagDao.findByVersionIds(idList);
+		Collection<ResourceHistoryTag> tagList;
+		if (isGroupByPartition()) {
+			PartitionedPidInClause idClause = PartitionedPidInClause.forIds(
+					true,
+					"t.myResourceHistory.myId",
+					"t.myPartitionIdValue",
+					"t.myResourceHistoryPid",
+					idList,
+					ResourceHistoryTablePk::getPartitionId,
+					ResourceHistoryTablePk::getId);
+			tagList = findTags(
+					"SELECT t FROM ResourceHistoryTag t LEFT JOIN FETCH t.myTag WHERE ",
+					idClause,
+					ResourceHistoryTag.class);
+		} else {
+			tagList = myResourceHistoryTagDao.findByVersionIds(idList);
+		}
 
 		// -- build the map, key = resourceId, value = list of ResourceTag
 		JpaPid resourceId;
@@ -175,7 +205,15 @@ public class ResourceMetadataExtractorSvcImpl implements IResourceMetadataExtrac
 		}
 
 		// -- get all tags for the idList
-		Collection<ResourceTag> tagList = myResourceTagDao.findByResourceIds(idList);
+		Collection<ResourceTag> tagList;
+		if (isGroupByPartition()) {
+			PartitionedPidInClause idClause = PartitionedPidInClause.forPids(
+					true, "t.myResource.myPid", "t.myPartitionIdValue", "t.myResourceId", idList);
+			tagList = findTags(
+					"SELECT t FROM ResourceTag t LEFT JOIN FETCH t.myTag td WHERE ", idClause, ResourceTag.class);
+		} else {
+			tagList = myResourceTagDao.findByResourceIds(idList);
+		}
 
 		// -- build the map, key = resourceId, value = list of ResourceTag
 		JpaPid resourceId;
@@ -211,5 +249,19 @@ public class ResourceMetadataExtractorSvcImpl implements IResourceMetadataExtrac
 			}
 		}
 		return new ProvenanceDetails(provenanceSourceUri, provenanceRequestId);
+	}
+
+	/**
+	 * On SQL Server in Database Partition Mode the tag lookups group the IDs by partition
+	 * instead of using the DAO queries, see {@link PartitionedPidInClause}.
+	 */
+	private boolean isGroupByPartition() {
+		return myPartitionSettings.isDatabasePartitionMode() && myDialectSvc.isMssql();
+	}
+
+	private <T> List<T> findTags(String theSelectAndWhere, PartitionedPidInClause theIdClause, Class<T> theType) {
+		TypedQuery<T> query = myEntityManager.createQuery(theSelectAndWhere + theIdClause.getWhereClause(), theType);
+		theIdClause.bindTo(query);
+		return query.getResultList();
 	}
 }

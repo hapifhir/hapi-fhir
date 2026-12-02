@@ -1,11 +1,23 @@
 package ca.uhn.fhir.jpa.dao.r5.dbpartitionmode;
 
+import ca.uhn.fhir.batch2.api.IJobDataSink;
+import ca.uhn.fhir.batch2.api.IJobStepExecutionServices;
+import ca.uhn.fhir.batch2.api.IJobStepWorker;
+import ca.uhn.fhir.batch2.api.StepExecutionDetails;
+import ca.uhn.fhir.batch2.jobs.chunk.TypedPidJson;
+import ca.uhn.fhir.batch2.jobs.export.models.BulkExportBinaryFileId;
+import ca.uhn.fhir.batch2.jobs.export.models.ResourceIdList;
+import ca.uhn.fhir.batch2.jobs.export.v2.ExpandResourceAndWriteBinaryV2Step;
+import ca.uhn.fhir.batch2.jobs.export.v3.ExpandResourceAndWriteBinaryStep;
 import ca.uhn.fhir.batch2.jobs.expunge.DeleteExpungeAppCtx;
 import ca.uhn.fhir.batch2.jobs.expunge.DeleteExpungeJobParameters;
 import ca.uhn.fhir.batch2.jobs.parameters.PartitionedUrl;
 import ca.uhn.fhir.batch2.model.JobInstance;
 import ca.uhn.fhir.batch2.model.JobInstanceStartRequest;
+import ca.uhn.fhir.batch2.model.WorkChunk;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
+import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
+import ca.uhn.fhir.jpa.api.model.DaoMethodOutcome;
 import ca.uhn.fhir.jpa.api.svc.IIdHelperService;
 import ca.uhn.fhir.jpa.api.svc.ResolveIdentityMode;
 import ca.uhn.fhir.jpa.batch.models.Batch2JobStartResponse;
@@ -16,11 +28,19 @@ import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import ca.uhn.fhir.jpa.term.TerminologyTestHelper;
 import ca.uhn.fhir.jpa.term.ZipCollectionBuilder;
 import ca.uhn.fhir.jpa.util.DialectSvc;
+import ca.uhn.fhir.jpa.util.TestPartitionSelectorInterceptor;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
+import ca.uhn.fhir.rest.api.server.bulk.BulkExportJobParameters;
 import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
+import ca.uhn.fhir.util.BundleBuilder;
 import ca.uhn.fhir.util.ClasspathUtil;
+import org.hl7.fhir.instance.model.api.IBaseResource;
+import org.hl7.fhir.r5.model.Bundle;
 import org.hl7.fhir.r5.model.CodeSystem;
 import org.hl7.fhir.r5.model.Enumerations;
+import org.hl7.fhir.r5.model.IdType;
+import org.hl7.fhir.r5.model.Patient;
+import org.hl7.fhir.r5.model.Reference;
 import org.hl7.fhir.r5.model.SearchParameter;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -28,13 +48,16 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.test.context.TestPropertySource;
 
 import java.io.IOException;
 import java.util.List;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 import static ca.uhn.fhir.batch2.jobs.termcodesystem.TermCodeSystemJobConfig.TERM_CODE_SYSTEM_VERSION_DELETE_JOB_NAME;
 import static ca.uhn.fhir.storage.test.CircularQueueCaptureQueriesListenerAssertions.onCurrentThread;
@@ -43,6 +66,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 /**
  * This is a test verifying that we emit the right SQL when operating in database
@@ -59,6 +86,18 @@ public class DbpmEnabledTest extends BaseDbpmResourceProviderR5Test {
 	private IIdHelperService<JpaPid> myIdHelperService;
 	@Autowired
 	private TerminologyTestHelper myTerminologyTestHelper;
+	@Autowired
+	private ExpandResourceAndWriteBinaryV2Step myExpandResourceAndWriteBinaryV2Step;
+	@Autowired
+	@Qualifier("bulkExportV3ExpandResourceAndWriteBinaryStep")
+	private ExpandResourceAndWriteBinaryStep myExpandResourceAndWriteBinaryV3Step;
+
+	private static final Pattern ROW_VALUE_IN = Pattern.compile("\\(\\w+\\.\\w+,\\w+\\.\\w+\\) in \\(\\(");
+	/**
+	 * A row-value list with at least two pairs. A single pair (e.g. from <code>EntityManager.find</code>)
+	 * reaches SQL Server as a plain equality on both columns, which seeks.
+	 */
+	private static final Pattern MULTI_PAIR_ROW_VALUE_IN = Pattern.compile("\\(\\w+\\.\\w+,\\w+\\.\\w+\\) in \\(\\(\\?,\\?\\),\\(");
 
 	@Override
 	@BeforeEach
@@ -248,6 +287,206 @@ public class DbpmEnabledTest extends BaseDbpmResourceProviderR5Test {
 					.selectSqlAtIndex(1).withoutInlinedParams().endsWith(" where (rt1_0.RES_ID,rt1_0.PARTITION_ID) in ((?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?))")
 					.selectSqlAtIndex(3).withoutInlinedParams().endsWith(" where (mrt1_0.RES_ID,mrt1_0.PARTITION_ID) in ((?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?),(?,?)) and mrt1_0.RES_VER=rht1_0.RES_VER")
 			);
+		}
+	}
+
+	/**
+	 * Updating a resource re-resolves the FHIR IDs of its existing reference targets
+	 * through {@link IIdHelperService#translatePidsToForcedIds(java.util.Set)}.
+	 */
+	@ParameterizedTest
+	@ValueSource(booleans = {true, false})
+	void testUpdate_MsSqlExistingReferenceTargetLookup(boolean theMssqlMode) {
+		// Setup
+		myPartitionSettings.setAllowReferencesAcrossPartitions(PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
+		try {
+			myPartitionSelectorInterceptor.setPartitionIdForResourceType("Patient", PARTITION_1);
+			myPartitionSelectorInterceptor.setPartitionIdForResourceType("Organization", PARTITION_1);
+			myPartitionSelectorInterceptor.setPartitionIdForResourceType("Practitioner", PARTITION_2);
+			createOrganization(withId("O1"));
+			createOrganization(withId("O2"));
+			createPractitioner(withId("PR1"));
+
+			Patient patient = new Patient();
+			patient.setId("Patient/P");
+			patient.addName().setFamily("Before");
+			patient.addGeneralPractitioner(new Reference("Organization/O1"));
+			patient.addGeneralPractitioner(new Reference("Organization/O2"));
+			patient.addGeneralPractitioner(new Reference("Practitioner/PR1"));
+			myPatientDao.update(patient, newSrd());
+
+			myMemoryCacheService.invalidateAllCaches();
+			DialectSvc.setForceMsSqlMode(theMssqlMode);
+
+			// Test
+			patient.getNameFirstRep().setFamily("After");
+			myCaptureQueriesListener.clear();
+			DaoMethodOutcome outcome = myPatientDao.update(patient, newSrd());
+
+			// Verify
+			myCaptureQueriesListener.logSelectQueries();
+			assertThat(outcome.getId().getVersionIdPart()).isEqualTo("2");
+			Patient actual = myPatientDao.read(new IdType("Patient/P"), newSrd());
+			assertThat(actual.getGeneralPractitioner()).extracting(Reference::getReference)
+				.containsExactly("Organization/O1", "Organization/O2", "Practitioner/PR1");
+			assertPidListLookup(theMssqlMode, "HFJ_RESOURCE", "RES_ID");
+		} finally {
+			myPartitionSettings.setAllowReferencesAcrossPartitions(new PartitionSettings().getAllowReferencesAcrossPartitions());
+		}
+	}
+
+	/**
+	 * Transaction pre-fetch loads the bodies of the resources being updated and the
+	 * versions of conditional-create matches in bulk.
+	 *
+	 * @see ca.uhn.fhir.jpa.dao.BaseHapiFhirSystemDao#preFetchResources(List, boolean)
+	 */
+	@ParameterizedTest
+	@CsvSource({"true, false", "true, true", "false, false", "false, true"})
+	void testTransaction_MsSqlPreFetch(boolean theMssqlMode, boolean theMassIngestionMode) {
+		// Setup
+		myPartitionSelectorInterceptor.setPartitionIdForResourceType(TestPartitionSelectorInterceptor.RESOURCE_TYPE_ALL, PARTITION_1);
+		myPartitionSelectorInterceptor.setPartitionIdForResourceType("Organization", PARTITION_2);
+		createPatient(withId("P1"), withFamily("P1"));
+		createPatient(withId("P2"), withFamily("P2"));
+		createOrganization(withId("O1"), withIdentifier("http://sys", "O1"));
+		createOrganization(withId("O2"), withIdentifier("http://sys", "O2"));
+
+		myMemoryCacheService.invalidateAllCaches();
+		myStorageSettings.setMassIngestionMode(theMassIngestionMode);
+		try {
+			DialectSvc.setForceMsSqlMode(theMssqlMode);
+
+			BundleBuilder bb = new BundleBuilder(myFhirContext);
+			bb.addTransactionUpdateEntry(buildPatient(withId("P1"), withFamily("P1-updated")));
+			bb.addTransactionUpdateEntry(buildPatient(withId("P2"), withFamily("P2-updated")));
+			bb.addTransactionCreateEntry(buildOrganization(withIdentifier("http://sys", "O1")))
+				.conditional("Organization?identifier=http://sys|O1");
+			bb.addTransactionCreateEntry(buildOrganization(withIdentifier("http://sys", "O2")))
+				.conditional("Organization?identifier=http://sys|O2");
+
+			// Test
+			myCaptureQueriesListener.clear();
+			Bundle response = mySystemDao.transaction(newSrd(), bb.getBundleTyped());
+
+			// Verify
+			myCaptureQueriesListener.logSelectQueries();
+			assertThat(response.getEntry()).extracting(t -> t.getResponse().getLocation())
+				.containsExactly("Patient/P1/_history/2", "Patient/P2/_history/2", "Organization/O1/_history/1", "Organization/O2/_history/1");
+			assertPidListLookup(theMssqlMode, "HFJ_RESOURCE", "RES_ID");
+		} finally {
+			myStorageSettings.setMassIngestionMode(new JpaStorageSettings().isMassIngestionMode());
+		}
+	}
+
+	/**
+	 * Loading search results reads the tags of the whole page in one statement.
+	 *
+	 * @see ca.uhn.fhir.jpa.dao.ResourceMetadataExtractorSvcImpl#getTagsBatch(java.util.Collection)
+	 */
+	@ParameterizedTest
+	@CsvSource({
+		"true,  NON_VERSIONED, HFJ_RES_TAG,     RES_ID",
+		"true,  VERSIONED,     HFJ_HISTORY_TAG, RES_VER_PID",
+		"false, NON_VERSIONED, HFJ_RES_TAG,     RES_ID",
+		"false, VERSIONED,     HFJ_HISTORY_TAG, RES_VER_PID"
+	})
+	void testSearch_MsSqlTagLoading(boolean theMssqlMode, JpaStorageSettings.TagStorageModeEnum theTagStorageMode, String theTagTable, String theIdColumn) {
+		// Setup
+		myStorageSettings.setTagStorageMode(theTagStorageMode);
+		try {
+			myPartitionSelectorInterceptor.withNextPartition(PARTITION_1, () -> {
+				createPatient(withId("A1"), withTag("http://tag", "A1"));
+				createPatient(withId("B1"), withTag("http://tag", "B1"));
+				createPatient(withId("C1"), withTag("http://tag", "C1"));
+			});
+			myPartitionSelectorInterceptor.withNextPartition(PARTITION_2, () -> {
+				createPatient(withId("A2"), withTag("http://tag", "A2"));
+				createPatient(withId("B2"), withTag("http://tag", "B2"));
+			});
+			DialectSvc.setForceMsSqlMode(theMssqlMode);
+
+			// Test
+			myPartitionSelectorInterceptor.setNextPartition(RequestPartitionId.fromPartitionIds(PARTITION_1, PARTITION_2));
+			myCaptureQueriesListener.clear();
+			List<IBaseResource> actual = myPatientDao.search(SearchParameterMap.newSynchronous(), newSrd()).getAllResources();
+
+			// Verify
+			myCaptureQueriesListener.logSelectQueries();
+			assertThat(actual).extracting(t -> t.getIdElement().getIdPart() + "=" + t.getMeta().getTag().get(0).getCode())
+				.containsExactlyInAnyOrder("A1=A1", "B1=B1", "C1=C1", "A2=A2", "B2=B2");
+			assertPidListLookup(theMssqlMode, theTagTable, theIdColumn);
+		} finally {
+			myStorageSettings.setTagStorageMode(new JpaStorageSettings().getTagStorageMode());
+		}
+	}
+
+	/**
+	 * The bulk export expand step translates the exported PIDs to FHIR IDs and loads
+	 * the resources with their tags.
+	 */
+	@ParameterizedTest
+	@CsvSource({"true, V2", "true, V3", "false, V2", "false, V3"})
+	void testBulkExportExpandStep_MsSql(boolean theMssqlMode, String theStepVersion) {
+		// Setup: NON_VERSIONED is the Smile CDR default, VERSIONED is covered by testSearch_MsSqlTagLoading
+		myStorageSettings.setTagStorageMode(JpaStorageSettings.TagStorageModeEnum.NON_VERSIONED);
+		try {
+			myPartitionSelectorInterceptor.setPartitionIdForResourceType(TestPartitionSelectorInterceptor.RESOURCE_TYPE_ALL, PARTITION_1);
+			createPatient(withId("A"), withTag("http://tag", "A"));
+			createPatient(withId("B"), withTag("http://tag", "B"));
+			createPatient(withId("C"), withTag("http://tag", "C"));
+
+			List<TypedPidJson> ids = runInTransaction(() -> myResourceTableDao.findAll().stream()
+				.filter(t -> "Patient".equals(t.getResourceType()))
+				.map(t -> new TypedPidJson("Patient", t.getPartitionId().getPartitionId(), t.getId().getId().toString()))
+				.toList());
+			ResourceIdList resourceIdList = new ResourceIdList();
+			resourceIdList.setResourceType("Patient");
+			resourceIdList.setIds(ids);
+
+			BulkExportJobParameters parameters = new BulkExportJobParameters();
+			StepExecutionDetails<BulkExportJobParameters, ResourceIdList> details = new StepExecutionDetails<>(
+				parameters, resourceIdList, new JobInstance(), new WorkChunk().setId("chunk"), mock(IJobStepExecutionServices.class));
+			@SuppressWarnings("unchecked")
+			IJobDataSink<BulkExportBinaryFileId> sink = mock(IJobDataSink.class);
+			IJobStepWorker<BulkExportJobParameters, ResourceIdList, BulkExportBinaryFileId> step =
+				"V2".equals(theStepVersion) ? myExpandResourceAndWriteBinaryV2Step : myExpandResourceAndWriteBinaryV3Step;
+
+			myMemoryCacheService.invalidateAllCaches();
+			DialectSvc.setForceMsSqlMode(theMssqlMode);
+
+			// Test
+			myCaptureQueriesListener.clear();
+			step.run(details, sink);
+
+			// Verify
+			myCaptureQueriesListener.logSelectQueries();
+			verify(sink, atLeastOnce()).accept(any(BulkExportBinaryFileId.class));
+			assertPidListLookup(theMssqlMode, "HFJ_RESOURCE", "RES_ID");
+			assertPidListLookup(theMssqlMode, "HFJ_RES_TAG", "RES_ID");
+		} finally {
+			myStorageSettings.setTagStorageMode(new JpaStorageSettings().getTagStorageMode());
+		}
+	}
+
+	/**
+	 * SQL Server receives a row-value <code>IN</code> over a composite PID as a chain of
+	 * <code>(RES_ID=? AND PARTITION_ID=?) OR ...</code> and scans. In forced MSSQL mode no
+	 * statement on <code>theTable</code> may use a row-value list of two or more pairs, and one
+	 * must group the ids by partition. In the
+	 * other mode the row-value form must still be there, which also shows the path ran.
+	 */
+	private void assertPidListLookup(boolean theMssqlMode, String theTable, String theIdColumn) {
+		List<String> sql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().stream()
+			.map(t -> t.getSql(false, false))
+			.filter(t -> t.contains(" from " + theTable + " "))
+			.toList();
+		assertThat(sql).as("select statements on %s", theTable).isNotEmpty();
+		if (theMssqlMode) {
+			assertThat(sql).noneSatisfy(t -> assertThat(t).containsPattern(MULTI_PAIR_ROW_VALUE_IN));
+			assertThat(sql).anySatisfy(t -> assertThat(t).containsPattern("\\w+\\.PARTITION_ID=\\? and \\w+\\." + theIdColumn + " in \\("));
+		} else {
+			assertThat(sql).anySatisfy(t -> assertThat(t).containsPattern(ROW_VALUE_IN));
 		}
 	}
 
