@@ -63,6 +63,7 @@ import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
+import org.apache.commons.collections4.ListUtils;
 import org.apache.commons.lang3.Validate;
 import org.hl7.fhir.r4.model.DecimalType;
 import org.hl7.fhir.r4.model.Enumerations;
@@ -773,14 +774,7 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 	@Override
 	public int invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(@Nonnull String theCodeSystemUrl) {
 		return myTxService.withSystemRequestOnDefaultPartition().execute(() -> {
-			List<TermValueSet> affectedValueSets = new ArrayList<>(myTermValueSetDao.findExpandedByCodeSystemUrl(
-					theCodeSystemUrl,
-					List.of(
-							TermValueSetPreExpansionStatusEnum.EXPANDED,
-							TermValueSetPreExpansionStatusEnum.EXPANSION_IN_PROGRESS)));
-			affectedValueSets.addAll(findExpansionsMissingIncludedCodeSystem(theCodeSystemUrl));
-			affectedValueSets.addAll(findFailedValueSetsIncludingCodeSystem(theCodeSystemUrl));
-
+			List<TermValueSet> affectedValueSets = findValueSetsToInvalidateForCodeSystem(theCodeSystemUrl);
 			if (affectedValueSets.isEmpty()) {
 				return 0;
 			}
@@ -802,18 +796,20 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 		});
 	}
 
-	/**
-	 * Returns the {@code EXPANDED} ValueSets that include the given CodeSystem directly but whose stored expansion
-	 * holds none of its codes, such as one pre-expanded while the CodeSystem was a {@code content=not-present} stub.
-	 * Having none of its codes, such an expansion is not found by
-	 * {@link ITermValueSetDao#findExpandedByCodeSystemUrl(String, Collection)}.
-	 */
 	// Created by Claude Opus 5.5
-	private List<TermValueSet> findExpansionsMissingIncludedCodeSystem(String theCodeSystemUrl) {
-		return myTermValueSetDao.findByIncludedSystemWithoutItsConcepts(
-				TermValueSetPreExpansionStatusEnum.EXPANDED,
-				calculateReferenceHashUri(theCodeSystemUrl),
-				theCodeSystemUrl);
+	private List<TermValueSet> findValueSetsToInvalidateForCodeSystem(String theCodeSystemUrl) {
+		List<TermValueSet> expandedOrFailedValueSets = myTermValueSetDao.findByExpansionStatusInAndUsingCodeSystem(
+				List.of(
+						TermValueSetPreExpansionStatusEnum.EXPANDED,
+						TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND),
+				theCodeSystemUrl,
+				calculateReferenceHashUri(theCodeSystemUrl));
+
+		// Not by direct include: a running job's staging version has one, and invalidating it deletes the job's codes
+		List<TermValueSet> inProgressValueSets = myTermValueSetDao.findExpandedByCodeSystemUrl(
+				theCodeSystemUrl, List.of(TermValueSetPreExpansionStatusEnum.EXPANSION_IN_PROGRESS));
+
+		return ListUtils.union(expandedOrFailedValueSets, inProgressValueSets);
 	}
 
 	/**
@@ -827,16 +823,6 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 				"ValueSet",
 				ValueSet.SP_REFERENCE,
 				theCodeSystemUrl);
-	}
-
-	/**
-	 * Returns the {@link TermValueSetPreExpansionStatusEnum#FAILED_TO_EXPAND FAILED_TO_EXPAND} ValueSets that include
-	 * the given CodeSystem directly (see {@link ITermValueSetDao#findByIncludedSystem}).
-	 */
-	// Created by Claude Opus 5.5
-	private List<TermValueSet> findFailedValueSetsIncludingCodeSystem(String theCodeSystemUrl) {
-		return myTermValueSetDao.findByIncludedSystem(
-				TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, calculateReferenceHashUri(theCodeSystemUrl));
 	}
 
 	public void markValueSetAsFailedToExpand(String theUrl, String theVersion, String theFailureMessage) {
