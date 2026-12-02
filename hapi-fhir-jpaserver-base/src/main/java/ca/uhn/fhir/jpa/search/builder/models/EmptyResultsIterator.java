@@ -32,9 +32,6 @@ public class EmptyResultsIterator<T extends IResourcePersistentId<?>> implements
 
 	@Override
 	public T next() {
-		throw new NoSuchElementException(
-			Msg.code(3090)
-			+ "EmptyResultsIterator never returns results by design"
-		);
+		throw new NoSuchElementException(Msg.code(3090) + "EmptyResultsIterator never returns results by design");
 	}
 }

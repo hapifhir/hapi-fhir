@@ -46,7 +46,6 @@ import ca.uhn.fhir.rest.server.util.ISearchParamRegistry;
 import jakarta.annotation.Nonnull;
 import org.apache.commons.lang3.Validate;
 import org.hl7.fhir.instance.model.api.IIdType;
-import org.springframework.core.annotation.Order;
 
 import java.util.ArrayList;
 import java.util.HashSet;
