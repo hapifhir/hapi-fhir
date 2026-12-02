@@ -1194,10 +1194,12 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 			Set<String> codesToRemove = codeSystem.getConcept().stream()
 					.map(CodeSystem.ConceptDefinitionComponent::getCode)
 					.collect(Collectors.toSet());
-			QueryChunker.chunk(codesToRemove, codes -> {
-				TermCodeSystemVersion csv =
-						myCodeSystemVersionDao.findByCodeSystemUriAndVersion(systemUrl, systemVersionId);
+			TermCodeSystemVersion csv =
+					myCodeSystemVersionDao.findByCodeSystemUriAndVersion(systemUrl, systemVersionId);
+			ValidateUtil.isTrueOrThrowInvalidRequest(
+					csv != null, "CodeSystemVersion not found: [url=%s, versionId=%s]", systemUrl, systemVersionId);
 
+			QueryChunker.chunk(codesToRemove, codes -> {
 				// We need to delete all termconcepts, and their children. This stream flattens the TermConcepts and
 				// their
 				// children into a single set of TermConcept objects retrieved from the DB. Note that we have to do this
@@ -1220,8 +1222,7 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 				}
 			});
 
-			invalidateExpansionsAndCachesUnlessStaging(
-					myCodeSystemVersionDao.findByCodeSystemUriAndVersion(systemUrl, systemVersionId), systemUrl);
+			invalidateExpansionsAndCachesUnlessStaging(csv, systemUrl);
 			return null;
 		});
 
