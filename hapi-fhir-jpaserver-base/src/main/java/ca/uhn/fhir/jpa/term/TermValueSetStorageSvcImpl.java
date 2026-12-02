@@ -793,7 +793,6 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 				deletePreCalculatedValueSetContents(termValueSet);
 				termValueSet.setExpansionStatus(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED);
 				termValueSet.setExpansionTimestamp(null);
-				termValueSet.setExpansionError(null);
 				myEntityManager.merge(termValueSet);
 			}
 

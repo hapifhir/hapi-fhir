@@ -50,8 +50,8 @@ job depends on which resource changed:
 - **Creating, updating or uploading a `CodeSystem`** resets the ValueSets that include it to `NOT_EXPANDED`:
   - `EXPANDED` (or in-progress) ones, including one expanded while the `CodeSystem` was a `content=not-present`
     placeholder. Their stored expansion is cleared.
-  - `FAILED_TO_EXPAND` ones, such as one that failed because the `CodeSystem` was missing. Their error is
-    cleared.
+  - `FAILED_TO_EXPAND` ones, whatever the failure was. They keep their error until a pre-expansion job starts
+    for them.
 
   This does **not** queue a pre-expansion job. These ValueSets stay `NOT_EXPANDED`, and are expanded in memory
   on each request, until something else queues one, such as an update of the `ValueSet` or an explicit

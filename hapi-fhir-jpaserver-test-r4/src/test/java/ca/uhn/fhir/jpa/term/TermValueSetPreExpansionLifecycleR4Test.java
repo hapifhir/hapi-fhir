@@ -1112,15 +1112,15 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 			// Given a ValueSet including all of a CodeSystem the server does not have yet, so its pre-expansion fails
 			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
 			myBatch2JobHelper.awaitNoJobsRunning();
-			assertEquals(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, findTermValueSet(VS_URL).getExpansionStatus());
+			String expansionError = assertFailedWithError(VS_URL);
 			int preExpansionJobCount = myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET).size();
 
 			// When the CodeSystem is created with A
 			myCodeSystemDao.create(newCodeSystemHoldingConceptA(CS_URL), mySrd);
 			myBatch2JobHelper.awaitNoJobsRunning();
 
-			// Then the ValueSet is NOT_EXPANDED without its error, and no pre-expansion is started
-			assertResetToNotExpandedWithNoPreExpansionStarted(VS_URL, preExpansionJobCount);
+			// Then the ValueSet is NOT_EXPANDED keeping its error, and no pre-expansion is started
+			assertResetToNotExpandedWithNoPreExpansionStarted(VS_URL, expansionError, preExpansionJobCount);
 		}
 
 		/**
@@ -1148,7 +1148,7 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 
 		/**
 		 * Marking a ValueSet as failed leaves the codes of its earlier expansion stored, so a failed ValueSet can still
-		 * hold codes of the CodeSystem it uses. Storing the CodeSystem again must drop them with the failure.
+		 * hold codes of the CodeSystem it uses. Storing the CodeSystem again must drop them, keeping the failure reason.
 		 */
 		// Created by Claude Opus 5.5
 		@Test
@@ -1171,8 +1171,9 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 			myCodeSystemDao.update(codeSystem, mySrd);
 			myBatch2JobHelper.awaitNoJobsRunning();
 
-			// Then the ValueSet is NOT_EXPANDED without its error or the earlier codes, and no pre-expansion is started
-			assertResetToNotExpandedWithNoPreExpansionStarted(VS_URL, preExpansionJobCount);
+			// Then the ValueSet is NOT_EXPANDED keeping its error but not the earlier codes, and no pre-expansion is
+			// started
+			assertResetToNotExpandedWithNoPreExpansionStarted(VS_URL, "the failure", preExpansionJobCount);
 			assertThat(storedExpansionCodes(VS_URL)).isEmpty();
 		}
 
@@ -1189,21 +1190,29 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 			// Given a ValueSet including all of a CodeSystem the server does not have yet, so its pre-expansion fails
 			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
 			myBatch2JobHelper.awaitNoJobsRunning();
-			assertEquals(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, findTermValueSet(VS_URL).getExpansionStatus());
+			String expansionError = assertFailedWithError(VS_URL);
 			int preExpansionJobCount = myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET).size();
 
 			// When the CodeSystem is imported with A
 			importCustomTerminology("1", ImportTerminologyModeEnum.SNAPSHOT, "A");
 
-			// Then the ValueSet is NOT_EXPANDED without its error, no pre-expansion is started, and it expands to A
-			assertResetToNotExpandedWithNoPreExpansionStarted(VS_URL, preExpansionJobCount);
+			// Then the ValueSet is NOT_EXPANDED keeping its error, no pre-expansion is started, and it expands to A
+			assertResetToNotExpandedWithNoPreExpansionStarted(VS_URL, expansionError, preExpansionJobCount);
 			assertThat(expandedCodes(VS_URL)).containsExactly("A");
 		}
 
-		private void assertResetToNotExpandedWithNoPreExpansionStarted(String theUrl, int thePreExpansionJobCount) {
+		private String assertFailedWithError(String theUrl) {
+			TermValueSet termValueSet = findTermValueSet(theUrl);
+			assertEquals(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, termValueSet.getExpansionStatus());
+			assertThat(termValueSet.getExpansionError()).isNotBlank();
+			return termValueSet.getExpansionError();
+		}
+
+		private void assertResetToNotExpandedWithNoPreExpansionStarted(
+				String theUrl, String theExpansionError, int thePreExpansionJobCount) {
 			TermValueSet termValueSet = findTermValueSet(theUrl);
 			assertEquals(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED, termValueSet.getExpansionStatus());
-			assertThat(termValueSet.getExpansionError()).isNull();
+			assertThat(termValueSet.getExpansionError()).isEqualTo(theExpansionError);
 			assertThat(myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET)).hasSize(thePreExpansionJobCount);
 		}
 
