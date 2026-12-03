@@ -887,7 +887,7 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 			// execute
 			assertThatThrownBy(() -> mySystemDao.expunge(expungeOptions, partition1Request))
 				.isInstanceOf(InvalidRequestException.class)
-				.hasMessageContaining(Msg.code(3084));
+				.hasMessageContaining(Msg.code(3091));
 
 			// verify
 			assertThat(hookCalls).hasValue(0);
