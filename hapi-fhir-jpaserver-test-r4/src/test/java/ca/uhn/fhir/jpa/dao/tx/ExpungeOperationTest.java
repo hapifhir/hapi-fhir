@@ -28,6 +28,8 @@ import java.util.stream.Collectors;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -56,8 +58,8 @@ public class ExpungeOperationTest {
 	@ValueSource(booleans = {true, false})
 	void testExpunge_onSpecificTenant_willPerformExpungeOnSpecificTenant(boolean theIsDeterminePartitionIdFromRequest) {
 		// setup
-		when(myIResourceExpungeService.findHistoricalVersionsOfDeletedResources(any(), any(), anyInt())).thenReturn(List.of(JpaPid.fromId(1L)));
-		when(myIResourceExpungeService.findHistoricalVersionsOfNonDeletedResources(any(), any(), anyInt())).thenReturn(List.of(JpaPid.fromId(1L)));
+		when(myIResourceExpungeService.findHistoricalVersionsOfDeletedResources(any(), any(), any(), anyInt())).thenReturn(List.of(JpaPid.fromId(1L)));
+		when(myIResourceExpungeService.findHistoricalVersionsOfNonDeletedResources(any(), any(), any(), anyInt())).thenReturn(List.of(JpaPid.fromId(1L)));
 		if (theIsDeterminePartitionIdFromRequest) {
 			RequestPartitionId requestPartitionId = RequestPartitionId.fromPartitionId(PARTITION_ID);
 			when(myRequestPartitionHelperSvc.determineGenericPartitionForRequest(any()))
@@ -114,9 +116,9 @@ public class ExpungeOperationTest {
 		// setup
 		JpaPid resourceIdWithPartition = new JpaPid(PARTITION_ID, 123L);
 
-		when(myIResourceExpungeService.findHistoricalVersionsOfDeletedResources(any(), any(), anyInt()))
+		when(myIResourceExpungeService.findHistoricalVersionsOfDeletedResources(any(), any(), any(), anyInt()))
 			.thenReturn(List.of(JpaPid.fromId(1L)));
-		when(myIResourceExpungeService.findHistoricalVersionsOfNonDeletedResources(any(), any(), anyInt()))
+		when(myIResourceExpungeService.findHistoricalVersionsOfNonDeletedResources(any(), any(), any(), anyInt()))
 			.thenReturn(List.of(JpaPid.fromId(1L)));
 		myStorageSettings.setExpungeBatchSize(5);
 
@@ -147,6 +149,74 @@ public class ExpungeOperationTest {
 		assertThat(requestPartitionIdList)
 			.hasSize(5)
 			.containsOnly(PARTITION_ID);
+
+		RequestPartitionId expectedPartitionId = RequestPartitionId.fromPartitionId(PARTITION_ID);
+		verify(myIResourceExpungeService).findHistoricalVersionsOfDeletedResources(
+			eq("Observation"), eq(resourceIdWithPartition), eq(expectedPartitionId), anyInt());
+		verify(myIResourceExpungeService).findHistoricalVersionsOfNonDeletedResources(
+			eq("Observation"), eq(resourceIdWithPartition), eq(expectedPartitionId), anyInt());
+	}
+
+	@Test
+	void testExpunge_typeLevel_findsVersionsInRequestPartition() {
+		// setup
+		RequestPartitionId requestPartitionId = RequestPartitionId.fromPartitionId(PARTITION_ID);
+		when(myRequestPartitionHelperSvc.determineGenericPartitionForRequest(any()))
+			.thenReturn(requestPartitionId);
+		when(myIResourceExpungeService.findHistoricalVersionsOfDeletedResources(any(), any(), any(), anyInt()))
+			.thenReturn(List.of(JpaPid.fromId(1L)));
+		when(myIResourceExpungeService.findHistoricalVersionsOfNonDeletedResources(any(), any(), any(), anyInt()))
+			.thenReturn(List.of(JpaPid.fromId(1L)));
+
+		ExpungeOperation expungeOperation = newTypeLevelExpungeOperation();
+		expungeOperation.setRequestPartitionHelperSvcForTesting(myRequestPartitionHelperSvc);
+
+		// execute
+		expungeOperation.call();
+
+		// verify
+		verify(myIResourceExpungeService).findHistoricalVersionsOfDeletedResources(
+			eq("Observation"), isNull(), eq(requestPartitionId), anyInt());
+		verify(myIResourceExpungeService).findHistoricalVersionsOfNonDeletedResources(
+			eq("Observation"), isNull(), eq(requestPartitionId), anyInt());
+
+		verify(myHapiTransactionService, times(5)).doExecute(myBuilderArgumentCaptor.capture(), any());
+		assertThat(getRequestPartitionIdList(myBuilderArgumentCaptor.getAllValues()))
+			.hasSize(5)
+			.containsOnly(PARTITION_ID);
+	}
+
+	@Test
+	void testExpunge_typeLevelWithoutPartitionHelper_findsVersionsWithoutPartition() {
+		// setup
+		when(myIResourceExpungeService.findHistoricalVersionsOfDeletedResources(any(), any(), any(), anyInt()))
+			.thenReturn(List.of(JpaPid.fromId(1L)));
+		when(myIResourceExpungeService.findHistoricalVersionsOfNonDeletedResources(any(), any(), any(), anyInt()))
+			.thenReturn(List.of(JpaPid.fromId(1L)));
+
+		ExpungeOperation expungeOperation = newTypeLevelExpungeOperation();
+
+		// execute
+		expungeOperation.call();
+
+		// verify
+		verify(myIResourceExpungeService).findHistoricalVersionsOfDeletedResources(
+			eq("Observation"), isNull(), isNull(), anyInt());
+		verify(myIResourceExpungeService).findHistoricalVersionsOfNonDeletedResources(
+			eq("Observation"), isNull(), isNull(), anyInt());
+	}
+
+	private ExpungeOperation newTypeLevelExpungeOperation() {
+		myStorageSettings.setExpungeBatchSize(5);
+		ExpungeOptions expungeOptions = new ExpungeOptions()
+			.setExpungeOldVersions(true)
+			.setExpungeDeletedResources(true);
+
+		ExpungeOperation expungeOperation = new ExpungeOperation("Observation", null, expungeOptions, getRequestDetails());
+		expungeOperation.setHapiTransactionServiceForTesting(myHapiTransactionService);
+		expungeOperation.setStorageSettingsForTesting(myStorageSettings);
+		expungeOperation.setExpungeDaoServiceForTesting(myIResourceExpungeService);
+		return expungeOperation;
 	}
 
 	private List<Integer> getRequestPartitionIdList(List<HapiTransactionService.ExecutionBuilder> theExecutionBuilders) {

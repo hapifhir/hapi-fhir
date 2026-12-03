@@ -23,6 +23,7 @@ import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.interceptor.api.HookParams;
 import ca.uhn.fhir.interceptor.api.IInterceptorBroadcaster;
 import ca.uhn.fhir.interceptor.api.Pointcut;
+import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.dao.IJpaStorageResourceParser;
 import ca.uhn.fhir.jpa.dao.data.IResourceHistoryProvenanceDao;
@@ -45,6 +46,7 @@ import ca.uhn.fhir.jpa.dao.data.ISearchParamPresentDao;
 import ca.uhn.fhir.jpa.dao.index.SearchParamIndexProviderRegistry;
 import ca.uhn.fhir.jpa.esr.ExternallyStoredResourceServiceRegistry;
 import ca.uhn.fhir.jpa.esr.IExternallyStoredResourceService;
+import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.model.entity.ResourceEncodingEnum;
 import ca.uhn.fhir.jpa.model.entity.ResourceHistoryProvenanceEntity;
@@ -58,6 +60,7 @@ import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.server.exceptions.PreconditionFailedException;
 import ca.uhn.fhir.rest.server.servlet.ServletRequestDetails;
 import ca.uhn.fhir.rest.server.util.CompositeInterceptorBroadcaster;
+import jakarta.annotation.Nullable;
 import org.apache.commons.lang3.Validate;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.instance.model.api.IIdType;
@@ -76,6 +79,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -152,6 +156,9 @@ public class JpaResourceExpungeService implements IResourceExpungeService<JpaPid
 	@Autowired
 	private ExternallyStoredResourceServiceRegistry myExternallyStoredResourceServiceRegistry;
 
+	@Autowired
+	private PartitionSettings myPartitionSettings;
+
 	private SearchParamIndexProviderRegistry myIndexProviderRegistry = new SearchParamIndexProviderRegistry(List.of());
 
 	@Autowired(required = false)
@@ -164,7 +171,10 @@ public class JpaResourceExpungeService implements IResourceExpungeService<JpaPid
 	@Override
 	@Transactional
 	public List<ResourceHistoryTablePk> findHistoricalVersionsOfNonDeletedResources(
-			String theResourceName, JpaPid theJpaPid, int theRemainingCount) {
+			String theResourceName,
+			JpaPid theJpaPid,
+			@Nullable RequestPartitionId theRequestPartitionId,
+			int theRemainingCount) {
 		if (isEmptyQuery(theRemainingCount)) {
 			return Collections.emptyList();
 		}
@@ -178,6 +188,8 @@ public class JpaResourceExpungeService implements IResourceExpungeService<JpaPid
 			} else {
 				ids = myResourceHistoryTableDao.findIdsOfPreviousVersionsOfResourceId(page, theJpaPid);
 			}
+		} else if (isPartitionScoped(theRequestPartitionId)) {
+			ids = findIdsOfPreviousVersionsInPartition(page, theResourceName, theRequestPartitionId);
 		} else {
 			if (theResourceName != null) {
 				ids = myResourceHistoryTableDao.findIdsOfPreviousVersionsOfResources(page, theResourceName);
@@ -192,7 +204,10 @@ public class JpaResourceExpungeService implements IResourceExpungeService<JpaPid
 	@Override
 	@Transactional
 	public List<JpaPid> findHistoricalVersionsOfDeletedResources(
-			String theResourceName, JpaPid theResourceId, int theRemainingCount) {
+			String theResourceName,
+			JpaPid theResourceId,
+			@Nullable RequestPartitionId theRequestPartitionId,
+			int theRemainingCount) {
 		if (isEmptyQuery(theRemainingCount)) {
 			return Collections.emptyList();
 		}
@@ -206,6 +221,13 @@ public class JpaResourceExpungeService implements IResourceExpungeService<JpaPid
 					ids.getNumberOfElements(),
 					theResourceName,
 					theResourceId);
+		} else if (isPartitionScoped(theRequestPartitionId)) {
+			ids = findIdsOfDeletedResourcesInPartition(page, theResourceName, theRequestPartitionId);
+			ourLog.info(
+					"Expunging {} deleted resources of type[{}] in partition {}",
+					ids.getNumberOfElements(),
+					theResourceName,
+					theRequestPartitionId);
 		} else {
 			if (theResourceName != null) {
 				ids = myResourceTableDao.findIdsOfDeletedResourcesOfType(page, theResourceName);
@@ -216,6 +238,76 @@ public class JpaResourceExpungeService implements IResourceExpungeService<JpaPid
 			}
 		}
 		return ids.getContent();
+	}
+
+	/**
+	 * Selection is scoped only when partitioning is enabled and the request resolved to specific partitions.
+	 * A missing or all-partitions request keeps the global selection.
+	 */
+	private boolean isPartitionScoped(@Nullable RequestPartitionId theRequestPartitionId) {
+		return myPartitionSettings.isPartitioningEnabled()
+				&& theRequestPartitionId != null
+				&& !theRequestPartitionId.isAllPartitions();
+	}
+
+	/**
+	 * Type-level expunge when {@code theResourceName} is set, otherwise system level. Rows of the default partition
+	 * stored with a null partition ID match only when the request includes the default partition.
+	 */
+	private Slice<ResourceHistoryTablePk> findIdsOfPreviousVersionsInPartition(
+			Pageable thePage, @Nullable String theResourceName, RequestPartitionId theRequestPartitionId) {
+		List<Integer> partitionIds = getNonNullPartitionIds(theRequestPartitionId);
+		boolean includeNullPartition = theRequestPartitionId.hasPartitionId(null);
+		if (theResourceName != null) {
+			if (includeNullPartition) {
+				return myResourceHistoryTableDao.findIdsOfPreviousVersionsOfResourcesInPartitionIdsOrNullPartition(
+						thePage, theResourceName, partitionIds);
+			}
+			return myResourceHistoryTableDao.findIdsOfPreviousVersionsOfResourcesInPartitionIds(
+					thePage, theResourceName, partitionIds);
+		}
+		if (includeNullPartition) {
+			return myResourceHistoryTableDao.findIdsOfPreviousVersionsOfResourcesInPartitionIdsOrNullPartition(
+					thePage, partitionIds);
+		}
+		return myResourceHistoryTableDao.findIdsOfPreviousVersionsOfResourcesInPartitionIds(thePage, partitionIds);
+	}
+
+	/**
+	 * Type-level expunge when {@code theResourceName} is set, otherwise system level. Rows of the default partition
+	 * stored with a null partition ID match only when the request includes the default partition.
+	 */
+	private Slice<JpaPid> findIdsOfDeletedResourcesInPartition(
+			Pageable thePage, @Nullable String theResourceName, RequestPartitionId theRequestPartitionId) {
+		List<Integer> partitionIds = getNonNullPartitionIds(theRequestPartitionId);
+		boolean includeNullPartition = theRequestPartitionId.hasPartitionId(null);
+		if (theResourceName != null) {
+			if (includeNullPartition) {
+				return myResourceTableDao.findIdsOfDeletedResourcesOfTypeInPartitionIdsOrNullPartition(
+						thePage, theResourceName, partitionIds);
+			}
+			return myResourceTableDao.findIdsOfDeletedResourcesOfTypeInPartitionIds(
+					thePage, theResourceName, partitionIds);
+		}
+		if (includeNullPartition) {
+			return myResourceTableDao.findIdsOfDeletedResourcesInPartitionIdsOrNullPartition(thePage, partitionIds);
+		}
+		return myResourceTableDao.findIdsOfDeletedResourcesInPartitionIds(thePage, partitionIds);
+	}
+
+	/**
+	 * The default partition can be stored with a null partition ID, which {@code IN} never matches, so the callers
+	 * use the {@code ...OrNullPartition} queries for it. The list may then be empty, which Hibernate renders as
+	 * {@code 1=0}.
+	 */
+	private static List<Integer> getNonNullPartitionIds(RequestPartitionId theRequestPartitionId) {
+		Validate.isTrue(
+				theRequestPartitionId.hasPartitionIds(),
+				"Expunge request partition has not been resolved to partition IDs: %s",
+				theRequestPartitionId);
+		return theRequestPartitionId.getPartitionIds().stream()
+				.filter(Objects::nonNull)
+				.toList();
 	}
 
 	@Override
