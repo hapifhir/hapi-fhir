@@ -42,7 +42,6 @@ import ca.uhn.fhir.jpa.model.sched.IHasScheduledJobs;
 import ca.uhn.fhir.jpa.model.sched.ISchedulerService;
 import ca.uhn.fhir.jpa.model.sched.ScheduledJobDefinition;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
-import com.google.common.annotations.VisibleForTesting;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.apache.commons.lang3.time.DateUtils;
@@ -65,9 +64,9 @@ import java.util.Set;
 import static org.apache.commons.lang3.StringUtils.defaultIfBlank;
 
 /**
- * Starts pre-expansion jobs for the ValueSets a CodeSystem store has reset to
- * {@link TermValueSetPreExpansionStatusEnum#NOT_EXPANDED}, since that store does not start them. A clustered
- * scheduled job runs it every minute.
+ * Starts pre-expansion jobs for the {@link TermValueSetPreExpansionStatusEnum#NOT_EXPANDED} ValueSets, such as those
+ * a CodeSystem store has reset, since that store does not start them, or those stored while pre-expansion was
+ * disabled. A clustered scheduled job runs it every minute.
  */
 // Created by Claude Opus 5.5
 public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
@@ -122,9 +121,12 @@ public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
 		if (!myStorageSettings.isPreExpandValueSets() || !myStorageSettings.isEnableTaskPreExpandValueSets()) {
 			return 0;
 		}
+		if (!hasNotExpandedValueSet()) {
+			return 0;
+		}
 		String terminologyChange = findTerminologyChange();
 		if (terminologyChange != null) {
-			ourLog.info("Not starting pre-expansion jobs yet, because {}", terminologyChange);
+			ourLog.debug("Not starting pre-expansion jobs yet, because {}", terminologyChange);
 			return 0;
 		}
 
@@ -140,6 +142,12 @@ public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
 			ourLog.info("Started {} pre-expansion jobs for ValueSets that were not pre-expanded", started);
 		}
 		return started;
+	}
+
+	private boolean hasNotExpandedValueSet() {
+		return myTxService.withSystemRequestOnDefaultPartition().readOnly().execute(() -> myTermValueSetDao
+				.findNotStagingByExpansionStatus(PageRequest.of(0, 1), TermValueSetPreExpansionStatusEnum.NOT_EXPANDED)
+				.hasContent());
 	}
 
 	/**
@@ -248,21 +256,18 @@ public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
 		}
 	}
 
-	@VisibleForTesting
-	public void setMaxJobsStartedPerPassForUnitTest(int theMaxJobsStartedPerPass) {
+	void setMaxJobsStartedPerPassForUnitTest(int theMaxJobsStartedPerPass) {
 		myMaxJobsStartedPerPass = theMaxJobsStartedPerPass;
 	}
 
 	/**
 	 * {@link Duration#ZERO} starts jobs whatever terminology is doing.
 	 */
-	@VisibleForTesting
 	public void setQuietPeriodForUnitTest(@Nonnull Duration theQuietPeriod) {
 		myQuietPeriod = theQuietPeriod;
 	}
 
-	@VisibleForTesting
-	public void setClockForUnitTest(@Nonnull Clock theClock) {
+	void setClockForUnitTest(@Nonnull Clock theClock) {
 		myClock = theClock;
 	}
 
