@@ -1078,7 +1078,8 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 	}
 
 	@Override
-	public UploadStatistics addCodeSystemConcepts(RequestDetails theRequestDetails, IBaseResource theCodeSystem) {
+	public UploadStatistics addCodeSystemConcepts(
+			@Nonnull RequestDetails theRequestDetails, @Nonnull IBaseResource theCodeSystem) {
 		CodeSystem codeSystem = myVersionCanonicalizer.codeSystemToCanonical(theCodeSystem);
 
 		String systemUrl = codeSystem.getUrl();
@@ -1179,7 +1180,8 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 	}
 
 	@Override
-	public UploadStatistics removeCodeSystemConcepts(RequestDetails theRequestDetails, IBaseResource theCodeSystem) {
+	public UploadStatistics removeCodeSystemConcepts(
+			@Nonnull RequestDetails theRequestDetails, @Nonnull IBaseResource theCodeSystem) {
 		CodeSystem codeSystem = myVersionCanonicalizer.codeSystemToCanonical(theCodeSystem);
 
 		String systemUrl = codeSystem.getUrl();

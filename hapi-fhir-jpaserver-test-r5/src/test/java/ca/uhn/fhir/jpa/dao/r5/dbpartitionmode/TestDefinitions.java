@@ -563,9 +563,9 @@ abstract class TestDefinitions implements ITestDataBuilder {
 			.toList();
 		assertThat(includingValueSetSql).hasSize(1);
 		if (myIncludePartitionIdsInPks) {
-			assertThat(includingValueSetSql).allSatisfy(sql -> assertThat(sql).contains("(rispu1_0.RES_ID,rispu1_0.PARTITION_ID)=(tvs1_0.RES_ID,tvs1_0.PARTITION_ID)"));
+			assertThat(includingValueSetSql.get(0)).contains("(rispu1_0.RES_ID,rispu1_0.PARTITION_ID)=(tvs1_0.RES_ID,tvs1_0.PARTITION_ID)");
 		} else {
-			assertThat(includingValueSetSql).allSatisfy(sql -> assertThat(sql).contains("rispu1_0.RES_ID=tvs1_0.RES_ID"));
+			assertThat(includingValueSetSql.get(0)).contains("rispu1_0.RES_ID=tvs1_0.RES_ID");
 		}
 	}
 
