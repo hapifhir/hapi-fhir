@@ -1,0 +1,5 @@
+---
+type: fix
+issue: 8944
+title: "Previously, an application context could fail to start with `BeanCurrentlyInCreationException` if a bean
+  requested `IJobPersistence` before the batch job configuration was created. This problem is fixed."

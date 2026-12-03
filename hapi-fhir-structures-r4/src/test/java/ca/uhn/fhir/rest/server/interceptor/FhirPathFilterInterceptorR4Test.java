@@ -1,22 +1,41 @@
 package ca.uhn.fhir.rest.server.interceptor;
 
 import ca.uhn.fhir.context.FhirContext;
+import ca.uhn.fhir.interceptor.api.Interceptor;
+import ca.uhn.fhir.rest.annotation.IdParam;
+import ca.uhn.fhir.rest.annotation.Read;
 import ca.uhn.fhir.rest.api.Constants;
+import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.client.api.IGenericClient;
+import ca.uhn.fhir.rest.server.IResourceProvider;
+import ca.uhn.fhir.rest.server.interceptor.auth.AuthorizationConstants;
+import ca.uhn.fhir.rest.server.interceptor.auth.AuthorizationInterceptor;
+import ca.uhn.fhir.rest.server.interceptor.auth.IAuthRule;
+import ca.uhn.fhir.rest.server.interceptor.auth.PolicyEnum;
+import ca.uhn.fhir.rest.server.interceptor.auth.RuleBuilder;
+import ca.uhn.fhir.rest.server.interceptor.consent.ConsentInterceptor;
+import ca.uhn.fhir.rest.server.interceptor.consent.ConsentOperationStatusEnum;
+import ca.uhn.fhir.rest.server.interceptor.consent.ConsentOutcome;
+import ca.uhn.fhir.rest.server.interceptor.consent.IConsentContextServices;
+import ca.uhn.fhir.rest.server.interceptor.consent.IConsentService;
 import ca.uhn.fhir.test.utilities.HttpTestResponse;
 import ca.uhn.fhir.test.utilities.server.HashMapResourceProviderExtension;
 import ca.uhn.fhir.test.utilities.server.RestfulServerExtension;
+import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.Bundle;
 import org.hl7.fhir.r4.model.CodeableConcept;
 import org.hl7.fhir.r4.model.Coding;
 import org.hl7.fhir.r4.model.Composition;
 import org.hl7.fhir.r4.model.DateTimeType;
+import org.hl7.fhir.r4.model.IdType;
 import org.hl7.fhir.r4.model.MedicationAdministration;
+import org.hl7.fhir.r4.model.Observation;
 import org.hl7.fhir.r4.model.Parameters;
 import org.hl7.fhir.r4.model.Patient;
 import org.hl7.fhir.r4.model.Period;
 import org.hl7.fhir.r4.model.Reference;
+import org.hl7.fhir.r4.model.StringType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -24,7 +43,9 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.List;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -179,6 +200,117 @@ public class FhirPathFilterInterceptorR4Test {
 		assertThat(resultComponent.getName()).isEqualTo("result");
 		response.assertBodyContains(expectedResult);
 
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {
+		"Observation.value.allTrue()",
+		"iif(Observation.status = 'final', (1|2).single(), true)",
+		"iif(Observation.status != 'final', (1|2).single(), true)",
+		"Observation.value",
+		"***"
+	})
+	void testFilteredResponse_resourceDeniedByAuthorization_returns403WithoutResourceData(String theExpression) {
+		registerObservationProviderWithoutPreShow();
+		registerAuthorization("Patient/other");
+
+		readObservation(theExpression)
+			.assertStatus(403)
+			.assertBodyDoesNotContain("secret-value");
+	}
+
+	@Test
+	void testFilteredResponse_resourceAllowedByAuthorization_returnsResult() {
+		registerObservationProviderWithoutPreShow();
+		registerAuthorization("Patient/owner");
+
+		readObservation("Observation.value")
+			.assertStatus(200)
+			.assertBodyContains("secret-value");
+	}
+
+	@Test
+	void testFilteredResponse_resourceRedactedByConsent_evaluatesRedactedResource() {
+		registerObservationProviderWithoutPreShow();
+		Observation redacted = newObservation();
+		redacted.setValue(null);
+		registerConsent(new ConsentOutcome(ConsentOperationStatusEnum.PROCEED, redacted));
+
+		readObservation("Observation.value | Observation.status")
+			.assertStatus(200)
+			.assertBodyContains("final")
+			.assertBodyDoesNotContain("secret-value");
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {"Observation.value", "Observation.value.allTrue()"})
+	void testFilteredResponse_resourceRejectedByConsent_returnsNoResourceData(String theExpression) {
+		registerObservationProviderWithoutPreShow();
+		registerConsent(ConsentOutcome.REJECT);
+
+		readObservation(theExpression).assertBodyDoesNotContain("secret-value");
+	}
+
+	@Test
+	void testInterceptorOrder_isBetweenAuthorizationAndConverter() {
+		Interceptor annotation = FhirPathFilterInterceptor.class.getAnnotation(Interceptor.class);
+
+		assertThat(annotation).isNotNull();
+		assertThat(annotation.order())
+			.isGreaterThan(AuthorizationConstants.ORDER_AUTH_INTERCEPTOR)
+			.isLessThan(AuthorizationConstants.ORDER_CONVERTER_INTERCEPTOR);
+	}
+
+	private HttpTestResponse readObservation(String theExpression) {
+		return myServerExtension.fhirRequest("/Observation/obs")
+			.withQueryParam("_fhirpath", theExpression)
+			.get();
+	}
+
+	private void registerObservationProviderWithoutPreShow() {
+		myServerExtension.getRestfulServer().registerProvider(new ObservationProviderWithoutPreShow());
+	}
+
+	private void registerAuthorization(String theCompartmentOwner) {
+		myServerExtension.getRestfulServer().registerInterceptor(new AuthorizationInterceptor(PolicyEnum.DENY) {
+			@Override
+			public List<IAuthRule> buildRuleList(RequestDetails theRequestDetails) {
+				return new RuleBuilder()
+					.allow().read().allResources().inCompartment("Patient", new IdType(theCompartmentOwner))
+					.build();
+			}
+		});
+	}
+
+	private void registerConsent(ConsentOutcome theObservationOutcome) {
+		myServerExtension.getRestfulServer().registerInterceptor(new ConsentInterceptor(new IConsentService() {
+			@Override
+			public ConsentOutcome willSeeResource(RequestDetails theRequestDetails, IBaseResource theResource, IConsentContextServices theContextServices) {
+				return theResource instanceof Observation ? theObservationOutcome : ConsentOutcome.PROCEED;
+			}
+		}));
+	}
+
+	private static Observation newObservation() {
+		Observation observation = new Observation();
+		observation.setId("Observation/obs");
+		observation.setStatus(Observation.ObservationStatus.FINAL);
+		observation.setSubject(new Reference("Patient/owner"));
+		observation.setValue(new StringType("secret-value"));
+		return observation;
+	}
+
+	private static class ObservationProviderWithoutPreShow implements IResourceProvider {
+
+		@Override
+		public Class<Observation> getResourceType() {
+			return Observation.class;
+		}
+
+		@Read
+		public Observation read(@IdParam IdType theId) {
+			return newObservation();
+		}
 	}
 
 	private IIdType createPatient() {
