@@ -174,8 +174,9 @@ public class ExpungeEverythingService implements IExpungeEverythingService {
 	}
 
 	/**
-	 * The deletes below have no partition condition, so with partitioning enabled they would erase every partition.
-	 * A single-partition request is only allowed where each partition is in its own database (sharded storage).
+	 * The deletes below have no partition condition, so they erase everything in the database. A single-partition
+	 * request is only allowed with sharded storage, where it empties the database the request is routed to,
+	 * including any other partitions stored there.
 	 */
 	private void validatePartitionForExpungeEverything(RequestPartitionId theRequestPartitionId) {
 		if (myPartitionSettings.isPartitioningEnabled()

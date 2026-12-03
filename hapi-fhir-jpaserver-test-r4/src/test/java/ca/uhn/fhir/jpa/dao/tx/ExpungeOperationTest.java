@@ -187,6 +187,32 @@ public class ExpungeOperationTest {
 	}
 
 	@Test
+	void testExpunge_typeLevel_deletesInThePartitionTheVersionsWereFoundIn() {
+		// setup
+		RequestPartitionId requestPartitionId = RequestPartitionId.fromPartitionId(PARTITION_ID);
+		RequestPartitionId otherPartitionId = RequestPartitionId.fromPartitionId(PARTITION_ID + 1);
+		when(myRequestPartitionHelperSvc.determineGenericPartitionForRequest(any()))
+			.thenReturn(requestPartitionId, otherPartitionId);
+		when(myIResourceExpungeService.findHistoricalVersionsOfDeletedResources(any(), any(), any(), anyInt()))
+			.thenReturn(List.of(JpaPid.fromId(1L)));
+		when(myIResourceExpungeService.findHistoricalVersionsOfNonDeletedResources(any(), any(), any(), anyInt()))
+			.thenReturn(List.of(JpaPid.fromId(1L)));
+
+		ExpungeOperation expungeOperation = newTypeLevelExpungeOperation();
+		expungeOperation.setRequestPartitionHelperSvcForTesting(myRequestPartitionHelperSvc);
+
+		// execute
+		expungeOperation.call();
+
+		// verify
+		verify(myRequestPartitionHelperSvc, times(1)).determineGenericPartitionForRequest(any());
+		verify(myHapiTransactionService, times(5)).doExecute(myBuilderArgumentCaptor.capture(), any());
+		assertThat(getRequestPartitionIdList(myBuilderArgumentCaptor.getAllValues()))
+			.hasSize(5)
+			.containsOnly(PARTITION_ID);
+	}
+
+	@Test
 	void testExpunge_typeLevelWithoutPartitionHelper_findsVersionsWithoutPartition() {
 		// setup
 		when(myIResourceExpungeService.findHistoricalVersionsOfDeletedResources(any(), any(), any(), anyInt()))

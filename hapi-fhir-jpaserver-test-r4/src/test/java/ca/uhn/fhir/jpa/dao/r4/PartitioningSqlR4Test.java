@@ -920,8 +920,8 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 	}
 
 	/**
-	 * With sharded storage (all-partition search unsupported) each partition is in its own database, so a
-	 * single-partition expungeEverything only empties that database and is allowed.
+	 * With sharded storage (all-partition search unsupported), a single-partition expungeEverything is allowed. It
+	 * empties the database the request is routed to, including any other partitions stored there.
 	 */
 	@Test
 	void testExpungeEverything_inOnePartitionWithShardedStorage_isAllowed() {

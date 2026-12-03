@@ -72,9 +72,10 @@ public class PartitionSettings implements IDefaultPartitionSettings {
 	 * {@code true} (the default) a search may fan out across every partition; when {@code false} (e.g. sharded
 	 * storage that cannot search across all shards) operations are kept pinned to a single partition.
 	 * <p>
-	 * {@code false} also allows {@code $expunge} with {@code expungeEverything} for a single partition, which
-	 * deletes everything in the database the request is routed to. Only set it to {@code false} when each
-	 * partition is in its own database; otherwise that expunge erases the other partitions too.
+	 * {@code false} also allows {@code $expunge} with {@code expungeEverything} for a single partition. It empties
+	 * the whole database the request is routed to, including any other partitions stored there. Only set it to
+	 * {@code false} when partitions are spread across databases; with every partition in one database, that expunge
+	 * erases all of them.
 	 *
 	 * @since 8.11.15
 	 */
