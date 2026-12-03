@@ -34,7 +34,6 @@ import ca.uhn.fhir.jpa.topic.status.INotificationStatusBuilder;
 import ca.uhn.fhir.jpa.topic.status.R4BNotificationStatusBuilder;
 import ca.uhn.fhir.jpa.topic.status.R4NotificationStatusBuilder;
 import ca.uhn.fhir.jpa.topic.status.R5NotificationStatusBuilder;
-import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.RestOperationTypeEnum;
 import ca.uhn.fhir.rest.api.server.IBundleProvider;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
@@ -114,7 +113,8 @@ public class SubscriptionTopicPayloadBuilder {
 		addResources(theResources, theActiveSubscription.getSubscription(), theRestOperationType, bundleBuilder);
 
 		// Handle notification shape includes and revIncludes
-		Set<IBaseResource> notificationShapeResources = getNotificationShapeResources(theResources, theTopicUrl);
+		Set<IBaseResource> notificationShapeResources =
+				getNotificationShapeResources(theResources, theTopicUrl, theActiveSubscription.getSubscription());
 		for (IBaseResource resource : notificationShapeResources) {
 			bundleBuilder.addCollectionEntry(resource);
 		}
@@ -130,7 +130,8 @@ public class SubscriptionTopicPayloadBuilder {
 		return retval;
 	}
 
-	private Set<IBaseResource> getNotificationShapeResources(List<IBaseResource> theResources, String theTopicUrl) {
+	private Set<IBaseResource> getNotificationShapeResources(
+			List<IBaseResource> theResources, String theTopicUrl, CanonicalSubscription theSubscription) {
 
 		Set<IBaseResource> resultResources = new HashSet<>();
 
@@ -171,7 +172,7 @@ public class SubscriptionTopicPayloadBuilder {
 			List<StringType> revInclude = shape.getRevInclude();
 
 			Set<IBaseResource> includedResources =
-					getIncludedResources(resourceType, resourcesOfThisType, include, revInclude);
+					getIncludedResources(resourceType, resourcesOfThisType, include, revInclude, theSubscription);
 			resultResources.addAll(includedResources);
 		}
 
@@ -182,7 +183,8 @@ public class SubscriptionTopicPayloadBuilder {
 			String theResourceType,
 			List<IBaseResource> theResourcesOfThisType,
 			List<StringType> theIncludes,
-			List<StringType> theRevIncludes) {
+			List<StringType> theRevIncludes,
+			CanonicalSubscription theSubscription) {
 		Set<IBaseResource> resultResources = new HashSet<>();
 		IFhirResourceDao<?> dao = myDaoRegistry.getResourceDao(theResourceType);
 
@@ -200,7 +202,7 @@ public class SubscriptionTopicPayloadBuilder {
 					myMatchUrlService.getResourceSearchWithIncludesAndRevIncludes(query.toString());
 			SearchParameterMap map = resourceSearch.getSearchParameterMap();
 			map.setLoadSynchronousUpTo(MAX_INCLUDES);
-			SystemRequestDetails systemRequestDetails = buildSystemRequestDetails(resource);
+			SystemRequestDetails systemRequestDetails = buildIncludeRequestDetails(theSubscription);
 			IBundleProvider result = dao.search(map, systemRequestDetails);
 
 			Integer size = result.size();
@@ -220,16 +222,18 @@ public class SubscriptionTopicPayloadBuilder {
 		return resultResources;
 	}
 
+	/**
+	 * Includes are read on behalf of the subscription, so they stay within its partition unless it is a
+	 * cross-partition subscription.
+	 */
 	@Nonnull
-	private static SystemRequestDetails buildSystemRequestDetails(IBaseResource resource) {
+	static SystemRequestDetails buildIncludeRequestDetails(CanonicalSubscription theSubscription) {
 		SystemRequestDetails systemRequestDetails = new SystemRequestDetails();
-		// TODO KHS might need to check cross-partition subscription settings here
-		RequestPartitionId requestPartitionId =
-				(RequestPartitionId) resource.getUserData(Constants.RESOURCE_PARTITION_ID);
-		if (requestPartitionId == null) {
+		if (theSubscription.isCrossPartitionEnabled()) {
 			systemRequestDetails.setRequestPartitionId(RequestPartitionId.allPartitions());
 		} else {
-			systemRequestDetails.setRequestPartitionId(requestPartitionId);
+			systemRequestDetails.setRequestPartitionId(
+					RequestPartitionId.fromPartitionId(theSubscription.getRequestPartitionId()));
 		}
 		return systemRequestDetails;
 	}

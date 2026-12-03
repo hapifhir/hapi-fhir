@@ -157,6 +157,22 @@ public interface IRequestPartitionHelperSvc {
 	default void validateHasPartitionPermissions(
 			@Nonnull RequestDetails theRequest, String theResourceType, RequestPartitionId theRequestPartitionId) {}
 
+	/**
+	 * Determine every partition the caller is permitted to read, by invoking
+	 * {@link ca.uhn.fhir.interceptor.api.Pointcut#STORAGE_PARTITION_IDENTIFY_PERMITTED_READ}. This is distinct from
+	 * the partition a request targets: it bounds what <code>_include</code> and <code>_revinclude</code> may return.
+	 *
+	 * @param theRequest the request details from the context of the call
+	 * @return the permitted partitions with their IDs resolved, the default partition given by its configured ID
+	 * 	(or a <code>null</code> ID when none is configured), and no partition IDs at all when nothing is permitted;
+	 * 	or {@link RequestPartitionId#allPartitions()} when partitioning is disabled, the request is a system
+	 * 	request, or no hook restricts it
+	 */
+	@Nonnull
+	default RequestPartitionId determinePermittedReadPartitions(@Nullable RequestDetails theRequest) {
+		return RequestPartitionId.allPartitions();
+	}
+
 	@Nonnull
 	RequestPartitionId determineCreatePartitionForRequest(
 			@Nullable RequestDetails theRequest, @Nonnull IBaseResource theResource, @Nonnull String theResourceType);

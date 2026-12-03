@@ -1,0 +1,11 @@
+---
+type: security
+title: "With partitioning enabled, `_include` and `_revinclude` could return resources from partitions the client
+  cannot read. The search itself was limited to the request partition, but the included resources were not. This
+  affected local references when `CrossPartitionReferenceMode` is `ALLOWED_UNQUALIFIED`, and canonical references
+  in every mode. A new pointcut, `STORAGE_PARTITION_IDENTIFY_PERMITTED_READ`, lets an interceptor name the partitions
+  a request may read, and included resources now come only from those partitions. When no interceptor implements
+  it, the permitted partitions are unrestricted, as before. When `CrossPartitionReferenceMode` is `NOT_ALLOWED`,
+  canonical includes now also return only resources in the partition that a read of the included type would
+  select. Subscription topic notifications now load included resources from the subscription's partition rather
+  than from every partition, unless the subscription is cross-partition."

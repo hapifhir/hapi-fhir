@@ -33,6 +33,7 @@ import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.rest.server.exceptions.InternalErrorException;
+import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
 import ca.uhn.fhir.rest.server.exceptions.UnprocessableEntityException;
 import ca.uhn.fhir.rest.server.servlet.ServletRequestDetails;
 import ca.uhn.fhir.rest.server.util.CompositeInterceptorBroadcaster;
@@ -351,6 +352,51 @@ public abstract class BaseRequestPartitionHelperSvc implements IRequestPartition
 		logTroubleshootingResult("create", theResourceType, theRequest, resultRequestPartitionId);
 
 		return resultRequestPartitionId;
+	}
+
+	@Nonnull
+	@Override
+	public RequestPartitionId determinePermittedReadPartitions(@Nullable RequestDetails theRequest) {
+		if (!myPartitionSettings.isPartitioningEnabled()
+				|| theRequest == null
+				|| theRequest instanceof SystemRequestDetails) {
+			return RequestPartitionId.allPartitions();
+		}
+		IInterceptorBroadcaster compositeBroadcaster =
+				CompositeInterceptorBroadcaster.newCompositeBroadcaster(myInterceptorBroadcaster, theRequest);
+		if (!compositeBroadcaster.hasHooks(Pointcut.STORAGE_PARTITION_IDENTIFY_PERMITTED_READ)) {
+			return RequestPartitionId.allPartitions();
+		}
+		HookParams params = new HookParams()
+				.add(RequestDetails.class, theRequest)
+				.addIfMatchesType(ServletRequestDetails.class, theRequest);
+		RequestPartitionId permitted =
+				callAndLog(compositeBroadcaster, Pointcut.STORAGE_PARTITION_IDENTIFY_PERMITTED_READ, params);
+		if (permitted == null || permitted.isAllPartitions()) {
+			return RequestPartitionId.allPartitions();
+		}
+		return RequestPartitionId.fromPartitionIds(toPermittedPartitionIds(permitted));
+	}
+
+	private List<Integer> toPermittedPartitionIds(RequestPartitionId thePermitted) {
+		List<Integer> partitionIds = new ArrayList<>();
+		List<String> names = thePermitted.getPartitionNames();
+		if (names != null && !myPartitionSettings.isUnnamedPartitionMode()) {
+			for (String name : names) {
+				try {
+					partitionIds.addAll(validateAndNormalizePartitionNames(RequestPartitionId.fromPartitionName(name))
+							.getPartitionIds());
+				} catch (ResourceNotFoundException e) {
+					ourLog.debug("Permitted partition {} does not exist and grants nothing", name);
+				}
+			}
+		} else if (thePermitted.hasPartitionIds()) {
+			partitionIds.addAll(thePermitted.getPartitionIds());
+		}
+		return partitionIds.stream()
+				.map(t -> t == null ? myPartitionSettings.getDefaultPartitionId() : t)
+				.distinct()
+				.collect(Collectors.toList());
 	}
 
 	private boolean systemRequestHasExplicitPartition(@Nonnull SystemRequestDetails theRequest) {

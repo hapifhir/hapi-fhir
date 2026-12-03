@@ -2530,6 +2530,46 @@ public enum Pointcut implements IPointcut {
 
 	/**
 	 * <b>Storage Hook:</b>
+	 * Invoked when the JPA server needs every partition the caller is permitted to read, as opposed to the
+	 * partition a request targets ({@link #STORAGE_PARTITION_IDENTIFY_READ}). Search <code>_include</code> and
+	 * <code>_revinclude</code> expansion uses the result so that it only returns resources from partitions the
+	 * caller may read.
+	 * <p>
+	 * This hook is only called if partitioning is enabled in the JPA server, and never for a
+	 * <code>SystemRequestDetails</code>. If no hook is registered, or a hook returns <code>null</code> or
+	 * {@link ca.uhn.fhir.interceptor.model.RequestPartitionId#allPartitions()}, no restriction is applied.
+	 * </p>
+	 * <p>
+	 * Hooks may accept the following parameters:
+	 * </p>
+	 * <ul>
+	 * <li>
+	 * ca.uhn.fhir.rest.api.server.RequestDetails - A bean containing details about the request that is about to be processed, including details such as the
+	 * resource type and logical ID (if any) and other FHIR-specific aspects of the request which have been
+	 * pulled out of the servlet request.
+	 * </li>
+	 * <li>
+	 * ca.uhn.fhir.rest.server.servlet.ServletRequestDetails - A bean containing details about the request that is about to be processed, including details such as the
+	 * resource type and logical ID (if any) and other FHIR-specific aspects of the request which have been
+	 * pulled out of the servlet request. This parameter is identical to the RequestDetails parameter above but will
+	 * only be populated when operating in a RestfulServer implementation. It is provided as a convenience.
+	 * </li>
+	 * </ul>
+	 * <p>
+	 * Hooks should return an instance of <code>ca.uhn.fhir.interceptor.model.RequestPartitionId</code> naming the
+	 * permitted partitions by name or by ID. The default partition may be given by name, by its configured ID,
+	 * or as a <code>null</code> partition ID.
+	 * </p>
+	 */
+	STORAGE_PARTITION_IDENTIFY_PERMITTED_READ(
+			// Return type
+			"ca.uhn.fhir.interceptor.model.RequestPartitionId",
+			// Params
+			"ca.uhn.fhir.rest.api.server.RequestDetails",
+			"ca.uhn.fhir.rest.server.servlet.ServletRequestDetails"),
+
+	/**
+	 * <b>Storage Hook:</b>
 	 * Invoked before FHIR operations to request the identification of the partition ID to be associated with the
 	 * request being made.
 	 * <p>
