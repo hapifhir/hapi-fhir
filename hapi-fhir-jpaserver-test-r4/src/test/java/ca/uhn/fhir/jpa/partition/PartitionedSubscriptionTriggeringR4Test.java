@@ -111,7 +111,7 @@ public class PartitionedSubscriptionTriggeringR4Test extends BaseSubscriptionsR4
 
 		myStorageSettings.setExpungeEnabled(true);
 		myStorageSettings.setAllowMultipleDelete(true);
-		myDaoRegistry.getSystemDao().expunge(new ExpungeOptions().setExpungeEverything(true), null);
+		myDaoRegistry.getSystemDao().expunge(new ExpungeOptions().setExpungeEverything(true), SystemRequestDetails.forAllPartitions());
 		myStorageSettings.setExpungeEnabled(new JpaStorageSettings().isExpungeEnabled());
 		myStorageSettings.setAllowMultipleDelete(new JpaStorageSettings().isAllowMultipleDelete());
 

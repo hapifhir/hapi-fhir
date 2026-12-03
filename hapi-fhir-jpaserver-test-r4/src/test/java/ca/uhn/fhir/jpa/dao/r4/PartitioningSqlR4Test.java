@@ -872,6 +872,77 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 		assertNotGone(partition2Id, RequestPartitionId.allPartitions());
 	}
 
+	@Test
+	void testExpungeEverything_inOnePartition_isRefusedBeforeExpungeEverythingHooks() {
+		// setup
+		myStorageSettings.setExpungeEnabled(true);
+		myStorageSettings.setAllowMultipleDelete(true);
+		AtomicInteger hookCalls = new AtomicInteger();
+		IAnonymousInterceptor hook = (thePointcut, theArgs) -> hookCalls.incrementAndGet();
+		myInterceptorRegistry.registerAnonymousInterceptor(Pointcut.STORAGE_PRESTORAGE_EXPUNGE_EVERYTHING, hook);
+		ExpungeOptions expungeOptions = new ExpungeOptions().setExpungeEverything(true);
+		SystemRequestDetails partition1Request = SystemRequestDetails.forRequestPartitionId(fromPartitionId(myPartitionId));
+
+		try {
+			// execute
+			assertThatThrownBy(() -> mySystemDao.expunge(expungeOptions, partition1Request))
+				.isInstanceOf(InvalidRequestException.class)
+				.hasMessageContaining(Msg.code(3084));
+
+			// verify
+			assertThat(hookCalls).hasValue(0);
+		} finally {
+			myInterceptorRegistry.unregisterInterceptor(hook);
+		}
+	}
+
+	@Test
+	void testExpungeEverything_inAllPartitions_expungesEveryPartition() {
+		// setup
+		myStorageSettings.setExpungeEnabled(true);
+		myStorageSettings.setAllowMultipleDelete(true);
+		IIdType partition1Id = myObservationDao
+			.create(newObservation(), SystemRequestDetails.forRequestPartitionId(fromPartitionId(myPartitionId)))
+			.getId()
+			.toUnqualifiedVersionless();
+		IIdType partition2Id = myObservationDao
+			.create(newObservation(), SystemRequestDetails.forRequestPartitionId(fromPartitionId(myPartitionId2)))
+			.getId()
+			.toUnqualifiedVersionless();
+		ExpungeOptions expungeOptions = new ExpungeOptions().setExpungeEverything(true);
+
+		// execute
+		mySystemDao.expunge(expungeOptions, SystemRequestDetails.forAllPartitions());
+
+		// verify
+		assertDoesntExist(partition1Id, RequestPartitionId.allPartitions());
+		assertDoesntExist(partition2Id, RequestPartitionId.allPartitions());
+	}
+
+	/**
+	 * With sharded storage (all-partition search unsupported) each partition is in its own database, so a
+	 * single-partition expungeEverything only empties that database and is allowed.
+	 */
+	@Test
+	void testExpungeEverything_inOnePartitionWithShardedStorage_isAllowed() {
+		// setup
+		myStorageSettings.setExpungeEnabled(true);
+		myStorageSettings.setAllowMultipleDelete(true);
+		IIdType partition1Id = myObservationDao
+			.create(newObservation(), SystemRequestDetails.forRequestPartitionId(fromPartitionId(myPartitionId)))
+			.getId()
+			.toUnqualifiedVersionless();
+		myPartitionSettings.setAllPartitionSearchSupported(false);
+		ExpungeOptions expungeOptions = new ExpungeOptions().setExpungeEverything(true);
+		SystemRequestDetails partition1Request = SystemRequestDetails.forRequestPartitionId(fromPartitionId(myPartitionId));
+
+		// execute
+		mySystemDao.expunge(expungeOptions, partition1Request);
+
+		// verify
+		assertDoesntExist(partition1Id, RequestPartitionId.allPartitions());
+	}
+
 	/**
 	 * Creates an Observation, updates it and deletes it, so it has two previous versions and a deleted current
 	 * version: both expungeOldVersions and expungeDeletedResources select it.
