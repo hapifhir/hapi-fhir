@@ -203,7 +203,8 @@ public interface ITermCodeSystemStorageSvc {
 	 */
 	// TODO: Currently the only way to populate the getParents() is an inline step in the LOINC
 	// import job. We need to refactor that out.
-	UploadStatistics addCodeSystemConcepts(RequestDetails theRequestDetails, IBaseResource theCodeSystem);
+	UploadStatistics addCodeSystemConcepts(
+			@Nonnull RequestDetails theRequestDetails, @Nonnull IBaseResource theCodeSystem);
 
 	/**
 	 * Removes concepts from a content=not-present CodeSystem in the database.
@@ -216,7 +217,8 @@ public interface ITermCodeSystemStorageSvc {
 	 *                                                                    terminology tables
 	 * @since 8.2.0
 	 */
-	UploadStatistics removeCodeSystemConcepts(RequestDetails theRequestDetails, IBaseResource theCodeSystem);
+	UploadStatistics removeCodeSystemConcepts(
+			@Nonnull RequestDetails theRequestDetails, @Nonnull IBaseResource theCodeSystem);
 
 	/**
 	 * Invalidates the stored ValueSet expansions and the validation caches that may hold the old codes of a code
