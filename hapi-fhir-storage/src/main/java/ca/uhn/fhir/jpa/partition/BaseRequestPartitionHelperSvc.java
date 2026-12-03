@@ -372,7 +372,7 @@ public abstract class BaseRequestPartitionHelperSvc implements IRequestPartition
 				.addIfMatchesType(ServletRequestDetails.class, theRequest);
 		RequestPartitionId permitted =
 				callAndLog(compositeBroadcaster, Pointcut.STORAGE_PARTITION_IDENTIFY_PERMITTED_READ, params);
-		if (permitted == null || permitted.isAllPartitions()) {
+		if (permitted == null || permitted.isUnboundedAllPartitions()) {
 			return RequestPartitionId.allPartitions();
 		}
 		return RequestPartitionId.fromPartitionIds(toPermittedPartitionIds(permitted));

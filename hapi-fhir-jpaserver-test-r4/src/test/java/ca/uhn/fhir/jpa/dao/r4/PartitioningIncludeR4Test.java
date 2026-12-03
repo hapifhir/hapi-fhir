@@ -266,7 +266,7 @@ public class PartitioningIncludeR4Test extends BaseJpaR4Test {
 		allowCrossPartitionReferences();
 		IIdType orgA = createOrganizationIn(PART_A_ID);
 		IIdType patientD = createPatientIn(PART_D_ID, orgA);
-		createObservationIn(PART_A_ID, patientD);
+		IIdType obsA = createObservationIn(PART_A_ID, patientD);
 
 		callerTargets(PART_A_ID).permittedIds(PART_A_ID, PART_C_ID);
 		SearchParameterMap map = SearchParameterMap.newSynchronous();
@@ -274,7 +274,7 @@ public class PartitioningIncludeR4Test extends BaseJpaR4Test {
 		map.addInclude(new Include("Patient:organization").setRecurse(true));
 		Set<String> ids = searchIds(myObservationDao, map);
 
-		assertThat(ids).doesNotContain(unqualified(patientD), unqualified(orgA));
+		assertThat(ids).containsExactly(unqualified(obsA));
 	}
 
 	@Test
@@ -329,7 +329,7 @@ public class PartitioningIncludeR4Test extends BaseJpaR4Test {
 		questionnaire.setUrl("http://example.com/Questionnaire/q");
 		questionnaire.setStatus(Enumerations.PublicationStatus.ACTIVE);
 		myCaller.targets(RequestPartitionId.defaultPartition(myPartitionSettings));
-		myQuestionnaireDao.create(questionnaire, mySrd);
+		IIdType questionnaireId = myQuestionnaireDao.create(questionnaire, mySrd).getId();
 		QuestionnaireResponse response = new QuestionnaireResponse();
 		response.setQuestionnaire(questionnaire.getUrl());
 		response.setStatus(QuestionnaireResponse.QuestionnaireResponseStatus.COMPLETED);
@@ -341,7 +341,7 @@ public class PartitioningIncludeR4Test extends BaseJpaR4Test {
 		SearchParameterMap map = SearchParameterMap.newSynchronous();
 		map.addRevInclude(new Include("QuestionnaireResponse:questionnaire"));
 
-		assertThat(searchIds(myQuestionnaireDao, map)).doesNotContain(unqualified(responseId));
+		assertThat(searchIds(myQuestionnaireDao, map)).containsExactly(unqualified(questionnaireId));
 	}
 
 	@Test
@@ -359,7 +359,7 @@ public class PartitioningIncludeR4Test extends BaseJpaR4Test {
 	}
 
 	@Test
-	void include_noPermittedHook_isUnrestricted() {
+	void include_permittedHookReturnsNull_isUnrestricted() {
 		allowCrossPartitionReferences();
 		IIdType patientD = createPatientIn(PART_D_ID);
 		createObservationIn(PART_A_ID, patientD);
@@ -369,6 +369,35 @@ public class PartitioningIncludeR4Test extends BaseJpaR4Test {
 		map.addInclude(new Include("Observation:subject"));
 
 		assertThat(searchIds(myObservationDao, map)).contains(unqualified(patientD));
+	}
+
+	@Test
+	void include_permittedAllPartitionsWithIds_isLimitedToThoseIds() {
+		allowCrossPartitionReferences();
+		IIdType patientC = createPatientIn(PART_C_ID);
+		IIdType patientD = createPatientIn(PART_D_ID);
+		IIdType obsToC = createObservationIn(PART_A_ID, patientC);
+		IIdType obsToD = createObservationIn(PART_A_ID, patientD);
+
+		callerTargets(PART_A_ID).permitted(RequestPartitionId.allPartitionsWithPartitionIds(List.of(PART_A_ID, PART_C_ID)));
+		SearchParameterMap map = SearchParameterMap.newSynchronous();
+		map.addInclude(new Include("Observation:subject"));
+
+		assertThat(searchIds(myObservationDao, map))
+				.containsExactlyInAnyOrder(unqualified(obsToC), unqualified(obsToD), unqualified(patientC));
+	}
+
+	@Test
+	void include_permittedPartitionThatDoesNotExist_grantsNothing() {
+		allowCrossPartitionReferences();
+		IIdType patientD = createPatientIn(PART_D_ID);
+		IIdType obsA = createObservationIn(PART_A_ID, patientD);
+
+		callerTargets(PART_A_ID).permitted(RequestPartitionId.fromPartitionNames(PART_A, "NO-SUCH-PARTITION"));
+		SearchParameterMap map = SearchParameterMap.newSynchronous();
+		map.addInclude(new Include("Observation:subject"));
+
+		assertThat(searchIds(myObservationDao, map)).containsExactly(unqualified(obsA));
 	}
 
 	@Test

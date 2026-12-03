@@ -63,7 +63,7 @@ final class IncludePartitionScope {
 
 	static IncludePartitionScope fromPermitted(
 			@Nonnull RequestPartitionId thePermitted, @Nullable Integer theDefaultPartitionId) {
-		if (thePermitted.isAllPartitions()) {
+		if (thePermitted.isUnboundedAllPartitions()) {
 			return UNRESTRICTED;
 		}
 		List<Integer> partitionIds = thePermitted.hasPartitionIds() ? thePermitted.getPartitionIds() : List.of();

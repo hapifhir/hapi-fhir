@@ -7,5 +7,7 @@ title: "With partitioning enabled, `_include` and `_revinclude` could return res
   a request may read, and included resources now come only from those partitions. When no interceptor implements
   it, the permitted partitions are unrestricted, as before. When `CrossPartitionReferenceMode` is `NOT_ALLOWED`,
   canonical includes now also return only resources in the partition that a read of the included type would
-  select. Subscription topic notifications now load included resources from the subscription's partition rather
-  than from every partition, unless the subscription is cross-partition."
+  select. Requests made with `SystemRequestDetails` are not limited by the new pointcut. The searches that
+  subscription topic notifications run to load included resources now run in the subscription's partition, or for
+  a cross-partition subscription in the partition of the resource that triggered the notification, rather than in
+  every partition."

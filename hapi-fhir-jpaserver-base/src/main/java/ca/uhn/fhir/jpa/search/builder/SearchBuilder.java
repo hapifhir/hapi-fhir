@@ -2548,7 +2548,7 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 			if (readPartition.hasPartitionIds()) {
 				partitionIds.addAll(readPartition.getPartitionIds());
 			}
-			if (readPartition.isAllPartitions()) {
+			if (readPartition.isUnboundedAllPartitions()) {
 				anyAllPartitions = true;
 			}
 

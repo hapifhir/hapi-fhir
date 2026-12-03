@@ -34,6 +34,7 @@ import ca.uhn.fhir.jpa.topic.status.INotificationStatusBuilder;
 import ca.uhn.fhir.jpa.topic.status.R4BNotificationStatusBuilder;
 import ca.uhn.fhir.jpa.topic.status.R4NotificationStatusBuilder;
 import ca.uhn.fhir.jpa.topic.status.R5NotificationStatusBuilder;
+import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.RestOperationTypeEnum;
 import ca.uhn.fhir.rest.api.server.IBundleProvider;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
@@ -202,7 +203,7 @@ public class SubscriptionTopicPayloadBuilder {
 					myMatchUrlService.getResourceSearchWithIncludesAndRevIncludes(query.toString());
 			SearchParameterMap map = resourceSearch.getSearchParameterMap();
 			map.setLoadSynchronousUpTo(MAX_INCLUDES);
-			SystemRequestDetails systemRequestDetails = buildIncludeRequestDetails(theSubscription);
+			SystemRequestDetails systemRequestDetails = buildIncludeRequestDetails(theSubscription, resource);
 			IBundleProvider result = dao.search(map, systemRequestDetails);
 
 			Integer size = result.size();
@@ -223,14 +224,18 @@ public class SubscriptionTopicPayloadBuilder {
 	}
 
 	/**
-	 * Includes are read on behalf of the subscription, so they stay within its partition unless it is a
-	 * cross-partition subscription.
+	 * Includes are read on behalf of the subscription, so they stay within its partition. A cross-partition
+	 * subscription reads them from the partition of the resource that triggered it.
 	 */
 	@Nonnull
-	static SystemRequestDetails buildIncludeRequestDetails(CanonicalSubscription theSubscription) {
+	static SystemRequestDetails buildIncludeRequestDetails(
+			CanonicalSubscription theSubscription, IBaseResource theResource) {
 		SystemRequestDetails systemRequestDetails = new SystemRequestDetails();
 		if (theSubscription.isCrossPartitionEnabled()) {
-			systemRequestDetails.setRequestPartitionId(RequestPartitionId.allPartitions());
+			RequestPartitionId resourcePartition =
+					(RequestPartitionId) theResource.getUserData(Constants.RESOURCE_PARTITION_ID);
+			systemRequestDetails.setRequestPartitionId(
+					resourcePartition != null ? resourcePartition : RequestPartitionId.allPartitions());
 		} else {
 			systemRequestDetails.setRequestPartitionId(
 					RequestPartitionId.fromPartitionId(theSubscription.getRequestPartitionId()));
