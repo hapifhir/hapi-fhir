@@ -61,3 +61,19 @@ after the upgrade if its job failed or was cancelled on an earlier version, or i
 earlier version and failed or was cancelled after the upgrade. Find and re-expand these ValueSets as
 described in
 [ValueSets left at EXPANSION_IN_PROGRESS](/hapi-fhir/docs/server_jpa/valueset_expansion.html#valuesets-left-at-expansion-in-progress).
+
+## Scheduled Pre-Expansion of `NOT_EXPANDED` ValueSets
+
+From this release, a scheduled task queues a pre-expansion job for each ValueSet that is `NOT_EXPANDED` and has
+no pre-expansion job, such as one reset by a `CodeSystem` change. See
+[the scheduled pre-expansion](/hapi-fhir/docs/server_jpa/valueset_expansion.html#scheduled-pre-expansion).
+
+After the upgrade, it also queues jobs for the ValueSets already `NOT_EXPANDED`: those reset by `CodeSystem` changes
+since HAPI FHIR 8.12.0, and those stored while pre-expansion was disabled. It queues at most 50 jobs a minute by
+default, so a server with many such ValueSets runs pre-expansion jobs for some time after the upgrade. To spread them
+out, lower `JpaStorageSettings#setPreExpandValueSetsMaxJobsStartedPerPass` or raise
+`JpaStorageSettings#setPreExpandValueSetsPassIntervalMillis`.
+
+The task queues nothing while terminology is changing: within two minutes of a `CodeSystem` being stored
+(`JpaStorageSettings#setPreExpandValueSetsQuietPeriodMillis`), or while a terminology upload job is running, for up to
+30 minutes. After an IG install or a terminology upload, expect re-expansion to start a few minutes after it finishes.

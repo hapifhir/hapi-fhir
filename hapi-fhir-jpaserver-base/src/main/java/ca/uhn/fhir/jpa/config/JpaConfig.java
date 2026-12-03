@@ -74,9 +74,11 @@ import ca.uhn.fhir.jpa.dao.data.IResourceIndexedSearchParamIdentityDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceLinkDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceModifiedDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceSearchUrlDao;
+import ca.uhn.fhir.jpa.dao.data.IResourceTableDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceTagDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceTypeDao;
 import ca.uhn.fhir.jpa.dao.data.ITagDefinitionDao;
+import ca.uhn.fhir.jpa.dao.data.ITermValueSetDao;
 import ca.uhn.fhir.jpa.dao.expunge.ExpungeEverythingService;
 import ca.uhn.fhir.jpa.dao.expunge.ExpungeOperation;
 import ca.uhn.fhir.jpa.dao.expunge.ExpungeService;
@@ -187,11 +189,13 @@ import ca.uhn.fhir.jpa.term.TermCodeSystemStorageSvcImpl;
 import ca.uhn.fhir.jpa.term.TermConceptMappingSvcImpl;
 import ca.uhn.fhir.jpa.term.TermReadSvcImpl;
 import ca.uhn.fhir.jpa.term.TermReindexingSvcImpl;
+import ca.uhn.fhir.jpa.term.TermValueSetPreExpansionSchedulingSvcImpl;
 import ca.uhn.fhir.jpa.term.TermValueSetStorageSvcImpl;
 import ca.uhn.fhir.jpa.term.api.ITermCodeSystemStorageSvc;
 import ca.uhn.fhir.jpa.term.api.ITermConceptMappingSvc;
 import ca.uhn.fhir.jpa.term.api.ITermReadSvc;
 import ca.uhn.fhir.jpa.term.api.ITermReindexingSvc;
+import ca.uhn.fhir.jpa.term.api.ITermValueSetPreExpansionSchedulingSvc;
 import ca.uhn.fhir.jpa.term.api.ITermValueSetStorageSvc;
 import ca.uhn.fhir.jpa.term.config.TermCodeSystemConfig;
 import ca.uhn.fhir.jpa.util.DialectSvc;
@@ -1028,6 +1032,23 @@ public class JpaConfig {
 	@Bean
 	public ITermValueSetStorageSvc termValueSetStorageSvc() {
 		return new TermValueSetStorageSvcImpl();
+	}
+
+	@Bean
+	public ITermValueSetPreExpansionSchedulingSvc termValueSetPreExpansionSchedulingSvc(
+			JpaStorageSettings theStorageSettings,
+			PartitionSettings thePartitionSettings,
+			ITermValueSetDao theTermValueSetDao,
+			IResourceTableDao theResourceTableDao,
+			IJobCoordinator theJobCoordinator,
+			IHapiTransactionService theTxService) {
+		return new TermValueSetPreExpansionSchedulingSvcImpl(
+				theStorageSettings,
+				thePartitionSettings,
+				theTermValueSetDao,
+				theResourceTableDao,
+				theJobCoordinator,
+				theTxService);
 	}
 
 	@Bean

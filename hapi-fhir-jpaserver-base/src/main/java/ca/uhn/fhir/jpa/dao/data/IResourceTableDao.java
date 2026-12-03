@@ -23,6 +23,8 @@ import ca.uhn.fhir.jpa.dao.data.custom.IForcedIdQueries;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.model.entity.EntityIndexStatusEnum;
 import ca.uhn.fhir.jpa.model.entity.ResourceTable;
+import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -57,6 +59,17 @@ public interface IResourceTableDao
 	@Query(
 			"SELECT t.myResourceType as type, COUNT(t.myResourceType) as count FROM ResourceTable t GROUP BY t.myResourceType")
 	List<Map<?, ?>> getResourceCounts();
+
+	/**
+	 * Returns when a resource of the given type was last created, updated or deleted.
+	 *
+	 * @param theResourceType the resource type, such as {@literal CodeSystem}
+	 * @return the latest update time of a resource of that type, or {@literal null} if there is none
+	 */
+	// Created by Claude Opus 5.5
+	@Nullable
+	@Query("SELECT MAX(t.myUpdated) FROM ResourceTable t WHERE t.myResourceType = :restype")
+	Date findLastUpdatedOfType(@Nonnull @Param("restype") String theResourceType);
 
 	@Query(
 			"SELECT t.myPid FROM ResourceTable t WHERE t.myUpdated >= :low AND t.myUpdated <= :high ORDER BY t.myUpdated DESC")

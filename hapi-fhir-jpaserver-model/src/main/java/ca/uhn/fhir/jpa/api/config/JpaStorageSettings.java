@@ -129,6 +129,27 @@ public class JpaStorageSettings extends StorageSettings {
 	 */
 	public static final int MAX_SEARCH_URL_CLEANUP_BATCH_SIZE = 2_000;
 
+	/**
+	 * Default value for {@link #setPreExpandValueSetsPassIntervalMillis(long)}: one minute.
+	 *
+	 * @since 9.2.0
+	 */
+	public static final long DEFAULT_PRE_EXPAND_VALUE_SETS_PASS_INTERVAL_MILLIS = DateUtils.MILLIS_PER_MINUTE;
+
+	/**
+	 * Default value for {@link #setPreExpandValueSetsMaxJobsStartedPerPass(int)}
+	 *
+	 * @since 9.2.0
+	 */
+	public static final int DEFAULT_PRE_EXPAND_VALUE_SETS_MAX_JOBS_STARTED_PER_PASS = 50;
+
+	/**
+	 * Default value for {@link #setPreExpandValueSetsQuietPeriodMillis(long)}: two minutes.
+	 *
+	 * @since 9.2.0
+	 */
+	public static final long DEFAULT_PRE_EXPAND_VALUE_SETS_QUIET_PERIOD_MILLIS = 2 * DateUtils.MILLIS_PER_MINUTE;
+
 	public static final int DEFAULT_BUNDLE_BATCH_QUEUE_CAPACITY = 200;
 
 	public static final int DEFAULT_BULK_EXPORT_FILE_MAXIMUM_CAPACITY = 1_000;
@@ -307,6 +328,18 @@ public class JpaStorageSettings extends StorageSettings {
 	 * @since 5.5.0
 	 */
 	private boolean myEnableTaskPreExpandValueSets;
+	/**
+	 * @since 9.2.0
+	 */
+	private long myPreExpandValueSetsPassIntervalMillis = DEFAULT_PRE_EXPAND_VALUE_SETS_PASS_INTERVAL_MILLIS;
+	/**
+	 * @since 9.2.0
+	 */
+	private int myPreExpandValueSetsMaxJobsStartedPerPass = DEFAULT_PRE_EXPAND_VALUE_SETS_MAX_JOBS_STARTED_PER_PASS;
+	/**
+	 * @since 9.2.0
+	 */
+	private long myPreExpandValueSetsQuietPeriodMillis = DEFAULT_PRE_EXPAND_VALUE_SETS_QUIET_PERIOD_MILLIS;
 	/**
 	 * @since 5.5.0
 	 */
@@ -2271,6 +2304,108 @@ public class JpaStorageSettings extends StorageSettings {
 	 */
 	public void setEnableTaskPreExpandValueSets(boolean theEnableTaskPreExpandValueSets) {
 		myEnableTaskPreExpandValueSets = theEnableTaskPreExpandValueSets;
+	}
+
+	/**
+	 * How often this server starts pre-expansion jobs for the ValueSets that are not pre-expanded and have no
+	 * pre-expansion job, such as those whose expansion a CodeSystem update has reset. One pass runs at a time
+	 * across the cluster, and only while {@link #isPreExpandValueSets()} and
+	 * {@link #isEnableTaskPreExpandValueSets()} are enabled. The value is read when the scheduler starts.
+	 * <p>
+	 * The default is {@link #DEFAULT_PRE_EXPAND_VALUE_SETS_PASS_INTERVAL_MILLIS} (one minute).
+	 * </p>
+	 *
+	 * @since 9.2.0
+	 */
+	public long getPreExpandValueSetsPassIntervalMillis() {
+		return myPreExpandValueSetsPassIntervalMillis;
+	}
+
+	/**
+	 * How often this server starts pre-expansion jobs for the ValueSets that are not pre-expanded and have no
+	 * pre-expansion job, such as those whose expansion a CodeSystem update has reset. One pass runs at a time
+	 * across the cluster, and only while {@link #isPreExpandValueSets()} and
+	 * {@link #isEnableTaskPreExpandValueSets()} are enabled. The value is read when the scheduler starts.
+	 * <p>
+	 * The default is {@link #DEFAULT_PRE_EXPAND_VALUE_SETS_PASS_INTERVAL_MILLIS} (one minute).
+	 * </p>
+	 *
+	 * @param thePreExpandValueSetsPassIntervalMillis the interval between passes, in milliseconds; must be positive
+	 * @since 9.2.0
+	 */
+	public void setPreExpandValueSetsPassIntervalMillis(long thePreExpandValueSetsPassIntervalMillis) {
+		Validate.isTrue(
+				thePreExpandValueSetsPassIntervalMillis > 0,
+				"thePreExpandValueSetsPassIntervalMillis must be positive");
+		myPreExpandValueSetsPassIntervalMillis = thePreExpandValueSetsPassIntervalMillis;
+	}
+
+	/**
+	 * The largest number of pre-expansion jobs that one pass of {@link #getPreExpandValueSetsPassIntervalMillis()}
+	 * starts. ValueSets left over wait for the next pass, oldest first. A pre-expansion job can start a cleanup
+	 * job, so a pass can create up to about twice this many batch jobs.
+	 * <p>
+	 * The default is {@link #DEFAULT_PRE_EXPAND_VALUE_SETS_MAX_JOBS_STARTED_PER_PASS}.
+	 * </p>
+	 *
+	 * @since 9.2.0
+	 */
+	public int getPreExpandValueSetsMaxJobsStartedPerPass() {
+		return myPreExpandValueSetsMaxJobsStartedPerPass;
+	}
+
+	/**
+	 * The largest number of pre-expansion jobs that one pass of {@link #getPreExpandValueSetsPassIntervalMillis()}
+	 * starts. ValueSets left over wait for the next pass, oldest first. A pre-expansion job can start a cleanup
+	 * job, so a pass can create up to about twice this many batch jobs.
+	 * <p>
+	 * The default is {@link #DEFAULT_PRE_EXPAND_VALUE_SETS_MAX_JOBS_STARTED_PER_PASS}.
+	 * </p>
+	 *
+	 * @param thePreExpandValueSetsMaxJobsStartedPerPass the maximum number of jobs started per pass; must be positive
+	 * @since 9.2.0
+	 */
+	public void setPreExpandValueSetsMaxJobsStartedPerPass(int thePreExpandValueSetsMaxJobsStartedPerPass) {
+		Validate.isTrue(
+				thePreExpandValueSetsMaxJobsStartedPerPass > 0,
+				"thePreExpandValueSetsMaxJobsStartedPerPass must be positive");
+		myPreExpandValueSetsMaxJobsStartedPerPass = thePreExpandValueSetsMaxJobsStartedPerPass;
+	}
+
+	/**
+	 * How long terminology must be left unchanged before a pass of
+	 * {@link #getPreExpandValueSetsPassIntervalMillis()} starts pre-expansion jobs. A pass is skipped while a
+	 * CodeSystem resource was stored within this period, or while a terminology import job has not ended, so that
+	 * jobs are not started for ValueSets that a package install or a terminology upload is still changing. Passes
+	 * run again at the latest 30 minutes after the first one skipped. {@literal 0} turns this check off.
+	 * <p>
+	 * The default is {@link #DEFAULT_PRE_EXPAND_VALUE_SETS_QUIET_PERIOD_MILLIS} (two minutes).
+	 * </p>
+	 *
+	 * @since 9.2.0
+	 */
+	public long getPreExpandValueSetsQuietPeriodMillis() {
+		return myPreExpandValueSetsQuietPeriodMillis;
+	}
+
+	/**
+	 * How long terminology must be left unchanged before a pass of
+	 * {@link #getPreExpandValueSetsPassIntervalMillis()} starts pre-expansion jobs. A pass is skipped while a
+	 * CodeSystem resource was stored within this period, or while a terminology import job has not ended, so that
+	 * jobs are not started for ValueSets that a package install or a terminology upload is still changing. Passes
+	 * run again at the latest 30 minutes after the first one skipped. {@literal 0} turns this check off.
+	 * <p>
+	 * The default is {@link #DEFAULT_PRE_EXPAND_VALUE_SETS_QUIET_PERIOD_MILLIS} (two minutes).
+	 * </p>
+	 *
+	 * @param thePreExpandValueSetsQuietPeriodMillis the quiet period, in milliseconds; must not be negative
+	 * @since 9.2.0
+	 */
+	public void setPreExpandValueSetsQuietPeriodMillis(long thePreExpandValueSetsQuietPeriodMillis) {
+		Validate.isTrue(
+				thePreExpandValueSetsQuietPeriodMillis >= 0,
+				"thePreExpandValueSetsQuietPeriodMillis must not be negative");
+		myPreExpandValueSetsQuietPeriodMillis = thePreExpandValueSetsQuietPeriodMillis;
 	}
 
 	/**

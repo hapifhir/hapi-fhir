@@ -53,10 +53,10 @@ job depends on which resource changed:
   - `FAILED_TO_EXPAND` ones, whatever the failure was. They keep their error until a pre-expansion job starts
     for them.
 
-  This does **not** queue a pre-expansion job. These ValueSets stay `NOT_EXPANDED`, and are expanded in memory
-  on each request, until something else queues one, such as an update of the `ValueSet` or an explicit
-  [`$invalidate-expansion`](#invalidate-expansion) call. To find them, call
-  [`$hapi.fhir.expansion-status`](#expansion-status) with `expansionStatus=NOT_EXPANDED`. A terminology upload
+  This does not queue a pre-expansion job itself: the [scheduled pre-expansion](#scheduled-pre-expansion) queues
+  one for each of these ValueSets. Until their job has run, they are expanded in memory on each
+  request. To find them, call [`$hapi.fhir.expansion-status`](#expansion-status) with
+  `expansionStatus=NOT_EXPANDED`. A terminology upload
   (`$hapi.fhir.upload-terminology.create-job`) resets them when it finishes; an `ADD` or `REMOVE` upload also
   resets them as each part of it is stored.
 
@@ -66,6 +66,19 @@ job depends on which resource changed:
   `CodeSystem`'s codes.
 - **Calling [`$invalidate-expansion`](#invalidate-expansion)** on a `ValueSet` explicitly queues a
   pre-expansion job for it, regardless of its current status.
+- <a id="scheduled-pre-expansion"></a>**The scheduled pre-expansion** queues a pre-expansion job for each `ValueSet`
+  that is `NOT_EXPANDED` and has no pre-expansion job queued or running: one reset by a `CodeSystem` change, or one
+  stored while pre-expansion was disabled. It runs on one server of a cluster at a time, every minute by default
+  (`JpaStorageSettings#setPreExpandValueSetsPassIntervalMillis`), and queues at most 50 jobs each time
+  (`JpaStorageSettings#setPreExpandValueSetsMaxJobsStartedPerPass`), oldest ValueSets first. It does not retry a
+  `FAILED_TO_EXPAND` `ValueSet`: that one is queued again once a `CodeSystem` it includes is stored, it is updated, or
+  `$invalidate-expansion` is called on it.
+
+  It waits while terminology is changing, so that a package install or a terminology upload does not get jobs for
+  ValueSets it is still resetting or replacing: it queues nothing while a `CodeSystem` was stored within the last
+  two minutes (`JpaStorageSettings#setPreExpandValueSetsQuietPeriodMillis`; `0` turns the wait off), or while a
+  terminology upload job has not ended. If terminology keeps changing, it queues jobs anyway once it has waited
+  30 minutes.
 
 Whichever way it is queued, the job performs the same steps:
 
@@ -80,7 +93,8 @@ A job that fails unexpectedly or is cancelled before its last step also ends wit
 `FAILED_TO_EXPAND`, and `EXPANSION_ERROR` then holds the error message of the batch job. The concepts
 the job had written so far are removed by a separate batch job, `PRE_EXPAND_VALUESET_CLEANUP`. A job
 that was superseded, for example because the `ValueSet` was updated while it ran, does not change the
-status set by the job that replaced it.
+status set by the job that replaced it. A job that fails after a `CodeSystem` it uses was stored leaves the
+`ValueSet` `NOT_EXPANDED`, so that the scheduled pre-expansion queues it again.
 
 While a terminology reindex is running, the job waits and retries until the reindex has finished.
 
@@ -243,8 +257,9 @@ example: `Unable to expand ValueSet because CodeSystem could not be found: http:
 ### Common failure reasons
 
 - **CodeSystem not loaded** — The `ValueSet` references a CodeSystem, or a CodeSystem version (shown as
-  `url|version`), that has not been uploaded to the server. Upload it and then invalidate the failed
-  ValueSets to trigger re-expansion. For an unknown version, you can instead
+  `url|version`), that has not been uploaded to the server. Upload it: the failed ValueSets that include it
+  directly are reset and then pre-expanded by the [scheduled pre-expansion](#scheduled-pre-expansion). Invalidate
+  the others to trigger re-expansion. For an unknown version, you can instead
   [use the current version](/hapi-fhir/docs/validation/validation_support_modules.html#use-current-codesystem-version).
 - **Unsupported filter** — The `ValueSet` uses a filter operator not supported by the server for that
   CodeSystem type.
