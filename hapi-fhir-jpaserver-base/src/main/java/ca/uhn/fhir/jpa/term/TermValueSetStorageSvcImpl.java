@@ -872,10 +872,8 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 			return false;
 		}
 
-		/*
-		 * A CodeSystem store reset the expansion while the job ran, so the ValueSet needs a new one whatever this
-		 * job's outcome: it is left NOT_EXPANDED for the scheduled pre-expansion to pick up.
-		 */
+		// A CodeSystem store reset the staging version while the job ran: leave the ValueSet NOT_EXPANDED so that the
+		// scheduled pre-expansion expands it again
 		if (stagingValueSet.get().getExpansionStatus() != TermValueSetPreExpansionStatusEnum.EXPANSION_IN_PROGRESS) {
 			valueSet.setExpansionStatus(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED);
 			return false;

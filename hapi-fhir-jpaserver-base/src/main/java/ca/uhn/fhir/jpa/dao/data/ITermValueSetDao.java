@@ -143,12 +143,8 @@ public interface ITermValueSetDao extends JpaRepository<TermValueSet, IdAndParti
 			@Param("statuses") Collection<TermValueSetPreExpansionStatusEnum> theStatuses);
 
 	/**
-	 * Finds the ValueSets in the given pre-expansion status, oldest first, leaving out staging versions: the rows
-	 * for which {@link TermValueSet#isStagingVersion()} is true.
-	 *
-	 * @param thePage the page to return
-	 * @param theStatus the pre-expansion status to look for
-	 * @return the matching ValueSets that are not staging versions
+	 * Finds the ValueSets in the given pre-expansion status, oldest first, except staging versions (see
+	 * {@link TermValueSet#isStagingVersion()}).
 	 */
 	// Created by Claude Opus 5.5
 	@Nonnull

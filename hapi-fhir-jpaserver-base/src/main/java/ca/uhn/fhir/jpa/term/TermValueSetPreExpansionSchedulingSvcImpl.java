@@ -46,6 +46,7 @@ import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import com.google.common.annotations.VisibleForTesting;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import org.apache.commons.lang3.time.DateUtils;
 import org.quartz.JobExecutionContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -67,14 +68,12 @@ import static org.apache.commons.lang3.StringUtils.defaultIfBlank;
 // Created by Claude Opus 5.5
 public class TermValueSetPreExpansionSchedulingSvcImpl
 		implements ITermValueSetPreExpansionSchedulingSvc, IHasScheduledJobs {
+	public static final int MAX_JOBS_STARTED_PER_PASS = 50;
+	public static final Duration QUIET_PERIOD = Duration.ofMinutes(2);
+
 	private static final Logger ourLog = LoggerFactory.getLogger(TermValueSetPreExpansionSchedulingSvcImpl.class);
+	private static final long PASS_INTERVAL_MILLIS = DateUtils.MILLIS_PER_MINUTE;
 	private static final int PAGE_SIZE = 100;
-
-	/**
-	 * Once passes have been skipped this long because terminology kept changing, the next one runs anyway.
-	 */
-	public static final Duration MAX_PASS_DEFERRAL = Duration.ofMinutes(30);
-
 	private static final List<String> TERMINOLOGY_IMPORT_JOB_IDS = List.of(
 			ImportCustomTerminologyJobAppCtx.JOB_ID_IMPORT_CUSTOM_TERMINOLOGY,
 			ImportLoincJobAppCtx.JOB_ID_IMPORT_TERM_LOINC,
@@ -88,14 +87,9 @@ public class TermValueSetPreExpansionSchedulingSvcImpl
 	private final IResourceTableDao myResourceTableDao;
 	private final IJobCoordinator myJobCoordinator;
 	private final IHapiTransactionService myTxService;
+	private int myMaxJobsStartedPerPass = MAX_JOBS_STARTED_PER_PASS;
+	private Duration myQuietPeriod = QUIET_PERIOD;
 	private Clock myClock = Clock.systemUTC();
-
-	/**
-	 * When the first of the passes skipped since the last one that ran was skipped, or {@literal null}. Kept on each
-	 * node, so in a cluster it counts the passes that ran on this node.
-	 */
-	@Nullable
-	private Instant myFirstSkippedPass;
 
 	public TermValueSetPreExpansionSchedulingSvcImpl(
 			@Nonnull JpaStorageSettings theStorageSettings,
@@ -117,16 +111,15 @@ public class TermValueSetPreExpansionSchedulingSvcImpl
 		if (!myStorageSettings.isPreExpandValueSets() || !myStorageSettings.isEnableTaskPreExpandValueSets()) {
 			return 0;
 		}
-		if (isSkippedWhileTerminologyChanges()) {
+		String terminologyChange = findTerminologyChange();
+		if (terminologyChange != null) {
+			ourLog.info("Not starting pre-expansion jobs yet, because {}", terminologyChange);
 			return 0;
 		}
 
 		Set<UrlAndVersion> valueSetsWithJob = findValueSetsWithPreExpansionJobNotEnded();
-		List<PreExpansionTarget> targets = findValueSetsToPreExpand(
-				valueSetsWithJob, myStorageSettings.getPreExpandValueSetsMaxJobsStartedPerPass());
-
 		int started = 0;
-		for (PreExpansionTarget target : targets) {
+		for (PreExpansionTarget target : findValueSetsToPreExpand(valueSetsWithJob)) {
 			if (startPreExpansionJob(target)) {
 				started++;
 			}
@@ -139,50 +132,22 @@ public class TermValueSetPreExpansionSchedulingSvcImpl
 	}
 
 	/**
-	 * Skips the pass while terminology is changing, so that no job is started for a ValueSet that a package install
-	 * or a terminology upload is still resetting or replacing, until passes have been skipped for
-	 * {@link #MAX_PASS_DEFERRAL}.
-	 */
-	private synchronized boolean isSkippedWhileTerminologyChanges() {
-		long quietPeriodMillis = myStorageSettings.getPreExpandValueSetsQuietPeriodMillis();
-		if (quietPeriodMillis == 0) {
-			myFirstSkippedPass = null;
-			return false;
-		}
-
-		Instant now = myClock.instant();
-		String reason = findTerminologyChange(now.minusMillis(quietPeriodMillis));
-		if (reason == null) {
-			myFirstSkippedPass = null;
-			return false;
-		}
-
-		if (myFirstSkippedPass == null) {
-			myFirstSkippedPass = now;
-		}
-		if (Duration.between(myFirstSkippedPass, now).compareTo(MAX_PASS_DEFERRAL) >= 0) {
-			ourLog.warn(
-					"Starting pre-expansion jobs although {}, because passes have been skipped since {}",
-					reason,
-					myFirstSkippedPass);
-			myFirstSkippedPass = null;
-			return false;
-		}
-
-		ourLog.info("Not starting pre-expansion jobs yet, because {}", reason);
-		return true;
-	}
-
-	/**
-	 * @return why terminology is changing, or {@literal null} if it has not changed since the given time
+	 * @return why terminology is still changing, or {@literal null} if it has been left unchanged for the quiet
+	 * period, so that no job is started for a ValueSet that a package install or terminology upload is still
+	 * resetting
 	 */
 	@Nullable
-	private String findTerminologyChange(Instant theQuietSince) {
+	private String findTerminologyChange() {
+		if (myQuietPeriod.isZero()) {
+			return null;
+		}
+
+		Instant quietSince = myClock.instant().minus(myQuietPeriod);
 		Date lastCodeSystemUpdate = myTxService
 				.withSystemRequestOnDefaultPartition()
 				.readOnly()
 				.execute(() -> myResourceTableDao.findLastUpdatedOfType("CodeSystem"));
-		if (lastCodeSystemUpdate != null && lastCodeSystemUpdate.toInstant().isAfter(theQuietSince)) {
+		if (lastCodeSystemUpdate != null && lastCodeSystemUpdate.toInstant().isAfter(quietSince)) {
 			return "a CodeSystem was stored at " + lastCodeSystemUpdate.toInstant();
 		}
 
@@ -196,16 +161,13 @@ public class TermValueSetPreExpansionSchedulingSvcImpl
 		return null;
 	}
 
-	/**
-	 * A job names its ValueSet by ID or by URL and version, and its parameters validator fills in the URL and version
-	 * of one named by ID before the job is stored, so every stored job has a URL.
-	 */
 	private Set<UrlAndVersion> findValueSetsWithPreExpansionJobNotEnded() {
 		Set<UrlAndVersion> retVal = new HashSet<>();
 		for (int pageIndex = 0; ; pageIndex++) {
 			List<JobInstance> instances = myJobCoordinator.getInstancesbyJobDefinitionIdAndEndedStatus(
 					PreExpandValueSetJobAppCtx.JOB_ID_PRE_EXPAND_VALUESET, false, PAGE_SIZE, pageIndex);
 			for (JobInstance instance : instances) {
+				// A job started by ID has its URL and version filled in by its parameters validator
 				PreExpandValueSetParameters parameters = instance.getParameters(PreExpandValueSetParameters.class);
 				retVal.add(UrlAndVersion.of(parameters.getUrl(), parameters.getVersion()));
 			}
@@ -215,7 +177,7 @@ public class TermValueSetPreExpansionSchedulingSvcImpl
 		}
 	}
 
-	private List<PreExpansionTarget> findValueSetsToPreExpand(Set<UrlAndVersion> theValueSetsToSkip, int theMaxCount) {
+	private List<PreExpansionTarget> findValueSetsToPreExpand(Set<UrlAndVersion> theValueSetsToSkip) {
 		return myTxService.withSystemRequestOnDefaultPartition().readOnly().execute(() -> {
 			List<PreExpansionTarget> retVal = new ArrayList<>();
 			Slice<TermValueSet> page;
@@ -224,7 +186,7 @@ public class TermValueSetPreExpansionSchedulingSvcImpl
 				page = myTermValueSetDao.findNotStagingByExpansionStatus(
 						PageRequest.of(pageIndex++, PAGE_SIZE), TermValueSetPreExpansionStatusEnum.NOT_EXPANDED);
 				for (TermValueSet valueSet : page) {
-					if (retVal.size() == theMaxCount) {
+					if (retVal.size() == myMaxJobsStartedPerPass) {
 						return retVal;
 					}
 					if (!theValueSetsToSkip.contains(UrlAndVersion.of(valueSet.getUrl(), valueSet.getVersion()))) {
@@ -245,9 +207,7 @@ public class TermValueSetPreExpansionSchedulingSvcImpl
 	}
 
 	/**
-	 * Started by ID with a system request on the ValueSet's partition, as a ValueSet store starts its job.
-	 *
-	 * @return {@literal true} if the job was started
+	 * Starts the job as storing the ValueSet does: by ID, with a system request on the ValueSet's partition.
 	 */
 	private boolean startPreExpansionJob(PreExpansionTarget theTarget) {
 		PreExpandValueSetParameters parameters = new PreExpandValueSetParameters();
@@ -277,13 +237,22 @@ public class TermValueSetPreExpansionSchedulingSvcImpl
 		}
 	}
 
+	@VisibleForTesting
+	public void setMaxJobsStartedPerPassForUnitTest(int theMaxJobsStartedPerPass) {
+		myMaxJobsStartedPerPass = theMaxJobsStartedPerPass;
+	}
+
 	/**
-	 * Sets the clock the quiet period is measured with, and forgets the passes skipped so far.
+	 * {@link Duration#ZERO} starts jobs whatever terminology is doing.
 	 */
 	@VisibleForTesting
-	public synchronized void setClockForUnitTest(@Nonnull Clock theClock) {
+	public void setQuietPeriodForUnitTest(@Nonnull Duration theQuietPeriod) {
+		myQuietPeriod = theQuietPeriod;
+	}
+
+	@VisibleForTesting
+	public void setClockForUnitTest(@Nonnull Clock theClock) {
 		myClock = theClock;
-		myFirstSkippedPass = null;
 	}
 
 	@Override
@@ -291,13 +260,9 @@ public class TermValueSetPreExpansionSchedulingSvcImpl
 		ScheduledJobDefinition jobDefinition = new ScheduledJobDefinition();
 		jobDefinition.setId(PreExpandNotExpandedValueSetsJob.class.getName());
 		jobDefinition.setJobClass(PreExpandNotExpandedValueSetsJob.class);
-		theSchedulerService.scheduleClusteredJob(
-				myStorageSettings.getPreExpandValueSetsPassIntervalMillis(), jobDefinition);
+		theSchedulerService.scheduleClusteredJob(PASS_INTERVAL_MILLIS, jobDefinition);
 	}
 
-	/**
-	 * Calls {@link ITermValueSetPreExpansionSchedulingSvc#startPreExpansionJobsForNotExpandedValueSets()}.
-	 */
 	public static class PreExpandNotExpandedValueSetsJob implements HapiJob {
 		@Autowired
 		private ITermValueSetPreExpansionSchedulingSvc mySchedulingSvc;

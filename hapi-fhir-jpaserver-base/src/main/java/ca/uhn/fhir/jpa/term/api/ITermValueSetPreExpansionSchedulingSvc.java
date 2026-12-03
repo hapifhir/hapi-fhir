@@ -22,25 +22,19 @@ package ca.uhn.fhir.jpa.term.api;
 import ca.uhn.fhir.jpa.entity.TermValueSetPreExpansionStatusEnum;
 
 /**
- * Starts the pre-expansion jobs that nothing else starts. Storing a ValueSet starts its own job, but storing a
- * CodeSystem only resets the expansions of the ValueSets that use it to
- * {@link TermValueSetPreExpansionStatusEnum#NOT_EXPANDED}. A clustered scheduled job calls this service every
- * {@link ca.uhn.fhir.jpa.api.config.JpaStorageSettings#getPreExpandValueSetsPassIntervalMillis()}.
+ * Starts pre-expansion jobs for the ValueSets a CodeSystem store has reset to
+ * {@link TermValueSetPreExpansionStatusEnum#NOT_EXPANDED}, since that store does not start them. A clustered
+ * scheduled job calls it every minute.
  */
 // Created by Claude Opus 5.5
 public interface ITermValueSetPreExpansionSchedulingSvc {
 
 	/**
-	 * Starts a pre-expansion job for each ValueSet that is {@link TermValueSetPreExpansionStatusEnum#NOT_EXPANDED}
-	 * and has no pre-expansion job that has not ended, oldest first, up to
-	 * {@link ca.uhn.fhir.jpa.api.config.JpaStorageSettings#getPreExpandValueSetsMaxJobsStartedPerPass()}. Each job
-	 * is started on the partition of its ValueSet. Staging versions, the copies a running job writes to, are never
-	 * pre-expanded themselves. Does nothing unless
-	 * {@link ca.uhn.fhir.jpa.api.config.JpaStorageSettings#isPreExpandValueSets()} and
-	 * {@link ca.uhn.fhir.jpa.api.config.JpaStorageSettings#isEnableTaskPreExpandValueSets()} are enabled.
-	 * <p>
-	 * A ValueSet whose job cannot be started is logged and left for the next pass.
-	 * </p>
+	 * Starts a pre-expansion job, on the ValueSet's partition, for each
+	 * {@link TermValueSetPreExpansionStatusEnum#NOT_EXPANDED NOT_EXPANDED} ValueSet that has no job that has not
+	 * ended, oldest first and at most 50. Starts none unless pre-expansion and its task are enabled, nor while a
+	 * CodeSystem was stored within the last two minutes or a terminology upload job is running. A job that cannot be
+	 * started is logged and left for the next call.
 	 *
 	 * @return the number of jobs started
 	 */

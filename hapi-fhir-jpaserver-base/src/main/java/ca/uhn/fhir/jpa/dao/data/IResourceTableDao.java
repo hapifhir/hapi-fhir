@@ -61,10 +61,8 @@ public interface IResourceTableDao
 	List<Map<?, ?>> getResourceCounts();
 
 	/**
-	 * Returns when a resource of the given type was last created, updated or deleted.
-	 *
-	 * @param theResourceType the resource type, such as {@literal CodeSystem}
-	 * @return the latest update time of a resource of that type, or {@literal null} if there is none
+	 * @return when a resource of the given type was last created, updated or deleted, or {@literal null} if there is
+	 * none
 	 */
 	// Created by Claude Opus 5.5
 	@Nullable

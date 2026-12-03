@@ -66,19 +66,15 @@ job depends on which resource changed:
   `CodeSystem`'s codes.
 - **Calling [`$invalidate-expansion`](#invalidate-expansion)** on a `ValueSet` explicitly queues a
   pre-expansion job for it, regardless of its current status.
-- <a id="scheduled-pre-expansion"></a>**The scheduled pre-expansion** queues a pre-expansion job for each `ValueSet`
-  that is `NOT_EXPANDED` and has no pre-expansion job queued or running: one reset by a `CodeSystem` change, or one
-  stored while pre-expansion was disabled. It runs on one server of a cluster at a time, every minute by default
-  (`JpaStorageSettings#setPreExpandValueSetsPassIntervalMillis`), and queues at most 50 jobs each time
-  (`JpaStorageSettings#setPreExpandValueSetsMaxJobsStartedPerPass`), oldest ValueSets first. It does not retry a
-  `FAILED_TO_EXPAND` `ValueSet`: that one is queued again once a `CodeSystem` it includes is stored, it is updated, or
-  `$invalidate-expansion` is called on it.
+- <a id="scheduled-pre-expansion"></a>**The scheduled pre-expansion** runs every minute, on one server of a cluster
+  at a time. It queues a pre-expansion job for each `NOT_EXPANDED` `ValueSet` that has none queued or running, such
+  as one reset by a `CodeSystem` change or stored while pre-expansion was disabled: at most 50 each minute, oldest
+  first. It does not retry a `FAILED_TO_EXPAND` `ValueSet`; storing a `CodeSystem` it includes, updating it or
+  calling `$invalidate-expansion` on it does.
 
-  It waits while terminology is changing, so that a package install or a terminology upload does not get jobs for
-  ValueSets it is still resetting or replacing: it queues nothing while a `CodeSystem` was stored within the last
-  two minutes (`JpaStorageSettings#setPreExpandValueSetsQuietPeriodMillis`; `0` turns the wait off), or while a
-  terminology upload job has not ended. If terminology keeps changing, it queues jobs anyway once it has waited
-  30 minutes.
+  It queues nothing while terminology is changing, so that a package install or terminology upload does not get
+  jobs for ValueSets it is still resetting: within two minutes of a `CodeSystem` being stored, or while a
+  terminology upload job is running.
 
 Whichever way it is queued, the job performs the same steps:
 

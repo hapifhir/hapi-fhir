@@ -35,7 +35,6 @@ import jakarta.annotation.Nullable;
 import org.hl7.fhir.r4.model.CodeSystem;
 import org.hl7.fhir.r4.model.Enumerations;
 import org.hl7.fhir.r4.model.ValueSet;
-import org.apache.commons.lang3.time.DateUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -44,20 +43,16 @@ import org.springframework.beans.factory.annotation.Autowired;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetJobAppCtx.JOB_ID_PRE_EXPAND_VALUESET;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Covers {@link ITermValueSetPreExpansionSchedulingSvc}: which ValueSets a scheduled pass starts a pre-expansion
- * job for. Storing a CodeSystem only resets the ValueSets that use it to
- * {@link TermValueSetPreExpansionStatusEnum#NOT_EXPANDED} (see {@link TermValueSetPreExpansionLifecycleR4Test}),
- * so these passes are what expands them again. The scheduler is disabled in tests, so each test runs the pass itself.
+ * Tests which ValueSets a pass of {@link ITermValueSetPreExpansionSchedulingSvc} starts a pre-expansion job for. The
+ * scheduler is off in tests, so each test runs the pass itself.
  */
 // Created by Claude Opus 5.5
 class TermValueSetPreExpansionSchedulingR4Test extends BaseTermR4Test {
@@ -70,7 +65,7 @@ class TermValueSetPreExpansionSchedulingR4Test extends BaseTermR4Test {
 	 */
 	@BeforeEach
 	void turnOffTheQuietPeriod() {
-		myStorageSettings.setPreExpandValueSetsQuietPeriodMillis(0);
+		schedulingSvcImpl().setQuietPeriodForUnitTest(Duration.ZERO);
 	}
 
 	@AfterEach
@@ -78,8 +73,8 @@ class TermValueSetPreExpansionSchedulingR4Test extends BaseTermR4Test {
 		JpaStorageSettings defaults = new JpaStorageSettings();
 		myStorageSettings.setPreExpandValueSets(defaults.isPreExpandValueSets());
 		myStorageSettings.setEnableTaskPreExpandValueSets(true);
-		myStorageSettings.setPreExpandValueSetsMaxJobsStartedPerPass(defaults.getPreExpandValueSetsMaxJobsStartedPerPass());
-		myStorageSettings.setPreExpandValueSetsQuietPeriodMillis(defaults.getPreExpandValueSetsQuietPeriodMillis());
+		schedulingSvcImpl().setMaxJobsStartedPerPassForUnitTest(TermValueSetPreExpansionSchedulingSvcImpl.MAX_JOBS_STARTED_PER_PASS);
+		schedulingSvcImpl().setQuietPeriodForUnitTest(TermValueSetPreExpansionSchedulingSvcImpl.QUIET_PERIOD);
 		schedulingSvcImpl().setClockForUnitTest(Clock.systemUTC());
 		myBatch2JobHelper.enableMaintenanceRunner(true);
 	}
@@ -200,7 +195,7 @@ class TermValueSetPreExpansionSchedulingR4Test extends BaseTermR4Test {
 	@Test
 	void startPreExpansionJobs_moreValueSetsThanTheMaximum_startsTheMaximumOldestFirst() {
 		myStorageSettings.setPreExpandValueSets(true);
-		myStorageSettings.setPreExpandValueSetsMaxJobsStartedPerPass(2);
+		schedulingSvcImpl().setMaxJobsStartedPerPassForUnitTest(2);
 		myCodeSystemDao.create(newCodeSystemHolding(CS_URL, "A"), mySrd);
 		myBatch2JobHelper.awaitNoJobsRunning();
 
@@ -315,7 +310,7 @@ class TermValueSetPreExpansionSchedulingR4Test extends BaseTermR4Test {
 
 		// Given a ValueSet reset by a CodeSystem update, and a quiet period of two minutes
 		givenValueSetResetByACodeSystemUpdate();
-		myStorageSettings.setPreExpandValueSetsQuietPeriodMillis(2 * DateUtils.MILLIS_PER_MINUTE);
+		schedulingSvcImpl().setQuietPeriodForUnitTest(TermValueSetPreExpansionSchedulingSvcImpl.QUIET_PERIOD);
 		Instant now = Instant.now();
 
 		// When a pass runs now, and another three minutes later
@@ -336,8 +331,7 @@ class TermValueSetPreExpansionSchedulingR4Test extends BaseTermR4Test {
 
 		// Given a ValueSet that needs a job, no CodeSystem stored within the quiet period, and an import job not ended
 		givenValueSetStoredWithoutAJob();
-		myStorageSettings.setPreExpandValueSetsQuietPeriodMillis(2 * DateUtils.MILLIS_PER_MINUTE);
-		myStorageSettings.setPreExpandValueSetsQuietPeriodMillis(2 * DateUtils.MILLIS_PER_MINUTE);
+		schedulingSvcImpl().setQuietPeriodForUnitTest(TermValueSetPreExpansionSchedulingSvcImpl.QUIET_PERIOD);
 		setClock(Instant.now().plus(Duration.ofMinutes(3)));
 		myBatch2JobHelper.enableMaintenanceRunner(false);
 		String importJobId = storeImportJobNotEnded();
@@ -353,54 +347,6 @@ class TermValueSetPreExpansionSchedulingR4Test extends BaseTermR4Test {
 		// Then it starts no job
 		assertThat(started).isZero();
 		assertThat(preExpansionJobs()).isEmpty();
-	}
-
-	/**
-	 * Terminology that keeps changing must not hold back pre-expansion for ever: once passes have been skipped for
-	 * 30 minutes, the next one runs.
-	 */
-	@Test
-	void startPreExpansionJobs_terminologyChangingForLongerThanTheMaximumDeferral_startsJobsAnyway() {
-		myStorageSettings.setPreExpandValueSets(true);
-
-		// Given a ValueSet that needs a job, while an import job has not ended
-		givenValueSetStoredWithoutAJob();
-		myStorageSettings.setPreExpandValueSetsQuietPeriodMillis(2 * DateUtils.MILLIS_PER_MINUTE);
-		myStorageSettings.setPreExpandValueSetsQuietPeriodMillis(2 * DateUtils.MILLIS_PER_MINUTE);
-		myBatch2JobHelper.enableMaintenanceRunner(false);
-		String importJobId = storeImportJobNotEnded();
-		Instant firstPass = Instant.now();
-		AtomicReference<Instant> now = new AtomicReference<>(firstPass);
-		schedulingSvcImpl().setClockForUnitTest(new Clock() {
-			@Override
-			public ZoneId getZone() {
-				return ZoneOffset.UTC;
-			}
-
-			@Override
-			public Clock withZone(ZoneId theZone) {
-				throw new UnsupportedOperationException();
-			}
-
-			@Override
-			public Instant instant() {
-				return now.get();
-			}
-		});
-
-		// When passes run at the start, after 29 minutes and after 31 minutes
-		List<Integer> started = new ArrayList<>();
-		try {
-			for (Duration elapsed : List.of(Duration.ZERO, Duration.ofMinutes(29), Duration.ofMinutes(31))) {
-				now.set(firstPass.plus(elapsed));
-				started.add(mySchedulingSvc.startPreExpansionJobsForNotExpandedValueSets());
-			}
-		} finally {
-			runInTransaction(() -> myJobPersistence.deleteInstanceAndChunks(importJobId));
-		}
-
-		// Then only the last one starts a job
-		assertThat(started).containsExactly(0, 0, 1);
 	}
 
 	private void givenValueSetResetByACodeSystemUpdate() {

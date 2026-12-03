@@ -44,6 +44,7 @@ import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import ca.uhn.fhir.jpa.term.api.ITermCodeSystemStorageSvc;
 import ca.uhn.fhir.jpa.term.api.ITermDeferredStorageSvc;
 import ca.uhn.fhir.jpa.term.api.ITermReadSvc;
+import ca.uhn.fhir.jpa.term.TermValueSetPreExpansionSchedulingSvcImpl;
 import ca.uhn.fhir.jpa.term.api.ITermValueSetPreExpansionSchedulingSvc;
 import ca.uhn.fhir.jpa.test.Batch2JobHelper;
 import ca.uhn.fhir.jpa.test.util.ComboSearchParameterTestHelper;
@@ -111,6 +112,7 @@ import org.mockito.Mock;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Propagation;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -253,8 +255,8 @@ abstract class TestDefinitions implements ITestDataBuilder {
 			JpaStorageSettings defaults = new JpaStorageSettings();
 			myStorageSettings.setTagStorageMode(defaults.getTagStorageMode());
 			myStorageSettings.setIndexOnContainedResources(defaults.isIndexOnContainedResources());
-			myStorageSettings.setPreExpandValueSetsQuietPeriodMillis(defaults.getPreExpandValueSetsQuietPeriodMillis());
 		}
+		schedulingSvcImpl().setQuietPeriodForUnitTest(TermValueSetPreExpansionSchedulingSvcImpl.QUIET_PERIOD);
 		{
 			PartitionSettings defaults = new PartitionSettings();
 			myPartitionSettings.setConditionalCreateDuplicateIdentifiersEnabled(defaults.isConditionalCreateDuplicateIdentifiersEnabled());
@@ -2247,15 +2249,14 @@ abstract class TestDefinitions implements ITestDataBuilder {
 
 
 	/**
-	 * The scheduled pre-expansion finds a NOT_EXPANDED ValueSet and starts its job on the ValueSet's partition, which
-	 * for a ValueSet, a resource that cannot be partitioned, is the default one.
+	 * ValueSets cannot be partitioned, so the job is started on the default partition.
 	 */
 	// Created by Claude Opus 5.5
 	@Test
 	void testScheduledPreExpansion_valueSetNotExpanded_startsItsJobOnItsPartitionAndExpandsIt() {
 		// Setup: the quiet period is off, as the CodeSystem is stored right before the pass
 		myStorageSettings.setPreExpandValueSets(true);
-		myStorageSettings.setPreExpandValueSetsQuietPeriodMillis(0);
+		schedulingSvcImpl().setQuietPeriodForUnitTest(Duration.ZERO);
 		myStorageSettings.setEnableTaskPreExpandValueSets(false);
 		CodeSystem cs = new CodeSystem();
 		cs.setUrl("http://cs");
@@ -2292,6 +2293,10 @@ abstract class TestDefinitions implements ITestDataBuilder {
 		TermValueSetPreExpansionStatusEnum status = runInTransaction(() ->
 			myTermValueSetDao.findTermValueSetByUrlAndNullVersion("http://vs").orElseThrow().getExpansionStatus());
 		assertThat(status).isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED);
+	}
+
+	private TermValueSetPreExpansionSchedulingSvcImpl schedulingSvcImpl() {
+		return (TermValueSetPreExpansionSchedulingSvcImpl) myTermValueSetPreExpansionSchedulingSvc;
 	}
 
 	@Test
