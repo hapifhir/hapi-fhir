@@ -37,6 +37,7 @@ public interface IResourceModifiedDao
 		extends JpaRepository<ResourceModifiedEntity, PersistedResourceModifiedMessageEntityPK>,
 				IHapiFhirJpaRepository {
 
+	@Deprecated(since = "9.2.0")
 	@Query("SELECT r FROM ResourceModifiedEntity r ORDER BY r.myCreatedTime ASC")
 	Page<IPersistedResourceModifiedMessage> findAllOrderedByCreatedTime(Pageable thePage);
 
