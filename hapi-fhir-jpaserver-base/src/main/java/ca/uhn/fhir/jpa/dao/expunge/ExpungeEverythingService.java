@@ -181,7 +181,7 @@ public class ExpungeEverythingService implements IExpungeEverythingService {
 		if (myPartitionSettings.isPartitioningEnabled()
 				&& myPartitionSettings.isAllPartitionSearchSupported()
 				&& !theRequestPartitionId.isAllPartitions()) {
-			throw new InvalidRequestException(Msg.code(3084)
+			throw new InvalidRequestException(Msg.code(3091)
 					+ "With partitioning enabled, expungeEverything requires a request for all partitions, "
 					+ "for example [base]/_ALL/$expunge. Requested partition: " + theRequestPartitionId);
 		}
