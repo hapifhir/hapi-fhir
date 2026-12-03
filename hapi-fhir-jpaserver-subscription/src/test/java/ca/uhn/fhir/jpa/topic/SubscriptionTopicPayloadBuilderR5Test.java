@@ -4,6 +4,7 @@ import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.subscription.match.registry.ActiveSubscription;
 import ca.uhn.fhir.jpa.subscription.model.CanonicalSubscription;
+import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.RestOperationTypeEnum;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.util.BundleUtil;
@@ -191,19 +192,29 @@ class SubscriptionTopicPayloadBuilderR5Test {
         myCanonicalSubscription.setPartitionId(3);
 
         SystemRequestDetails request = SubscriptionTopicPayloadBuilder.buildIncludeRequestDetails(
-                myCanonicalSubscription, RequestPartitionId.fromPartitionIds(3, 5));
+                myCanonicalSubscription, myEncounter, RequestPartitionId.fromPartitionIds(3, 5));
 
-        assertEquals(RequestPartitionId.fromPartitionId(3), request.getRequestPartitionId());
+        assertThat(request.getRequestPartitionId()).isEqualTo(RequestPartitionId.fromPartitionId(3));
     }
 
     @Test
-    void includeRequest_dispatchPartitionUnknown_readsAllPartitions() {
+    void includeRequest_dispatchPartitionGivenByName_readsSubscriptionPartition() {
+        myCanonicalSubscription.setPartitionId(3);
+
+        SystemRequestDetails request = SubscriptionTopicPayloadBuilder.buildIncludeRequestDetails(
+                myCanonicalSubscription, myEncounter, RequestPartitionId.fromPartitionNames("PART-5"));
+
+        assertThat(request.getRequestPartitionId()).isEqualTo(RequestPartitionId.fromPartitionId(3));
+    }
+
+    @Test
+    void includeRequest_dispatchPartitionUnknown_readsSubscriptionPartition() {
         myCanonicalSubscription.setPartitionId(3);
 
         SystemRequestDetails request =
-                SubscriptionTopicPayloadBuilder.buildIncludeRequestDetails(myCanonicalSubscription, null);
+                SubscriptionTopicPayloadBuilder.buildIncludeRequestDetails(myCanonicalSubscription, myEncounter, null);
 
-        assertThat(request.getRequestPartitionId().isAllPartitions()).isTrue();
+        assertThat(request.getRequestPartitionId()).isEqualTo(RequestPartitionId.fromPartitionId(3));
     }
 
     @Test
@@ -212,18 +223,41 @@ class SubscriptionTopicPayloadBuilderR5Test {
         myCanonicalSubscription.setCrossPartitionEnabled(true);
 
         SystemRequestDetails request = SubscriptionTopicPayloadBuilder.buildIncludeRequestDetails(
-                myCanonicalSubscription, RequestPartitionId.fromPartitionId(5));
+                myCanonicalSubscription, myEncounter, RequestPartitionId.fromPartitionId(5));
 
-        assertEquals(RequestPartitionId.fromPartitionId(5), request.getRequestPartitionId());
+        assertThat(request.getRequestPartitionId()).isEqualTo(RequestPartitionId.fromPartitionId(5));
     }
 
     @Test
-    void includeRequest_crossPartitionSubscription_dispatchPartitionUnknown_readsAllPartitions() {
+    void includeRequest_crossPartitionSubscription_dispatchPartitionGivenByName_readsNamedPartition() {
         myCanonicalSubscription.setPartitionId(3);
         myCanonicalSubscription.setCrossPartitionEnabled(true);
 
         SystemRequestDetails request = SubscriptionTopicPayloadBuilder.buildIncludeRequestDetails(
-                myCanonicalSubscription, RequestPartitionId.fromPartitionNames("PART-5"));
+                myCanonicalSubscription, myEncounter, RequestPartitionId.fromPartitionNames("PART-5"));
+
+        assertThat(request.getRequestPartitionId()).isEqualTo(RequestPartitionId.fromPartitionNames("PART-5"));
+    }
+
+    @Test
+    void includeRequest_crossPartitionSubscription_dispatchPartitionUnknown_readsResourcePartition() {
+        myCanonicalSubscription.setPartitionId(3);
+        myCanonicalSubscription.setCrossPartitionEnabled(true);
+        myEncounter.setUserData(Constants.RESOURCE_PARTITION_ID, RequestPartitionId.fromPartitionId(5));
+
+        SystemRequestDetails request =
+                SubscriptionTopicPayloadBuilder.buildIncludeRequestDetails(myCanonicalSubscription, myEncounter, null);
+
+        assertThat(request.getRequestPartitionId()).isEqualTo(RequestPartitionId.fromPartitionId(5));
+    }
+
+    @Test
+    void includeRequest_crossPartitionSubscription_partitionUnknown_readsAllPartitions() {
+        myCanonicalSubscription.setPartitionId(3);
+        myCanonicalSubscription.setCrossPartitionEnabled(true);
+
+        SystemRequestDetails request =
+                SubscriptionTopicPayloadBuilder.buildIncludeRequestDetails(myCanonicalSubscription, myEncounter, null);
 
         assertThat(request.getRequestPartitionId().isAllPartitions()).isTrue();
     }

@@ -31,6 +31,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -373,6 +374,24 @@ public class PartitioningIncludeR4Test extends BaseJpaR4Test {
 		map.addInclude(new Include("Observation:subject"));
 
 		assertThat(searchIds(myObservationDao, map)).contains(unqualified(patientDefault));
+	}
+
+	@Test
+	void include_defaultPartitionPermittedByNullName_isKept() {
+		allowCrossPartitionReferences();
+		myCaller.targets(RequestPartitionId.defaultPartition(myPartitionSettings));
+		IIdType patientDefault = myPatientDao.create(new Patient(), mySrd).getId();
+		IIdType patientC = createPatientIn(PART_C_ID);
+		createObservationIn(PART_A_ID, patientDefault);
+		createObservationIn(PART_A_ID, patientC);
+
+		callerTargets(PART_A_ID).permitted(RequestPartitionId.fromPartitionNames(Arrays.asList(PART_A, null)));
+		SearchParameterMap map = SearchParameterMap.newSynchronous();
+		map.addInclude(new Include("Observation:subject"));
+
+		assertThat(searchIds(myObservationDao, map))
+				.contains(unqualified(patientDefault))
+				.doesNotContain(unqualified(patientC));
 	}
 
 	@Test

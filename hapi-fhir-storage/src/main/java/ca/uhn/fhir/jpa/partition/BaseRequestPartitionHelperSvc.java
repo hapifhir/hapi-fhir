@@ -383,6 +383,10 @@ public abstract class BaseRequestPartitionHelperSvc implements IRequestPartition
 		List<String> names = thePermitted.getPartitionNames();
 		if (names != null && !myPartitionSettings.isUnnamedPartitionMode()) {
 			for (String name : names) {
+				if (name == null) {
+					partitionIds.add(null);
+					continue;
+				}
 				try {
 					partitionIds.addAll(validateAndNormalizePartitionNames(RequestPartitionId.fromPartitionName(name))
 							.getPartitionIds());

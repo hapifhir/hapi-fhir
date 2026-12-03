@@ -7,4 +7,5 @@ title: "With partitioning enabled, `_include` and `_revinclude` could return res
   a request may read, and included resources now come only from those partitions and the partition the search
   itself read. When no interceptor implements it, or the request uses `SystemRequestDetails`, included resources
   are not limited, as before. Subscription topic notifications now load their included resources from the
-  partition the triggering resource was dispatched from, rather than from every partition."
+  subscription's partition, or for a cross-partition subscription from the partition the triggering resource came
+  from, rather than from every partition."

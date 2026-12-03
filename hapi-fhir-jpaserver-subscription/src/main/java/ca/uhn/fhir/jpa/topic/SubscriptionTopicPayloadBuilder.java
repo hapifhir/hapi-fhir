@@ -34,6 +34,7 @@ import ca.uhn.fhir.jpa.topic.status.INotificationStatusBuilder;
 import ca.uhn.fhir.jpa.topic.status.R4BNotificationStatusBuilder;
 import ca.uhn.fhir.jpa.topic.status.R4NotificationStatusBuilder;
 import ca.uhn.fhir.jpa.topic.status.R5NotificationStatusBuilder;
+import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.RestOperationTypeEnum;
 import ca.uhn.fhir.rest.api.server.IBundleProvider;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
@@ -221,7 +222,7 @@ public class SubscriptionTopicPayloadBuilder {
 			SearchParameterMap map = resourceSearch.getSearchParameterMap();
 			map.setLoadSynchronousUpTo(MAX_INCLUDES);
 			SystemRequestDetails systemRequestDetails =
-					buildIncludeRequestDetails(theSubscription, theResourcePartition);
+					buildIncludeRequestDetails(theSubscription, resource, theResourcePartition);
 			IBundleProvider result = dao.search(map, systemRequestDetails);
 
 			Integer size = result.size();
@@ -242,22 +243,30 @@ public class SubscriptionTopicPayloadBuilder {
 	}
 
 	/**
-	 * The include search matches the triggering resource in the partition it is stored in: the subscription's own
-	 * partition, or for a cross-partition subscription the partition the resource was dispatched from. When that
-	 * partition is unknown it searches every partition. As a system request it is not limited by
-	 * {@link ca.uhn.fhir.interceptor.api.Pointcut#STORAGE_PARTITION_IDENTIFY_PERMITTED_READ}.
+	 * The include search matches the triggering resource in the partition it is stored in. A subscription that is not
+	 * cross-partition only fires for resources in its own partition, so it always reads that partition. A
+	 * cross-partition subscription reads the partition the resource was dispatched from or, when the caller gave none,
+	 * the partition recorded on the resource; when neither is known it searches every partition. As a system request
+	 * it is not limited by {@link ca.uhn.fhir.interceptor.api.Pointcut#STORAGE_PARTITION_IDENTIFY_PERMITTED_READ}.
 	 */
 	@Nonnull
 	static SystemRequestDetails buildIncludeRequestDetails(
-			CanonicalSubscription theSubscription, @Nullable RequestPartitionId theResourcePartition) {
+			CanonicalSubscription theSubscription,
+			IBaseResource theResource,
+			@Nullable RequestPartitionId theDispatchPartition) {
 		SystemRequestDetails systemRequestDetails = new SystemRequestDetails();
-		if (theResourcePartition == null || !theResourcePartition.hasPartitionIds()) {
-			systemRequestDetails.setRequestPartitionId(RequestPartitionId.allPartitions());
-		} else if (theSubscription.isCrossPartitionEnabled()) {
-			systemRequestDetails.setRequestPartitionId(theResourcePartition);
-		} else {
+		if (!theSubscription.isCrossPartitionEnabled()) {
 			systemRequestDetails.setRequestPartitionId(
 					RequestPartitionId.fromPartitionId(theSubscription.getRequestPartitionId()));
+			return systemRequestDetails;
+		}
+		RequestPartitionId resourcePartition = theDispatchPartition != null
+				? theDispatchPartition
+				: (RequestPartitionId) theResource.getUserData(Constants.RESOURCE_PARTITION_ID);
+		if (resourcePartition == null || resourcePartition.isAllPartitions()) {
+			systemRequestDetails.setRequestPartitionId(RequestPartitionId.allPartitions());
+		} else {
+			systemRequestDetails.setRequestPartitionId(resourcePartition);
 		}
 		return systemRequestDetails;
 	}
