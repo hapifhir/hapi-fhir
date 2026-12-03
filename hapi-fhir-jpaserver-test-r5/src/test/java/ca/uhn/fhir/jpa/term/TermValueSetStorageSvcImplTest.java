@@ -1048,6 +1048,52 @@ public class TermValueSetStorageSvcImplTest extends BaseJpaR5Test {
 		}
 	}
 
+	/**
+	 * Activation locks the staging version and then the live one. Storing the ValueSet deletes both, and must take them
+	 * in the same order, or each waits for the other.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void storeTermValueSet_activationHoldsTheStagingVersion_waitsForTheActivationInsteadOfDeadlocking() throws Exception {
+		// Setup
+		disablePreExpansionOnStore();
+		createValueSetResource("1.0");
+		String stagingVersion = mySvc.startStagingVersion(VS_URI, "1.0", "job-instance-1");
+
+		CountDownLatch stagingVersionLocked = new CountDownLatch(1);
+		CountDownLatch lockLiveVersion = new CountDownLatch(1);
+		ExecutorService executor = Executors.newFixedThreadPool(2);
+		try {
+			Future<?> activation = executor.submit(() -> runInTransaction(() -> {
+				TermValueSet stagingValueSet = myTermValueSetDao.findTermValueSetByUrlAndVersion(VS_URI, stagingVersion).orElseThrow();
+				myEntityManager.lock(stagingValueSet, LockModeType.PESSIMISTIC_WRITE);
+				stagingVersionLocked.countDown();
+				awaitUninterruptibly(lockLiveVersion);
+				TermValueSet liveValueSet = myTermValueSetDao.findTermValueSetByUrlAndVersion(VS_URI, "1.0").orElseThrow();
+				myEntityManager.lock(liveValueSet, LockModeType.PESSIMISTIC_WRITE);
+			}));
+			assertThat(stagingVersionLocked.await(30, TimeUnit.SECONDS)).isTrue();
+
+			// Test
+			Future<?> store = executor.submit(() -> createValueSetResource("1.0", "Stored during activation"));
+			awaitACallWaitingForTheOpenTransaction();
+			lockLiveVersion.countDown();
+			activation.get(30, TimeUnit.SECONDS);
+			store.get(30, TimeUnit.SECONDS);
+
+			// Verify
+			runInTransaction(() -> assertThat(myTermValueSetDao.findAll())
+				.singleElement()
+				.satisfies(valueSet -> {
+					assertThat(valueSet.getVersion()).isEqualTo("1.0");
+					assertThat(valueSet.getName()).isEqualTo("Stored during activation");
+				}));
+		} finally {
+			lockLiveVersion.countDown();
+			executor.shutdownNow();
+		}
+	}
+
 	@ParameterizedTest
 	@ValueSource(strings = {"1.0", ""})
 	void startCleanupOfAbandonedStagingVersions_expandedValueSetWithAbandonedStagingVersion_dropsOnlyTheStagingVersion(String theVersion) {
@@ -1353,11 +1399,15 @@ public class TermValueSetStorageSvcImplTest extends BaseJpaR5Test {
 
 
 	private void createValueSetResource(String version) {
+		createValueSetResource(version, THE_VALUE_SET_NAME);
+	}
+
+	private void createValueSetResource(String version, String theName) {
 		org.hl7.fhir.r5.model.ValueSet vs = new org.hl7.fhir.r5.model.ValueSet();
 		vs.setId(VS_ID);
 		vs.setUrl(VS_URI);
 		vs.setVersion(version);
-		vs.setName(THE_VALUE_SET_NAME);
+		vs.setName(theName);
 		myValueSetDao.update(vs, newSrd());
 	}
 

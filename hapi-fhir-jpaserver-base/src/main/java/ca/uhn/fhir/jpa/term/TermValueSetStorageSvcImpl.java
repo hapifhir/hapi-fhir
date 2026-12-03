@@ -101,6 +101,13 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 	private static final Logger ourLog = LoggerFactory.getLogger(TermValueSetStorageSvcImpl.class);
 	private static final int RUNNING_JOBS_PAGE_SIZE = 100;
 
+	/**
+	 * The order in which every path that writes several TermValueSet rows locks them, so that two such paths cannot
+	 * deadlock. Staging versions come first, as activateStagingVersion locks its staging version before the live one.
+	 */
+	private static final Comparator<TermValueSet> LOCK_ORDER =
+			Comparator.comparing(TermValueSet::isStagingVersion).reversed().thenComparing(TermValueSet::getId);
+
 	@Autowired
 	private JpaStorageSettings myStorageSettings;
 
@@ -774,7 +781,9 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 		HapiTransactionService.requireTransaction();
 
 		// Get existing entity so it can be deleted.
-		List<TermValueSet> termValueSets = myTermValueSetDao.findByResourcePid(theResourceTable.getId());
+		List<TermValueSet> termValueSets =
+				new ArrayList<>(myTermValueSetDao.findByResourcePid(theResourceTable.getId()));
+		termValueSets.sort(LOCK_ORDER);
 
 		termValueSets.forEach(this::deleteTermValueSet);
 
@@ -821,13 +830,7 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 				return 0;
 			}
 
-			/*
-			 * Locked in one order, so that this cannot deadlock with activateStagingVersion, which locks a staging
-			 * version before the live one, or with another CodeSystem store that clears some of the same rows.
-			 */
-			affectedValueSets.sort(Comparator.comparing(TermValueSet::isStagingVersion)
-					.reversed()
-					.thenComparing(TermValueSet::getId));
+			affectedValueSets.sort(LOCK_ORDER);
 
 			int invalidated = 0;
 			for (TermValueSet loadedValueSet : affectedValueSets) {
