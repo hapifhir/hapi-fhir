@@ -1,9 +1,6 @@
 ---
 type: fix
 issue: 8775
-title: "Previously, a `ValueSet` whose pre-expansion was reset by a change to a `CodeSystem` it includes stayed
-  `NOT_EXPANDED`, and was expanded in memory on each request, until it was updated or `$invalidate-expansion` was
-  called. A scheduled task now queues a pre-expansion job for each `NOT_EXPANDED` `ValueSet` that has none, every
-  minute, once no `CodeSystem` has been stored for two minutes and no terminology upload is running.
-  A pre-expansion job that fails after such a reset now leaves the `ValueSet` `NOT_EXPANDED`
-  instead of `FAILED_TO_EXPAND`, so that it is queued again."
+title: "Previously, a `ValueSet` left `NOT_EXPANDED`, such as one reset by a `CodeSystem` change, was never
+  pre-expanded again and was expanded in memory on each request instead. This has been fixed. A scheduled task now
+  pre-expands these ValueSets."

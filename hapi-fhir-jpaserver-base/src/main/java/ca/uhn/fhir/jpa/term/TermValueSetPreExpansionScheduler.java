@@ -41,7 +41,6 @@ import ca.uhn.fhir.jpa.model.sched.HapiJob;
 import ca.uhn.fhir.jpa.model.sched.IHasScheduledJobs;
 import ca.uhn.fhir.jpa.model.sched.ISchedulerService;
 import ca.uhn.fhir.jpa.model.sched.ScheduledJobDefinition;
-import ca.uhn.fhir.jpa.term.api.ITermValueSetPreExpansionSchedulingSvc;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import com.google.common.annotations.VisibleForTesting;
 import jakarta.annotation.Nonnull;
@@ -65,13 +64,17 @@ import java.util.Set;
 
 import static org.apache.commons.lang3.StringUtils.defaultIfBlank;
 
+/**
+ * Starts pre-expansion jobs for the ValueSets a CodeSystem store has reset to
+ * {@link TermValueSetPreExpansionStatusEnum#NOT_EXPANDED}, since that store does not start them. A clustered
+ * scheduled job runs it every minute.
+ */
 // Created by Claude Opus 5.5
-public class TermValueSetPreExpansionSchedulingSvcImpl
-		implements ITermValueSetPreExpansionSchedulingSvc, IHasScheduledJobs {
+public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
 	public static final int MAX_JOBS_STARTED_PER_PASS = 50;
 	public static final Duration QUIET_PERIOD = Duration.ofMinutes(2);
 
-	private static final Logger ourLog = LoggerFactory.getLogger(TermValueSetPreExpansionSchedulingSvcImpl.class);
+	private static final Logger ourLog = LoggerFactory.getLogger(TermValueSetPreExpansionScheduler.class);
 	private static final long PASS_INTERVAL_MILLIS = DateUtils.MILLIS_PER_MINUTE;
 	private static final int PAGE_SIZE = 100;
 	private static final List<String> TERMINOLOGY_IMPORT_JOB_IDS = List.of(
@@ -91,7 +94,7 @@ public class TermValueSetPreExpansionSchedulingSvcImpl
 	private Duration myQuietPeriod = QUIET_PERIOD;
 	private Clock myClock = Clock.systemUTC();
 
-	public TermValueSetPreExpansionSchedulingSvcImpl(
+	public TermValueSetPreExpansionScheduler(
 			@Nonnull JpaStorageSettings theStorageSettings,
 			@Nonnull PartitionSettings thePartitionSettings,
 			@Nonnull ITermValueSetDao theTermValueSetDao,
@@ -106,7 +109,15 @@ public class TermValueSetPreExpansionSchedulingSvcImpl
 		myTxService = theTxService;
 	}
 
-	@Override
+	/**
+	 * Starts a pre-expansion job, on the ValueSet's partition, for each
+	 * {@link TermValueSetPreExpansionStatusEnum#NOT_EXPANDED NOT_EXPANDED} ValueSet that has no job that has not
+	 * ended, oldest first and at most {@link #MAX_JOBS_STARTED_PER_PASS}. Starts none unless pre-expansion and its
+	 * task are enabled, nor within {@link #QUIET_PERIOD} of a CodeSystem being stored or while a terminology upload
+	 * job is running. A job that cannot be started is logged and left for the next pass.
+	 *
+	 * @return the number of jobs started
+	 */
 	public int startPreExpansionJobsForNotExpandedValueSets() {
 		if (!myStorageSettings.isPreExpandValueSets() || !myStorageSettings.isEnableTaskPreExpandValueSets()) {
 			return 0;
@@ -207,7 +218,7 @@ public class TermValueSetPreExpansionSchedulingSvcImpl
 	}
 
 	/**
-	 * Starts the job as storing the ValueSet does: by ID, with a system request on the ValueSet's partition.
+	 * Starts the job the way storing the ValueSet does, by ID and with a system request on the ValueSet's partition.
 	 */
 	private boolean startPreExpansionJob(PreExpansionTarget theTarget) {
 		PreExpandValueSetParameters parameters = new PreExpandValueSetParameters();
@@ -226,7 +237,7 @@ public class TermValueSetPreExpansionSchedulingSvcImpl
 					SystemRequestDetails.forRequestPartitionId(theTarget.partitionId()), startRequest);
 			return true;
 		} catch (RuntimeException e) {
-			// One ValueSet must not keep the others from being pre-expanded; the next pass tries it again
+			// One ValueSet must not keep the others from being pre-expanded. The next pass tries it again.
 			ourLog.atWarn()
 					.setMessage("Failed to start the pre-expansion job for ValueSet[url={}, version={}]")
 					.addArgument(theTarget.url())
@@ -265,11 +276,11 @@ public class TermValueSetPreExpansionSchedulingSvcImpl
 
 	public static class PreExpandNotExpandedValueSetsJob implements HapiJob {
 		@Autowired
-		private ITermValueSetPreExpansionSchedulingSvc mySchedulingSvc;
+		private TermValueSetPreExpansionScheduler myScheduler;
 
 		@Override
 		public void execute(@Nullable JobExecutionContext theContext) {
-			mySchedulingSvc.startPreExpansionJobsForNotExpandedValueSets();
+			myScheduler.startPreExpansionJobsForNotExpandedValueSets();
 		}
 	}
 

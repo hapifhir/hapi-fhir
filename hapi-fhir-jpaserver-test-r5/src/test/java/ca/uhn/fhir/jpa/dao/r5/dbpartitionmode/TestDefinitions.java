@@ -44,8 +44,7 @@ import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import ca.uhn.fhir.jpa.term.api.ITermCodeSystemStorageSvc;
 import ca.uhn.fhir.jpa.term.api.ITermDeferredStorageSvc;
 import ca.uhn.fhir.jpa.term.api.ITermReadSvc;
-import ca.uhn.fhir.jpa.term.TermValueSetPreExpansionSchedulingSvcImpl;
-import ca.uhn.fhir.jpa.term.api.ITermValueSetPreExpansionSchedulingSvc;
+import ca.uhn.fhir.jpa.term.TermValueSetPreExpansionScheduler;
 import ca.uhn.fhir.jpa.test.Batch2JobHelper;
 import ca.uhn.fhir.jpa.test.util.ComboSearchParameterTestHelper;
 import ca.uhn.fhir.jpa.util.CircularQueueCaptureQueriesListener;
@@ -221,7 +220,7 @@ abstract class TestDefinitions implements ITestDataBuilder {
 	@Autowired
 	private Batch2JobHelper myBatch2JobHelper;
 	@Autowired
-	private ITermValueSetPreExpansionSchedulingSvc myTermValueSetPreExpansionSchedulingSvc;
+	private TermValueSetPreExpansionScheduler myTermValueSetPreExpansionScheduler;
 	@Autowired
 	private ITermValueSetDao myTermValueSetDao;
 
@@ -256,7 +255,7 @@ abstract class TestDefinitions implements ITestDataBuilder {
 			myStorageSettings.setTagStorageMode(defaults.getTagStorageMode());
 			myStorageSettings.setIndexOnContainedResources(defaults.isIndexOnContainedResources());
 		}
-		schedulingSvcImpl().setQuietPeriodForUnitTest(TermValueSetPreExpansionSchedulingSvcImpl.QUIET_PERIOD);
+		myTermValueSetPreExpansionScheduler.setQuietPeriodForUnitTest(TermValueSetPreExpansionScheduler.QUIET_PERIOD);
 		{
 			PartitionSettings defaults = new PartitionSettings();
 			myPartitionSettings.setConditionalCreateDuplicateIdentifiersEnabled(defaults.isConditionalCreateDuplicateIdentifiersEnabled());
@@ -2254,9 +2253,10 @@ abstract class TestDefinitions implements ITestDataBuilder {
 	// Created by Claude Opus 5.5
 	@Test
 	void testScheduledPreExpansion_valueSetNotExpanded_startsItsJobOnItsPartitionAndExpandsIt() {
-		// Setup: the quiet period is off, as the CodeSystem is stored right before the pass
+		// Setup
+		// The quiet period is off, as the CodeSystem is stored right before the pass
 		myStorageSettings.setPreExpandValueSets(true);
-		schedulingSvcImpl().setQuietPeriodForUnitTest(Duration.ZERO);
+		myTermValueSetPreExpansionScheduler.setQuietPeriodForUnitTest(Duration.ZERO);
 		myStorageSettings.setEnableTaskPreExpandValueSets(false);
 		CodeSystem cs = new CodeSystem();
 		cs.setUrl("http://cs");
@@ -2278,7 +2278,7 @@ abstract class TestDefinitions implements ITestDataBuilder {
 		// Test
 		int started;
 		try {
-			started = myTermValueSetPreExpansionSchedulingSvc.startPreExpansionJobsForNotExpandedValueSets();
+			started = myTermValueSetPreExpansionScheduler.startPreExpansionJobsForNotExpandedValueSets();
 			myBatch2JobHelper.awaitAllJobsOfJobDefinitionIdToComplete(JOB_ID_PRE_EXPAND_VALUESET);
 		} finally {
 			myInterceptorService.unregisterAllAnonymousInterceptors();
@@ -2293,10 +2293,6 @@ abstract class TestDefinitions implements ITestDataBuilder {
 		TermValueSetPreExpansionStatusEnum status = runInTransaction(() ->
 			myTermValueSetDao.findTermValueSetByUrlAndNullVersion("http://vs").orElseThrow().getExpansionStatus());
 		assertThat(status).isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED);
-	}
-
-	private TermValueSetPreExpansionSchedulingSvcImpl schedulingSvcImpl() {
-		return (TermValueSetPreExpansionSchedulingSvcImpl) myTermValueSetPreExpansionSchedulingSvc;
 	}
 
 	@Test
