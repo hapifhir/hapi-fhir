@@ -1,0 +1,10 @@
+---
+type: fix
+issue: 8963
+jira: SMILE-13528
+backport: 8.8.3
+title: "Previously, the scheduled job that submits persisted resource modified messages to the subscription pipeline
+  counted every row of `HFJ_RESOURCE_MODIFIED` before each full batch. On a large backlog the count could outlast the
+  database query timeout, so no batch was submitted and the backlog never drained. Batches are now fetched without
+  counting the table, and `IResourceModifiedMessagePersistenceSvc` has a new `findSliceOrderedByCreatedTime` method
+  for this purpose."

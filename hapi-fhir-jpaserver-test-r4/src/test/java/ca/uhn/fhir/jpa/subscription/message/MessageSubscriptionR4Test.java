@@ -40,7 +40,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Slice;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -249,6 +251,27 @@ public class MessageSubscriptionR4Test extends BaseSubscriptionsR4Test {
 
 		// then
 		assertOnPksAndOrder(allPersisted.stream().toList(), List.of(patientPersistedMessage, organizationPersistedMessage));
+	}
+
+	@Test
+	void testMethodFindSliceOrdered_whenMoreMessagesArePersistedThanTheSliceHolds_willReturnTheOldestAndReportThatMoreFollow() {
+		mySubscriptionTestUtil.unregisterSubscriptionInterceptor();
+
+		// given three persisted messages
+		IPersistedResourceModifiedMessage patientPersistedMessage = myResourceModifiedMessagePersistenceSvc.persist(
+			new ResourceModifiedMessage(myFhirContext, sendPatient(), BaseResourceMessage.OperationTypeEnum.CREATE));
+		IPersistedResourceModifiedMessage organizationPersistedMessage = myResourceModifiedMessagePersistenceSvc.persist(
+			new ResourceModifiedMessage(myFhirContext, sendOrganization(), BaseResourceMessage.OperationTypeEnum.CREATE));
+		myResourceModifiedMessagePersistenceSvc.persist(
+			new ResourceModifiedMessage(myFhirContext, sendPatient(), BaseResourceMessage.OperationTypeEnum.CREATE));
+
+		// when
+		Slice<IPersistedResourceModifiedMessage> firstSlice =
+			myResourceModifiedMessagePersistenceSvc.findSliceOrderedByCreatedTime(PageRequest.of(0, 2));
+
+		// then - the slice holds the two oldest messages and knows that a third one follows
+		assertOnPksAndOrder(firstSlice.getContent(), List.of(patientPersistedMessage, organizationPersistedMessage));
+		assertThat(firstSlice.hasNext()).isTrue();
 	}
 
 	@Test
