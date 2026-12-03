@@ -57,6 +57,7 @@ import ca.uhn.fhir.jpa.util.MemoryCacheService;
 import ca.uhn.fhir.jpa.util.ResourceParserUtil.EsrResourceDetails;
 import ca.uhn.fhir.model.primitive.IdDt;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
+import ca.uhn.fhir.rest.server.exceptions.InternalErrorException;
 import ca.uhn.fhir.rest.server.exceptions.PreconditionFailedException;
 import ca.uhn.fhir.rest.server.servlet.ServletRequestDetails;
 import ca.uhn.fhir.rest.server.util.CompositeInterceptorBroadcaster;
@@ -301,10 +302,10 @@ public class JpaResourceExpungeService implements IResourceExpungeService<JpaPid
 	 * {@code 1=0}.
 	 */
 	private static List<Integer> getNonNullPartitionIds(RequestPartitionId theRequestPartitionId) {
-		Validate.isTrue(
-				theRequestPartitionId.hasPartitionIds(),
-				"Expunge request partition has not been resolved to partition IDs: %s",
-				theRequestPartitionId);
+		if (!theRequestPartitionId.hasPartitionIds()) {
+			throw new InternalErrorException(Msg.code(3092)
+					+ "Expunge request partition has not been resolved to partition IDs: " + theRequestPartitionId);
+		}
 		return theRequestPartitionId.getPartitionIds().stream()
 				.filter(Objects::nonNull)
 				.toList();
