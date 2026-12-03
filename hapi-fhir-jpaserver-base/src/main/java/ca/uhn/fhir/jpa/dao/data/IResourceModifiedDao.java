@@ -25,6 +25,7 @@ import ca.uhn.fhir.jpa.model.entity.PersistedResourceModifiedMessageEntityPK;
 import ca.uhn.fhir.jpa.model.entity.ResourceModifiedEntity;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -38,6 +39,13 @@ public interface IResourceModifiedDao
 
 	@Query("SELECT r FROM ResourceModifiedEntity r ORDER BY r.myCreatedTime ASC")
 	Page<IPersistedResourceModifiedMessage> findAllOrderedByCreatedTime(Pageable thePage);
+
+	/**
+	 * Fetch one slice of rows, oldest first.  Unlike {@link #findAllOrderedByCreatedTime(Pageable)}, Spring Data answers
+	 * {@link Slice#hasNext()} by fetching one extra row instead of running a <code>COUNT(*)</code> over the whole table.
+	 */
+	@Query("SELECT r FROM ResourceModifiedEntity r ORDER BY r.myCreatedTime ASC")
+	Slice<IPersistedResourceModifiedMessage> findSliceOrderedByCreatedTime(Pageable thePage);
 
 	@Modifying
 	@Query("delete from ResourceModifiedEntity r where r.myResourceModifiedEntityPK =:pk")
