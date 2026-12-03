@@ -37,6 +37,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -715,22 +716,26 @@ public class TermValueSetStorageSvcImplTest extends BaseJpaR5Test {
 	}
 
 	/**
-	 * A CodeSystem store reset the expansion while the job ran, setting its staging version to NOT_EXPANDED. The
-	 * ValueSet needs a new expansion whatever the job's outcome, so it is left NOT_EXPANDED for the next scheduled
-	 * pass to pre-expand, not marked as failed. The live row is NOT_EXPANDED too when the store found it, and still
-	 * EXPANSION_IN_PROGRESS when it held no codes of the CodeSystem.
+	 * A CodeSystem store reset the expansion while the job ran, setting the live row, its staging version or both to
+	 * NOT_EXPANDED: it finds each row that holds codes of the CodeSystem. The live row still holds the codes of its
+	 * earlier expansion while the job runs. The ValueSet needs a new expansion whatever the job's outcome, so it is
+	 * left NOT_EXPANDED for the next scheduled pass to pre-expand, not marked as failed.
 	 */
 	// Created by Claude Opus 5.5
 	@ParameterizedTest
-	@EnumSource(value = TermValueSetPreExpansionStatusEnum.class, names = {"NOT_EXPANDED", "EXPANSION_IN_PROGRESS"})
-	void markValueSetAsFailedToExpandIfStaged_stagingVersionResetByACodeSystemStore_leavesTheValueSetNotExpanded(
-			TermValueSetPreExpansionStatusEnum theLiveStatus) {
+	@CsvSource({
+		"NOT_EXPANDED,          NOT_EXPANDED",
+		"EXPANSION_IN_PROGRESS, NOT_EXPANDED",
+		"NOT_EXPANDED,          EXPANSION_IN_PROGRESS"
+	})
+	void markValueSetAsFailedToExpandIfStaged_resetByACodeSystemStore_leavesTheValueSetNotExpanded(
+			TermValueSetPreExpansionStatusEnum theLiveStatus, TermValueSetPreExpansionStatusEnum theStagingStatus) {
 		// Setup
 		createValueSetResource("1.0");
 		String stagingVersion = mySvc.startStagingVersion(VS_URI, "1.0", "job-instance-1");
 		runInTransaction(() -> {
 			TermValueSet stagingValueSet = myTermValueSetDao.findTermValueSetByUrlAndVersion(VS_URI, stagingVersion).orElseThrow();
-			stagingValueSet.setExpansionStatus(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED);
+			stagingValueSet.setExpansionStatus(theStagingStatus);
 			myTermValueSetDao.save(stagingValueSet);
 			TermValueSet valueSet = myTermValueSetDao.findTermValueSetByUrlAndVersion(VS_URI, "1.0").orElseThrow();
 			valueSet.setExpansionStatus(theLiveStatus);
