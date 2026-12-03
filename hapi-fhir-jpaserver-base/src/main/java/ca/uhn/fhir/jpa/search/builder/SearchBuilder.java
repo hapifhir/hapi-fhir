@@ -105,6 +105,7 @@ import ca.uhn.fhir.rest.param.ParameterUtil;
 import ca.uhn.fhir.rest.param.ReferenceParam;
 import ca.uhn.fhir.rest.param.StringParam;
 import ca.uhn.fhir.rest.param.TokenParam;
+import ca.uhn.fhir.rest.server.exceptions.ForbiddenOperationException;
 import ca.uhn.fhir.rest.server.exceptions.InternalErrorException;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
@@ -2576,8 +2577,15 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 		if (!isCanonicalIncludeLimitedToReadPartition()) {
 			return IncludePartitionScope.unrestricted();
 		}
-		RequestPartitionId readPartition =
-				myPartitionHelperSvc.determineReadPartitionForRequestForSearchType(theRequest, theSourceResourceType);
+		RequestPartitionId readPartition;
+		try {
+			readPartition = myPartitionHelperSvc.determineReadPartitionForRequestForSearchType(
+					theRequest, theSourceResourceType);
+		} catch (ForbiddenOperationException e) {
+			ourLog.debug(
+					"Caller may not read {}, so no canonical revinclude sources are loaded", theSourceResourceType);
+			return IncludePartitionScope.of(List.of(), myPartitionSettings.getDefaultPartitionId());
+		}
 		return IncludePartitionScope.fromPermitted(readPartition, myPartitionSettings.getDefaultPartitionId());
 	}
 

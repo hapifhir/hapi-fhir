@@ -224,8 +224,10 @@ public class SubscriptionTopicPayloadBuilder {
 	}
 
 	/**
-	 * Includes are read on behalf of the subscription, so they stay within its partition. A cross-partition
-	 * subscription reads them from the partition of the resource that triggered it.
+	 * The include search matches the triggering resource in the subscription's partition, or for a cross-partition
+	 * subscription in the partition of the resource that triggered it. As a system request it is not limited by
+	 * {@link ca.uhn.fhir.interceptor.api.Pointcut#STORAGE_PARTITION_IDENTIFY_PERMITTED_READ}, so the included
+	 * resources follow the server's cross-partition reference mode.
 	 */
 	@Nonnull
 	static SystemRequestDetails buildIncludeRequestDetails(

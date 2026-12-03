@@ -2558,7 +2558,7 @@ public enum Pointcut implements IPointcut {
 	 * <p>
 	 * Hooks should return an instance of <code>ca.uhn.fhir.interceptor.model.RequestPartitionId</code> naming the
 	 * permitted partitions by name or by ID. The default partition may be given by name, by its configured ID,
-	 * or as a <code>null</code> partition ID.
+	 * or as a <code>null</code> partition ID. In unnamed partition mode names are ignored, so hooks must give IDs.
 	 * </p>
 	 */
 	STORAGE_PARTITION_IDENTIFY_PERMITTED_READ(

@@ -1,5 +1,6 @@
 package ca.uhn.fhir.jpa.dao.r4;
 
+import ca.uhn.fhir.context.RuntimeResourceDefinition;
 import ca.uhn.fhir.interceptor.api.Hook;
 import ca.uhn.fhir.interceptor.api.Interceptor;
 import ca.uhn.fhir.interceptor.api.Pointcut;
@@ -15,6 +16,8 @@ import ca.uhn.fhir.jpa.test.BaseJpaR4Test;
 import ca.uhn.fhir.model.api.Include;
 import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.server.IBundleProvider;
+import ca.uhn.fhir.rest.server.exceptions.ForbiddenOperationException;
+import jakarta.annotation.Nullable;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.Enumerations;
@@ -161,6 +164,18 @@ public class PartitioningIncludeR4Test extends BaseJpaR4Test {
 
 		assertThat(ids).containsExactlyInAnyOrder(unqualified(measureA), unqualified(reportA));
 		assertThat(ids).doesNotContain(unqualified(reportC), unqualified(reportD));
+	}
+
+	@Test
+	void canonicalRevinclude_notAllowed_sourceTypeRefused_omitsSourcesInsteadOfFailing() {
+		IIdType measureA = createMeasureIn(PART_A_ID);
+		createMeasureReportIn(PART_A_ID);
+
+		callerTargets(PART_A_ID).refusing("MeasureReport");
+		SearchParameterMap map = SearchParameterMap.newSynchronous();
+		map.addRevInclude(new Include("MeasureReport:measure"));
+
+		assertThat(searchIds(measureDao(), map)).containsExactly(unqualified(measureA));
 	}
 
 	@Test
@@ -390,14 +405,17 @@ public class PartitioningIncludeR4Test extends BaseJpaR4Test {
 	@Test
 	void include_permittedPartitionThatDoesNotExist_grantsNothing() {
 		allowCrossPartitionReferences();
+		IIdType patientA = createPatientIn(PART_A_ID);
 		IIdType patientD = createPatientIn(PART_D_ID);
-		IIdType obsA = createObservationIn(PART_A_ID, patientD);
+		IIdType obsToA = createObservationIn(PART_A_ID, patientA);
+		IIdType obsToD = createObservationIn(PART_A_ID, patientD);
 
 		callerTargets(PART_A_ID).permitted(RequestPartitionId.fromPartitionNames(PART_A, "NO-SUCH-PARTITION"));
 		SearchParameterMap map = SearchParameterMap.newSynchronous();
 		map.addInclude(new Include("Observation:subject"));
 
-		assertThat(searchIds(myObservationDao, map)).containsExactly(unqualified(obsA));
+		assertThat(searchIds(myObservationDao, map))
+				.containsExactlyInAnyOrder(unqualified(obsToA), unqualified(obsToD), unqualified(patientA));
 	}
 
 	@Test
@@ -502,9 +520,16 @@ public class PartitioningIncludeR4Test extends BaseJpaR4Test {
 	public static class CallerInterceptor {
 		private RequestPartitionId myTarget;
 		private RequestPartitionId myPermitted;
+		private String myRefusedResourceType;
 
 		CallerInterceptor targets(RequestPartitionId theTarget) {
 			myTarget = theTarget;
+			myRefusedResourceType = null;
+			return this;
+		}
+
+		CallerInterceptor refusing(String theResourceType) {
+			myRefusedResourceType = theResourceType;
 			return this;
 		}
 
@@ -525,6 +550,13 @@ public class PartitioningIncludeR4Test extends BaseJpaR4Test {
 		@Hook(Pointcut.STORAGE_PARTITION_IDENTIFY_PERMITTED_READ)
 		public RequestPartitionId permittedRead() {
 			return myPermitted;
+		}
+
+		@Hook(Pointcut.STORAGE_PARTITION_SELECTED)
+		public void selected(@Nullable RuntimeResourceDefinition theResourceDefinition) {
+			if (theResourceDefinition != null && theResourceDefinition.getName().equals(myRefusedResourceType)) {
+				throw new ForbiddenOperationException("Refused " + myRefusedResourceType);
+			}
 		}
 	}
 }
