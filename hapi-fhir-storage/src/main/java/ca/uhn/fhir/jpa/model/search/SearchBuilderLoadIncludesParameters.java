@@ -20,6 +20,7 @@
 package ca.uhn.fhir.jpa.model.search;
 
 import ca.uhn.fhir.context.FhirContext;
+import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.model.api.Include;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.storage.IResourcePersistentId;
@@ -56,6 +57,13 @@ public class SearchBuilderLoadIncludesParameters<T extends IResourcePersistentId
 	private RequestDetails myRequestDetails;
 
 	private Integer myMaxCount;
+
+	/**
+	 * The partition the search that found the matches was allowed to read. Included resources may always come
+	 * from it, whatever {@link ca.uhn.fhir.interceptor.api.Pointcut#STORAGE_PARTITION_IDENTIFY_PERMITTED_READ}
+	 * permits.
+	 */
+	private RequestPartitionId myRequestPartitionId;
 
 	/**
 	 * List of resource types of interest.
@@ -141,6 +149,14 @@ public class SearchBuilderLoadIncludesParameters<T extends IResourcePersistentId
 
 	public void setMaxCount(Integer theMaxCount) {
 		myMaxCount = theMaxCount;
+	}
+
+	public RequestPartitionId getRequestPartitionId() {
+		return myRequestPartitionId;
+	}
+
+	public void setRequestPartitionId(RequestPartitionId theRequestPartitionId) {
+		myRequestPartitionId = theRequestPartitionId;
 	}
 
 	public List<String> getDesiredResourceTypes() {

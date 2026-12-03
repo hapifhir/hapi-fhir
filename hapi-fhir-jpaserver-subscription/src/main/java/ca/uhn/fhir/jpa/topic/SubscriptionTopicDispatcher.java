@@ -152,7 +152,11 @@ public class SubscriptionTopicDispatcher {
 		}
 		theActiveSubscription.incrementDeliveriesCount();
 		IBaseBundle bundlePayload = mySubscriptionTopicPayloadBuilder.buildPayload(
-				resources, theActiveSubscription, topicUrl, theSubscriptionTopicDispatchRequest.getRequestType());
+				resources,
+				theActiveSubscription,
+				topicUrl,
+				theSubscriptionTopicDispatchRequest.getRequestType(),
+				requestPartitionId);
 		bundlePayload.setId(UUID.randomUUID().toString());
 		SubscriptionDeliveryRequest subscriptionDeliveryRequest = new SubscriptionDeliveryRequest(
 				bundlePayload, theActiveSubscription, theSubscriptionTopicDispatchRequest);

@@ -1,6 +1,5 @@
 package ca.uhn.fhir.jpa.dao.r4;
 
-import ca.uhn.fhir.context.RuntimeResourceDefinition;
 import ca.uhn.fhir.interceptor.api.Hook;
 import ca.uhn.fhir.interceptor.api.Interceptor;
 import ca.uhn.fhir.interceptor.api.Pointcut;
@@ -16,8 +15,6 @@ import ca.uhn.fhir.jpa.test.BaseJpaR4Test;
 import ca.uhn.fhir.model.api.Include;
 import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.server.IBundleProvider;
-import ca.uhn.fhir.rest.server.exceptions.ForbiddenOperationException;
-import jakarta.annotation.Nullable;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.Enumerations;
@@ -33,9 +30,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -135,7 +134,7 @@ public class PartitioningIncludeR4Test extends BaseJpaR4Test {
 	}
 
 	@Test
-	void canonicalInclude_notAllowed_staysInRequestPartition() {
+	void canonicalInclude_notAllowed_returnsOnlyPermittedPartitions() {
 		IIdType measureA = createMeasureIn(PART_A_ID);
 		IIdType measureC = createMeasureIn(PART_C_ID);
 		IIdType measureD = createMeasureIn(PART_D_ID);
@@ -146,12 +145,26 @@ public class PartitioningIncludeR4Test extends BaseJpaR4Test {
 		map.addInclude(new Include("MeasureReport:measure"));
 		Set<String> ids = searchIds(measureReportDao(), map);
 
-		assertThat(ids).containsExactlyInAnyOrder(unqualified(reportA), unqualified(measureA));
-		assertThat(ids).doesNotContain(unqualified(measureC), unqualified(measureD));
+		assertThat(ids)
+				.containsExactlyInAnyOrder(unqualified(reportA), unqualified(measureA), unqualified(measureC));
+		assertThat(ids).doesNotContain(unqualified(measureD));
 	}
 
 	@Test
-	void canonicalRevinclude_notAllowed_staysInRequestPartition() {
+	void canonicalInclude_notAllowed_withoutPermittedHook_keepsSharedTargetInDefault() {
+		IIdType sharedMeasure = createMeasureInDefault();
+		IIdType reportA = createMeasureReportIn(PART_A_ID);
+
+		callerTargets(PART_A_ID);
+		SearchParameterMap map = SearchParameterMap.newSynchronous();
+		map.addInclude(new Include("MeasureReport:measure"));
+
+		assertThat(searchIds(measureReportDao(), map))
+				.containsExactlyInAnyOrder(unqualified(reportA), unqualified(sharedMeasure));
+	}
+
+	@Test
+	void canonicalRevinclude_notAllowed_returnsOnlyPermittedPartitions() {
 		IIdType measureA = createMeasureIn(PART_A_ID);
 		IIdType reportA = createMeasureReportIn(PART_A_ID);
 		IIdType reportC = createMeasureReportIn(PART_C_ID);
@@ -162,20 +175,8 @@ public class PartitioningIncludeR4Test extends BaseJpaR4Test {
 		map.addRevInclude(new Include("MeasureReport:measure"));
 		Set<String> ids = searchIds(measureDao(), map);
 
-		assertThat(ids).containsExactlyInAnyOrder(unqualified(measureA), unqualified(reportA));
-		assertThat(ids).doesNotContain(unqualified(reportC), unqualified(reportD));
-	}
-
-	@Test
-	void canonicalRevinclude_notAllowed_sourceTypeRefused_omitsSourcesInsteadOfFailing() {
-		IIdType measureA = createMeasureIn(PART_A_ID);
-		createMeasureReportIn(PART_A_ID);
-
-		callerTargets(PART_A_ID).refusing("MeasureReport");
-		SearchParameterMap map = SearchParameterMap.newSynchronous();
-		map.addRevInclude(new Include("MeasureReport:measure"));
-
-		assertThat(searchIds(measureDao(), map)).containsExactly(unqualified(measureA));
+		assertThat(ids).containsExactlyInAnyOrder(unqualified(measureA), unqualified(reportA), unqualified(reportC));
+		assertThat(ids).doesNotContain(unqualified(reportD));
 	}
 
 	@Test
@@ -213,7 +214,7 @@ public class PartitioningIncludeR4Test extends BaseJpaR4Test {
 	}
 
 	@Test
-	void includeAll_canonical_notAllowed_staysInRequestPartition() {
+	void includeAll_canonical_notAllowed_returnsOnlyPermittedPartitions() {
 		IIdType measureA = createMeasureIn(PART_A_ID);
 		IIdType measureC = createMeasureIn(PART_C_ID);
 		IIdType measureD = createMeasureIn(PART_D_ID);
@@ -224,8 +225,9 @@ public class PartitioningIncludeR4Test extends BaseJpaR4Test {
 		map.addInclude(new Include("*"));
 		Set<String> ids = searchIds(measureReportDao(), map);
 
-		assertThat(ids).containsExactlyInAnyOrder(unqualified(reportA), unqualified(measureA));
-		assertThat(ids).doesNotContain(unqualified(measureC), unqualified(measureD));
+		assertThat(ids)
+				.containsExactlyInAnyOrder(unqualified(reportA), unqualified(measureA), unqualified(measureC));
+		assertThat(ids).doesNotContain(unqualified(measureD));
 	}
 
 	@Test
@@ -439,6 +441,41 @@ public class PartitioningIncludeR4Test extends BaseJpaR4Test {
 		assertThat(resources).hasSize(3);
 	}
 
+	@Test
+	void include_searchPartitionNotPermittedByHook_isStillReadable() {
+		allowCrossPartitionReferences();
+		IIdType patientA = createPatientIn(PART_A_ID);
+		IIdType patientC = createPatientIn(PART_C_ID);
+		IIdType obsToA = createObservationIn(PART_A_ID, patientA);
+		IIdType obsToC = createObservationIn(PART_A_ID, patientC);
+
+		callerTargets(PART_A_ID).permittedIds(PART_D_ID);
+		SearchParameterMap map = SearchParameterMap.newSynchronous();
+		map.addInclude(new Include("Observation:subject"));
+
+		assertThat(searchIds(myObservationDao, map))
+				.containsExactlyInAnyOrder(unqualified(obsToA), unqualified(obsToC), unqualified(patientA));
+	}
+
+	@Test
+	void include_permittedPartitionListLongerThanOneInList_isApplied() {
+		allowCrossPartitionReferences();
+		IIdType patientC = createPatientIn(PART_C_ID);
+		IIdType patientD = createPatientIn(PART_D_ID);
+		IIdType obsToC = createObservationIn(PART_A_ID, patientC);
+		IIdType obsToD = createObservationIn(PART_A_ID, patientD);
+
+		List<Integer> permitted = new ArrayList<>(IntStream.rangeClosed(1000, 3500).boxed().toList());
+		permitted.add(PART_C_ID);
+		callerTargets(PART_A_ID).permitted(RequestPartitionId.fromPartitionIds(permitted));
+		SearchParameterMap map = SearchParameterMap.newSynchronous();
+		map.addInclude(new Include("Observation:subject"));
+		map.addInclude(new Include("*"));
+
+		assertThat(searchIds(myObservationDao, map))
+				.containsExactlyInAnyOrder(unqualified(obsToC), unqualified(obsToD), unqualified(patientC));
+	}
+
 	private void allowCrossPartitionReferences() {
 		myPartitionSettings.setAllowReferencesAcrossPartitions(CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
 	}
@@ -481,6 +518,14 @@ public class PartitioningIncludeR4Test extends BaseJpaR4Test {
 		return measureDao().create(measure, mySrd).getId().toUnqualifiedVersionless();
 	}
 
+	private IIdType createMeasureInDefault() {
+		Measure measure = new Measure();
+		measure.setUrl(MEASURE_URL);
+		measure.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		myCaller.targets(RequestPartitionId.defaultPartition(myPartitionSettings));
+		return measureDao().create(measure, mySrd).getId().toUnqualifiedVersionless();
+	}
+
 	private IIdType createMeasureReportIn(int thePartitionId) {
 		MeasureReport report = new MeasureReport();
 		report.setMeasure(MEASURE_URL);
@@ -520,16 +565,9 @@ public class PartitioningIncludeR4Test extends BaseJpaR4Test {
 	public static class CallerInterceptor {
 		private RequestPartitionId myTarget;
 		private RequestPartitionId myPermitted;
-		private String myRefusedResourceType;
 
 		CallerInterceptor targets(RequestPartitionId theTarget) {
 			myTarget = theTarget;
-			myRefusedResourceType = null;
-			return this;
-		}
-
-		CallerInterceptor refusing(String theResourceType) {
-			myRefusedResourceType = theResourceType;
 			return this;
 		}
 
@@ -550,13 +588,6 @@ public class PartitioningIncludeR4Test extends BaseJpaR4Test {
 		@Hook(Pointcut.STORAGE_PARTITION_IDENTIFY_PERMITTED_READ)
 		public RequestPartitionId permittedRead() {
 			return myPermitted;
-		}
-
-		@Hook(Pointcut.STORAGE_PARTITION_SELECTED)
-		public void selected(@Nullable RuntimeResourceDefinition theResourceDefinition) {
-			if (theResourceDefinition != null && theResourceDefinition.getName().equals(myRefusedResourceType)) {
-				throw new ForbiddenOperationException("Refused " + myRefusedResourceType);
-			}
 		}
 	}
 }

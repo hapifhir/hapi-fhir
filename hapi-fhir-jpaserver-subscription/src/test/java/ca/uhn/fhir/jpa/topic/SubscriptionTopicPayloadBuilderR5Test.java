@@ -4,7 +4,6 @@ import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.subscription.match.registry.ActiveSubscription;
 import ca.uhn.fhir.jpa.subscription.model.CanonicalSubscription;
-import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.RestOperationTypeEnum;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.util.BundleUtil;
@@ -188,53 +187,43 @@ class SubscriptionTopicPayloadBuilderR5Test {
     }
 
     @Test
-    void includeRequest_usesSubscriptionPartition_evenWhenResourceHasNoPartition() {
+    void includeRequest_dispatchedFromSubscriptionPartition_readsSubscriptionPartition() {
         myCanonicalSubscription.setPartitionId(3);
 
-        SystemRequestDetails request =
-                SubscriptionTopicPayloadBuilder.buildIncludeRequestDetails(myCanonicalSubscription, myEncounter);
+        SystemRequestDetails request = SubscriptionTopicPayloadBuilder.buildIncludeRequestDetails(
+                myCanonicalSubscription, RequestPartitionId.fromPartitionIds(3, 5));
 
         assertEquals(RequestPartitionId.fromPartitionId(3), request.getRequestPartitionId());
     }
 
     @Test
-    void includeRequest_ignoresPartitionCarriedByResource() {
+    void includeRequest_dispatchPartitionUnknown_readsAllPartitions() {
         myCanonicalSubscription.setPartitionId(3);
-        myEncounter.setUserData(Constants.RESOURCE_PARTITION_ID, RequestPartitionId.allPartitions());
 
         SystemRequestDetails request =
-                SubscriptionTopicPayloadBuilder.buildIncludeRequestDetails(myCanonicalSubscription, myEncounter);
+                SubscriptionTopicPayloadBuilder.buildIncludeRequestDetails(myCanonicalSubscription, null);
 
-        assertEquals(RequestPartitionId.fromPartitionId(3), request.getRequestPartitionId());
+        assertThat(request.getRequestPartitionId().isAllPartitions()).isTrue();
     }
 
     @Test
-    void includeRequest_subscriptionWithoutPartition_readsDefaultPartition() {
-        SystemRequestDetails request =
-                SubscriptionTopicPayloadBuilder.buildIncludeRequestDetails(myCanonicalSubscription, myEncounter);
-
-        assertEquals(RequestPartitionId.fromPartitionId(null), request.getRequestPartitionId());
-    }
-
-    @Test
-    void includeRequest_crossPartitionSubscription_readsPartitionOfResource() {
+    void includeRequest_crossPartitionSubscription_readsDispatchPartition() {
         myCanonicalSubscription.setPartitionId(3);
         myCanonicalSubscription.setCrossPartitionEnabled(true);
-        myEncounter.setUserData(Constants.RESOURCE_PARTITION_ID, RequestPartitionId.fromPartitionId(5));
 
-        SystemRequestDetails request =
-                SubscriptionTopicPayloadBuilder.buildIncludeRequestDetails(myCanonicalSubscription, myEncounter);
+        SystemRequestDetails request = SubscriptionTopicPayloadBuilder.buildIncludeRequestDetails(
+                myCanonicalSubscription, RequestPartitionId.fromPartitionId(5));
 
         assertEquals(RequestPartitionId.fromPartitionId(5), request.getRequestPartitionId());
     }
 
     @Test
-    void includeRequest_crossPartitionSubscription_resourceWithoutPartition_readsAllPartitions() {
+    void includeRequest_crossPartitionSubscription_dispatchPartitionUnknown_readsAllPartitions() {
         myCanonicalSubscription.setPartitionId(3);
         myCanonicalSubscription.setCrossPartitionEnabled(true);
 
-        SystemRequestDetails request =
-                SubscriptionTopicPayloadBuilder.buildIncludeRequestDetails(myCanonicalSubscription, myEncounter);
+        SystemRequestDetails request = SubscriptionTopicPayloadBuilder.buildIncludeRequestDetails(
+                myCanonicalSubscription, RequestPartitionId.fromPartitionNames("PART-5"));
 
         assertThat(request.getRequestPartitionId().isAllPartitions()).isTrue();
     }

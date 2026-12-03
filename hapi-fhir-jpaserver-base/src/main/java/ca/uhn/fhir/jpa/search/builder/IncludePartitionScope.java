@@ -25,20 +25,27 @@ import jakarta.annotation.Nullable;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.Expression;
 import jakarta.persistence.criteria.Predicate;
+import org.apache.commons.collections4.ListUtils;
+import org.hibernate.query.criteria.HibernateCriteriaBuilder;
 
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * The partitions that resources found by an <code>_include</code> or <code>_revinclude</code> may come from.
  * The default partition is stored as a <code>null</code> partition ID when no default partition ID is configured.
  */
 final class IncludePartitionScope {
+	/**
+	 * Oracle rejects an <code>IN</code> list longer than 1000 items.
+	 */
+	private static final int MAX_IN_LIST_SIZE = 1000;
+
 	private static final IncludePartitionScope UNRESTRICTED = new IncludePartitionScope(null, null);
 
 	@Nullable
@@ -74,47 +81,51 @@ final class IncludePartitionScope {
 		return myPartitionIds == null;
 	}
 
-	IncludePartitionScope intersect(@Nonnull IncludePartitionScope theOther) {
-		if (theOther.isUnrestricted()) {
+	/**
+	 * Adds the partitions a search was already allowed to read, so its includes are never limited more narrowly than
+	 * the search itself.
+	 */
+	IncludePartitionScope withSearchPartition(@Nullable RequestPartitionId theSearchPartition) {
+		if (isUnrestricted() || theSearchPartition == null) {
 			return this;
 		}
-		if (isUnrestricted()) {
-			return theOther;
+		if (theSearchPartition.isUnboundedAllPartitions()) {
+			return UNRESTRICTED;
+		}
+		if (!theSearchPartition.hasPartitionIds()) {
+			return this;
 		}
 		Set<Integer> partitionIds = new HashSet<>(myPartitionIds);
-		partitionIds.retainAll(theOther.myPartitionIds);
+		partitionIds.addAll(theSearchPartition.getPartitionIds());
 		return new IncludePartitionScope(partitionIds, myDefaultPartitionId);
 	}
 
 	/**
-	 * Renders this scope as a SQL or JPQL condition on <code>theColumn</code>, adding its bind value to
-	 * <code>theParams</code> under <code>theParamName</code>. Must not be called on an unrestricted scope.
+	 * Renders this scope as a SQL or JPQL condition on <code>theColumn</code>. Partition IDs are integers and are
+	 * written as literals, so a large scope adds no bind parameters. Must not be called on an unrestricted scope.
 	 */
-	String toCondition(String theColumn, String theParamName, Map<String, Object> theParams) {
-		List<String> alternatives = new ArrayList<>(2);
-		List<Integer> nonNullIds = nonNullPartitionIds();
-		if (!nonNullIds.isEmpty()) {
-			alternatives.add(theColumn + " IN (:" + theParamName + ")");
-			theParams.put(theParamName, nonNullIds);
-		}
+	String toCondition(String theColumn) {
+		List<String> alternatives = new ArrayList<>();
+		alternatives.addAll(inListConditions(theColumn));
 		if (includesDefaultPartition()) {
 			alternatives.add(theColumn + " IS NULL");
 		}
-		if (alternatives.isEmpty()) {
-			return "1 = 0";
-		}
-		return "(" + String.join(" OR ", alternatives) + ")";
+		return joinAlternatives(alternatives);
 	}
 
 	/**
-	 * Same as {@link #toCondition(String, String, Map)}, for the criteria API, binding the IDs as literals.
+	 * Like {@link #toCondition(String)}, but never matches a <code>null</code> partition ID.
+	 */
+	String toNonNullCondition(String theColumn) {
+		return joinAlternatives(inListConditions(theColumn));
+	}
+
+	/**
+	 * Same as {@link #toCondition(String)}, for the criteria API. The criteria API binds every value it is given,
+	 * so the partition IDs are embedded as a SQL fragment to keep a large scope within database bind limits.
 	 */
 	Predicate toPredicate(CriteriaBuilder theBuilder, Expression<Integer> thePartitionIdColumn) {
-		List<Predicate> alternatives = new ArrayList<>(2);
-		List<Integer> nonNullIds = nonNullPartitionIds();
-		if (!nonNullIds.isEmpty()) {
-			alternatives.add(thePartitionIdColumn.in(nonNullIds));
-		}
+		List<Predicate> alternatives = new ArrayList<>(inListPredicates(theBuilder, thePartitionIdColumn));
 		if (includesDefaultPartition()) {
 			alternatives.add(theBuilder.isNull(thePartitionIdColumn));
 		}
@@ -122,12 +133,43 @@ final class IncludePartitionScope {
 	}
 
 	/**
+	 * Same as {@link #toNonNullCondition(String)}, for the criteria API.
+	 */
+	Predicate toNonNullPredicate(CriteriaBuilder theBuilder, Expression<Integer> thePartitionIdColumn) {
+		return theBuilder.or(inListPredicates(theBuilder, thePartitionIdColumn).toArray(new Predicate[0]));
+	}
+
+	/**
 	 * Rows of the default partition may hold a <code>null</code> partition ID even when a default
 	 * partition ID is configured, so a scope holding the default partition also admits <code>null</code>.
 	 */
-	private boolean includesDefaultPartition() {
+	boolean includesDefaultPartition() {
 		return myPartitionIds.contains(null)
 				|| (myDefaultPartitionId != null && myPartitionIds.contains(myDefaultPartitionId));
+	}
+
+	private List<String> inListConditions(String theColumn) {
+		return ListUtils.partition(nonNullPartitionIds(), MAX_IN_LIST_SIZE).stream()
+				.map(chunk -> theColumn + " IN ("
+						+ chunk.stream().map(String::valueOf).collect(Collectors.joining(",")) + ")")
+				.toList();
+	}
+
+	private List<Predicate> inListPredicates(CriteriaBuilder theBuilder, Expression<Integer> thePartitionIdColumn) {
+		HibernateCriteriaBuilder builder = (HibernateCriteriaBuilder) theBuilder;
+		return inListConditions("?").stream()
+				.map(condition -> theBuilder.equal(
+						builder.sql(
+								"CASE WHEN " + condition + " THEN 1 ELSE 0 END", Integer.class, thePartitionIdColumn),
+						1))
+				.toList();
+	}
+
+	private static String joinAlternatives(List<String> theAlternatives) {
+		if (theAlternatives.isEmpty()) {
+			return "1 = 0";
+		}
+		return "(" + String.join(" OR ", theAlternatives) + ")";
 	}
 
 	private List<Integer> nonNullPartitionIds() {

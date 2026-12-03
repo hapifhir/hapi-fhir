@@ -15,7 +15,9 @@ import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.RestOperationTypeEnum;
 import ca.uhn.fhir.util.HapiExtensions;
 import org.hl7.fhir.r5.model.BooleanType;
+import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r5.model.Enumerations;
+import org.hl7.fhir.r5.model.Organization;
 import org.hl7.fhir.r5.model.Patient;
 import org.hl7.fhir.r5.model.Subscription;
 import org.hl7.fhir.r5.model.SubscriptionTopic;
@@ -154,6 +156,32 @@ class SubscriptionTopicPartitionR5IT extends BaseSubscriptionsR5Test {
 		assertThat(getSystemProviderCount())
 				.as("Cross-partition subscription must fire for a Patient created in any partition")
 				.isEqualTo(1);
+	}
+
+	@Test
+	void testCrossPartitionSubscription_notificationShapeInclude_isLoadedFromResourcePartition() throws Exception {
+		SubscriptionTopic topic = buildPatientSubscriptionTopic();
+		SubscriptionTopic.SubscriptionTopicNotificationShapeComponent shape = topic.addNotificationShape();
+		shape.setResource("Patient");
+		shape.addInclude("Patient:organization");
+		createSubscriptionTopic(topic);
+		waitForRegisteredSubscriptionTopicCount(1);
+
+		Subscription subscription = newTopicSubscription(PATIENT_TOPIC_URL, Constants.CT_FHIR_JSON_NEW);
+		subscription.addExtension(HapiExtensions.EXTENSION_SUBSCRIPTION_CROSS_PARTITION, new BooleanType(true));
+		postSubscription(subscription);
+		waitForActivatedSubscriptionCount(1);
+
+		myPartitionInterceptor.setPartitionId(REQ_PART_1);
+		IIdType organizationId = createResource(new Organization(), false);
+		Patient patient = new Patient();
+		patient.getManagingOrganization().setReference(organizationId.getValue());
+		createResource(patient, true);
+
+		List<String> deliveredIds = getLastSystemProviderBundle().getEntry().stream()
+				.map(entry -> entry.getResource().getIdElement().toUnqualifiedVersionless().getValue())
+				.toList();
+		assertThat(deliveredIds).contains(organizationId.toUnqualifiedVersionless().getValue());
 	}
 
 	@Test

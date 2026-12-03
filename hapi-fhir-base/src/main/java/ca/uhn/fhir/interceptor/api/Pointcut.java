@@ -2538,6 +2538,7 @@ public enum Pointcut implements IPointcut {
 	 * This hook is only called if partitioning is enabled in the JPA server, and never for a
 	 * <code>SystemRequestDetails</code>. If no hook is registered, or a hook returns <code>null</code> or
 	 * {@link ca.uhn.fhir.interceptor.model.RequestPartitionId#allPartitions()}, no restriction is applied.
+	 * Included resources may always come from the partition the search itself read, whatever the hook returns.
 	 * </p>
 	 * <p>
 	 * Hooks may accept the following parameters:
