@@ -37,6 +37,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -711,6 +712,45 @@ public class TermValueSetStorageSvcImplTest extends BaseJpaR5Test {
 			TermValueSet valueSet = myTermValueSetDao.findTermValueSetByUrlAndVersion(VS_URI, "1.0").orElseThrow();
 			assertThat(valueSet.getExpansionStatus()).isEqualTo(theStatus);
 			assertThat(valueSet.getExpansionError()).isEqualTo("recorded by another job");
+		});
+	}
+
+	/**
+	 * A CodeSystem store reset the expansion while the job ran, setting the live row, its staging version or both to
+	 * NOT_EXPANDED: it finds each row that holds codes of the CodeSystem. The live row still holds the codes of its
+	 * earlier expansion while the job runs. The ValueSet needs a new expansion whatever the job's outcome, so it is
+	 * left NOT_EXPANDED for the next scheduled pass to pre-expand, not marked as failed.
+	 */
+	// Created by Claude Opus 5.5
+	@ParameterizedTest
+	@CsvSource({
+		"NOT_EXPANDED,          NOT_EXPANDED",
+		"EXPANSION_IN_PROGRESS, NOT_EXPANDED",
+		"NOT_EXPANDED,          EXPANSION_IN_PROGRESS"
+	})
+	void markValueSetAsFailedToExpandIfStaged_resetByACodeSystemStore_leavesTheValueSetNotExpanded(
+			TermValueSetPreExpansionStatusEnum theLiveStatus, TermValueSetPreExpansionStatusEnum theStagingStatus) {
+		// Setup
+		createValueSetResource("1.0");
+		String stagingVersion = mySvc.startStagingVersion(VS_URI, "1.0", "job-instance-1");
+		runInTransaction(() -> {
+			TermValueSet stagingValueSet = myTermValueSetDao.findTermValueSetByUrlAndVersion(VS_URI, stagingVersion).orElseThrow();
+			stagingValueSet.setExpansionStatus(theStagingStatus);
+			myTermValueSetDao.save(stagingValueSet);
+			TermValueSet valueSet = myTermValueSetDao.findTermValueSetByUrlAndVersion(VS_URI, "1.0").orElseThrow();
+			valueSet.setExpansionStatus(theLiveStatus);
+			myTermValueSetDao.save(valueSet);
+		});
+
+		// Test
+		boolean marked = mySvc.markValueSetAsFailedToExpandIfStaged(VS_URI, "1.0", stagingVersion, "the failure");
+
+		// Verify
+		assertThat(marked).isFalse();
+		runInTransaction(() -> {
+			TermValueSet valueSet = myTermValueSetDao.findTermValueSetByUrlAndVersion(VS_URI, "1.0").orElseThrow();
+			assertThat(valueSet.getExpansionStatus()).isEqualTo(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED);
+			assertThat(valueSet.getExpansionError()).isNull();
 		});
 	}
 

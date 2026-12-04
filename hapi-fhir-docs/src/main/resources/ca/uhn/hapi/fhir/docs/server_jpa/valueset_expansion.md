@@ -54,10 +54,10 @@ job depends on which resource changed:
   - `FAILED_TO_EXPAND` ones, whatever the failure was. They keep their error until a pre-expansion job starts
     for them.
 
-  This does **not** queue a pre-expansion job. These ValueSets stay `NOT_EXPANDED`, and are expanded in memory
-  on each request, until something else queues one, such as an update of the `ValueSet` or an explicit
-  [`$invalidate-expansion`](#invalidate-expansion) call. To find them, call
-  [`$hapi.fhir.expansion-status`](#expansion-status) with `expansionStatus=NOT_EXPANDED`. A terminology upload
+  This does not queue a pre-expansion job itself. The [scheduled pre-expansion](#scheduled-pre-expansion) queues
+  one for each of these ValueSets. Until their job has run, they are expanded in memory on each
+  request. To find them, call [`$hapi.fhir.expansion-status`](#expansion-status) with
+  `expansionStatus=NOT_EXPANDED`. A terminology upload
   (`$hapi.fhir.upload-terminology.create-job`) resets them when it finishes; an `ADD` or `REMOVE` upload also
   resets them as each part of it is stored.
 
@@ -67,6 +67,23 @@ job depends on which resource changed:
   failed and expanded ValueSets that hold none of the `CodeSystem`'s codes.
 - **Calling [`$invalidate-expansion`](#invalidate-expansion)** on a `ValueSet` explicitly queues a
   pre-expansion job for it, regardless of its current status.
+- <a id="scheduled-pre-expansion"></a>**The scheduled pre-expansion** runs every minute, on one server of a cluster
+  at a time. It queues a pre-expansion job for each `NOT_EXPANDED` `ValueSet` that has none queued or running, such
+  as one reset by a `CodeSystem` change or stored while pre-expansion was disabled. It queues at most 50 each minute,
+  oldest first. It does not retry a `FAILED_TO_EXPAND` `ValueSet`. Storing a `CodeSystem` it includes resets it to
+  `NOT_EXPANDED`, so a later pass queues it; updating the `ValueSet` or calling `$invalidate-expansion` on it queues a
+  job directly.
+
+  It queues nothing while a terminology upload job or an asynchronous package install job is queued or running, so
+  that it does not queue jobs for ValueSets the upload or install is still resetting.
+
+  It does not wait for other bulk loads, such as a synchronous package install, a bulk `$import` or a script
+  storing `CodeSystem`s. A job it queues during such a load can be reset by a later `CodeSystem` in the same load and
+  run again. The expansions are still correct, but the load runs more pre-expansion jobs than it needs. For a long load of
+  `CodeSystem`s used by many or large ValueSets, disable the pre-expansion task
+  (`JpaStorageSettings#setEnableTaskPreExpandValueSets(false)`, on every server of a cluster) for the duration of
+  the load. When it is enabled again, the scheduled pre-expansion queues a job for each `ValueSet` left
+  `NOT_EXPANDED`.
 
 Whichever way it is queued, the job performs the same steps:
 
@@ -81,7 +98,9 @@ A job that fails unexpectedly or is cancelled before its last step also ends wit
 `FAILED_TO_EXPAND`, and `EXPANSION_ERROR` then holds the error message of the batch job. The concepts
 the job had written so far are removed by a separate batch job, `PRE_EXPAND_VALUESET_CLEANUP`. A job
 that was superseded, for example because the `ValueSet` was updated while it ran, does not change the
-status set by the job that replaced it.
+status set by the job that replaced it. A job that fails after a `CodeSystem` store reset the
+`ValueSet`, or the expansion the job was writing, leaves the `ValueSet` `NOT_EXPANDED`, so that the
+scheduled pre-expansion queues it again.
 
 While a terminology reindex is running, the job waits and retries until the reindex has finished.
 
@@ -244,8 +263,9 @@ example: `Unable to expand ValueSet because CodeSystem could not be found: http:
 ### Common failure reasons
 
 - **CodeSystem not loaded** — The `ValueSet` references a CodeSystem, or a CodeSystem version (shown as
-  `url|version`), that has not been uploaded to the server. Upload it and then invalidate the failed
-  ValueSets to trigger re-expansion. For an unknown version, you can instead
+  `url|version`), that has not been uploaded to the server. Upload it. The failed pre-expansions of the ValueSets
+  that include it directly are then reset, and the [scheduled pre-expansion](#scheduled-pre-expansion) runs them
+  again. Invalidate the others to trigger re-expansion. For an unknown version, you can instead
   [use the current version](/hapi-fhir/docs/validation/validation_support_modules.html#use-current-codesystem-version).
 - **Unsupported filter** — The `ValueSet` uses a filter operator not supported by the server for that
   CodeSystem type.

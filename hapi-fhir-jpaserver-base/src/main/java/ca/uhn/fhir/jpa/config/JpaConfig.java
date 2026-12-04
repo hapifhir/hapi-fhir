@@ -77,6 +77,7 @@ import ca.uhn.fhir.jpa.dao.data.IResourceSearchUrlDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceTagDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceTypeDao;
 import ca.uhn.fhir.jpa.dao.data.ITagDefinitionDao;
+import ca.uhn.fhir.jpa.dao.data.ITermValueSetDao;
 import ca.uhn.fhir.jpa.dao.expunge.ExpungeEverythingService;
 import ca.uhn.fhir.jpa.dao.expunge.ExpungeOperation;
 import ca.uhn.fhir.jpa.dao.expunge.ExpungeService;
@@ -187,6 +188,7 @@ import ca.uhn.fhir.jpa.term.TermCodeSystemStorageSvcImpl;
 import ca.uhn.fhir.jpa.term.TermConceptMappingSvcImpl;
 import ca.uhn.fhir.jpa.term.TermReadSvcImpl;
 import ca.uhn.fhir.jpa.term.TermReindexingSvcImpl;
+import ca.uhn.fhir.jpa.term.TermValueSetPreExpansionScheduler;
 import ca.uhn.fhir.jpa.term.TermValueSetStorageSvcImpl;
 import ca.uhn.fhir.jpa.term.api.ITermCodeSystemStorageSvc;
 import ca.uhn.fhir.jpa.term.api.ITermConceptMappingSvc;
@@ -1028,6 +1030,17 @@ public class JpaConfig {
 	@Bean
 	public ITermValueSetStorageSvc termValueSetStorageSvc() {
 		return new TermValueSetStorageSvcImpl();
+	}
+
+	@Bean
+	public TermValueSetPreExpansionScheduler termValueSetPreExpansionScheduler(
+			JpaStorageSettings theStorageSettings,
+			PartitionSettings thePartitionSettings,
+			ITermValueSetDao theTermValueSetDao,
+			IJobCoordinator theJobCoordinator,
+			IHapiTransactionService theTxService) {
+		return new TermValueSetPreExpansionScheduler(
+				theStorageSettings, thePartitionSettings, theTermValueSetDao, theJobCoordinator, theTxService);
 	}
 
 	@Bean

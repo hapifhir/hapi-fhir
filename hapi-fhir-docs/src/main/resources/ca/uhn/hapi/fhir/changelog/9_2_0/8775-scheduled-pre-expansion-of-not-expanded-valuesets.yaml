@@ -1,0 +1,6 @@
+---
+type: fix
+issue: 8775
+title: "Previously, a `ValueSet` left `NOT_EXPANDED`, such as one whose pre-expansion a `CodeSystem` change reset,
+  was never pre-expanded again and was expanded in memory on each request instead. A scheduled task now pre-expands
+  these ValueSets."
