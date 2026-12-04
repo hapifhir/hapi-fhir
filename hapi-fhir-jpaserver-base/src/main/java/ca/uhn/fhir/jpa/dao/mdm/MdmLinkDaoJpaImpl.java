@@ -333,13 +333,14 @@ public class MdmLinkDaoJpaImpl implements IMdmLinkDao<JpaPid, MdmLink> {
 		if (!CollectionUtils.isEmpty(theParams.getPartitionIds())) {
 			Expression<Integer> exp = from.get(PARTITION_ID_NAME).get(PARTITION_ID_NAME);
 			List<Integer> partitionIds = theParams.getPartitionIds();
+			boolean includesDefaultPartition = partitionIds.stream().anyMatch(Objects::isNull);
 			List<Integer> nonNullPartitionIds =
 					partitionIds.stream().filter(Objects::nonNull).toList();
 			List<Predicate> partitionPredicates = new ArrayList<>();
 			if (!nonNullPartitionIds.isEmpty()) {
 				partitionPredicates.add(exp.in(nonNullPartitionIds));
 			}
-			if (nonNullPartitionIds.size() < partitionIds.size()) {
+			if (includesDefaultPartition) {
 				partitionPredicates.add(exp.isNull());
 			}
 			andPredicates.add(criteriaBuilder.or(partitionPredicates.toArray(new Predicate[0])));

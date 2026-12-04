@@ -66,6 +66,8 @@ public class MdmSyncClearSvc implements DisposableBean {
 
 	static final int MAX_WAIT_SECONDS = 300;
 	static final int DEFAULT_BATCH_SIZE = 500;
+	private static final int THREAD_POOL_SIZE = 2;
+	private static final int THREAD_POOL_QUEUE_CAPACITY = 100;
 
 	private final IMdmSettings myMdmSettings;
 	private final IMdmLinkDao myMdmLinkDao;
@@ -86,7 +88,8 @@ public class MdmSyncClearSvc implements DisposableBean {
 		myGoldenResourceSearchSvc = theGoldenResourceSearchSvc;
 		myMdmClearHelperSvc = theMdmClearHelperSvc;
 		myTransactionService = theTransactionService;
-		myExecutor = ThreadPoolUtil.newThreadPool(2, 2, "mdm-sync-clear-", 100);
+		myExecutor = ThreadPoolUtil.newThreadPool(
+				THREAD_POOL_SIZE, THREAD_POOL_SIZE, "mdm-sync-clear-", THREAD_POOL_QUEUE_CAPACITY);
 	}
 
 	/**
