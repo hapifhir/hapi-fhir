@@ -102,10 +102,6 @@ import static org.junit.jupiter.api.Assertions.fail;
  * allowed to start at all - including the content a job produces when it runs against terminology
  * that is not in the state it needs. {@link ValueSetExpansionR4Test} covers {@code $expand}
  * content/query behavior generally.
- * <p>
- * {@link WhenACodeSystemIsStored} covers the expansions that storing a CodeSystem resets, and
- * {@link WhenAnImportChangesTheCodeSystem} the ones that a terminology import resets.
- * </p>
  */
 // Created by claude-sonnet-5
 class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
@@ -1065,10 +1061,9 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 	}
 
 	/**
-	 * Storing a CodeSystem resets the ValueSets that use it to {@code NOT_EXPANDED} and starts no pre-expansion: one
-	 * expanded from its earlier content, and one whose pre-expansion failed because the CodeSystem was missing. Until
-	 * they are pre-expanded again, they are expanded from the current codes on each request. An import is covered by
-	 * {@link WhenAnImportChangesTheCodeSystem}.
+	 * Storing a CodeSystem resets the ValueSets that use it to {@code NOT_EXPANDED}, both expanded and failed ones, and
+	 * starts no pre-expansion. Until they are pre-expanded again, they are expanded from the current codes on each
+	 * request.
 	 */
 	@Nested
 	// Created by Claude Opus 5.5
@@ -1177,9 +1172,8 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 		}
 
 		/**
-		 * As {@link #preExpansion_codeSystemCreatedAfterExpansionFailed_resetsTheValueSetToNotExpanded}, but
-		 * through the terminology import job. The job stores the CodeSystem resource in its
-		 * first step and makes the uploaded version current only in its last.
+		 * As {@link #preExpansion_codeSystemCreatedAfterExpansionFailed_resetsTheValueSetToNotExpanded}, but through the
+		 * terminology import job.
 		 */
 		// Created by Claude Opus 5.5
 		@Test
