@@ -26,6 +26,7 @@ public class PreferHeader {
 	private PreferReturnEnum myReturn;
 	private boolean myRespondAsync;
 	private PreferHandlingEnum myHanding;
+	private Integer myWait;
 
 	@Nullable
 	public PreferReturnEnum getReturn() {
@@ -53,5 +54,19 @@ public class PreferHeader {
 
 	public void setHanding(PreferHandlingEnum theHanding) {
 		myHanding = theHanding;
+	}
+
+	/**
+	 * @return the number of seconds the client is prepared to wait, from <code>Prefer: wait=n</code>, or
+	 * <code>null</code> if the header has no valid <code>wait</code> preference
+	 */
+	@Nullable
+	public Integer getWait() {
+		return myWait;
+	}
+
+	public PreferHeader setWait(@Nullable Integer theWait) {
+		myWait = theWait;
+		return this;
 	}
 }

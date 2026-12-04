@@ -329,6 +329,7 @@ public class Constants {
 	public static final Set<String> CTS_JSON =
 			Set.of(CT_FHIR_JSON, CT_FHIR_JSON_NEW, CT_JSON, FORMAT_JSON, FORMATS_HTML_JSON);
 	public static final String HEADER_PREFER_RESPOND_ASYNC = "respond-async";
+	public static final String HEADER_PREFER_WAIT = "wait";
 	public static final int STATUS_HTTP_412_PAYLOAD_TOO_LARGE = 413;
 	public static final String OPERATION_NAME_GRAPHQL = "$graphql";
 	/**

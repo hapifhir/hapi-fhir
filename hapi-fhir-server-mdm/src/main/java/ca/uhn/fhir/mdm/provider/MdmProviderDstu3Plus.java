@@ -30,6 +30,7 @@ import ca.uhn.fhir.mdm.api.IMdmSubmitSvc;
 import ca.uhn.fhir.mdm.api.MdmConstants;
 import ca.uhn.fhir.mdm.api.paging.MdmPageRequest;
 import ca.uhn.fhir.mdm.api.params.MdmQuerySearchParameters;
+import ca.uhn.fhir.mdm.model.MdmClearOutcome;
 import ca.uhn.fhir.mdm.model.MdmCreateOrUpdateParams;
 import ca.uhn.fhir.mdm.model.MdmMergeGoldenResourcesParams;
 import ca.uhn.fhir.mdm.model.MdmTransactionContext;
@@ -42,6 +43,7 @@ import ca.uhn.fhir.rest.annotation.Operation;
 import ca.uhn.fhir.rest.annotation.OperationParam;
 import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
+import ca.uhn.fhir.rest.server.RestfulServerUtils;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.provider.ProviderConstants;
 import ca.uhn.fhir.rest.server.servlet.ServletRequestDetails;
@@ -211,7 +213,11 @@ public class MdmProviderDstu3Plus extends BaseMdmProvider {
 	@Operation(
 			name = ProviderConstants.OPERATION_MDM_CLEAR,
 			returnParameters = {
-				@OperationParam(name = ProviderConstants.OPERATION_BATCH_RESPONSE_JOB_ID, typeName = "decimal")
+				@OperationParam(name = ProviderConstants.OPERATION_BATCH_RESPONSE_JOB_ID, typeName = "decimal"),
+				@OperationParam(name = ProviderConstants.OPERATION_MDM_CLEAR_OUT_PARAM_STATUS, typeName = "code"),
+				@OperationParam(
+						name = ProviderConstants.OPERATION_MDM_CLEAR_OUT_PARAM_RESOURCES_CLEARED,
+						typeName = "integer")
 			})
 	public IBaseParameters clearMdmLinks(
 			@OperationParam(
@@ -234,7 +240,40 @@ public class MdmProviderDstu3Plus extends BaseMdmProvider {
 			resourceNames.addAll(myMdmSettings.getMdmRules().getMdmTypes());
 		}
 
-		return myMdmControllerSvc.submitMdmClearJob(resourceNames, theBatchSize, theRequestDetails);
+		Integer waitSeconds = RestfulServerUtils.parsePreferHeader(theRequestDetails.getHeader(Constants.HEADER_PREFER))
+				.getWait();
+		if (waitSeconds == null) {
+			return myMdmControllerSvc.submitMdmClearJob(resourceNames, theBatchSize, theRequestDetails);
+		}
+
+		if (theBatchSize != null) {
+			throw new InvalidRequestException(Msg.code(3089) + ProviderConstants.OPERATION_MDM_CLEAR
+					+ " does not accept " + ProviderConstants.OPERATION_MDM_BATCH_SIZE + " with a Prefer: wait header");
+		}
+
+		MdmClearOutcome outcome =
+				myMdmControllerSvc.clearMdmLinksSynchronously(resourceNames, waitSeconds, theRequestDetails);
+		theRequestDetails
+				.getServletResponse()
+				.setStatus(
+						outcome.status() == MdmClearOutcome.Status.COMPLETED
+								? Constants.STATUS_HTTP_200_OK
+								: Constants.STATUS_HTTP_202_ACCEPTED);
+
+		IBaseParameters retVal = ParametersUtil.newInstance(myFhirContext);
+		ParametersUtil.addParameterToParametersCode(
+				myFhirContext,
+				retVal,
+				ProviderConstants.OPERATION_MDM_CLEAR_OUT_PARAM_STATUS,
+				outcome.status().name());
+		if (outcome.resourcesCleared() != null) {
+			ParametersUtil.addParameterToParametersInteger(
+					myFhirContext,
+					retVal,
+					ProviderConstants.OPERATION_MDM_CLEAR_OUT_PARAM_RESOURCES_CLEARED,
+					outcome.resourcesCleared());
+		}
+		return retVal;
 	}
 
 	private void validateResourceNames(List<String> theResourceNames) {

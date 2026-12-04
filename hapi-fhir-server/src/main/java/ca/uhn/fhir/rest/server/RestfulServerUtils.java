@@ -53,6 +53,7 @@ import ca.uhn.fhir.util.UrlUtil;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Multimap;
 import com.google.common.collect.Sets;
+import com.google.common.primitives.Ints;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import jakarta.servlet.ServletContext;
@@ -874,7 +875,7 @@ public class RestfulServerUtils {
 
 				String key;
 				String value;
-				if (eqIndex == -1 || eqIndex >= next.length() - 2) {
+				if (eqIndex == -1 || eqIndex >= next.length() - 1) {
 					key = next;
 					value = "";
 				} else {
@@ -895,15 +896,25 @@ public class RestfulServerUtils {
 				} else if (key.equals(Constants.HEADER_PREFER_RESPOND_ASYNC)) {
 
 					retVal.setRespondAsync(true);
+
+				} else if (key.equals(Constants.HEADER_PREFER_WAIT)) {
+
+					retVal.setWait(parseWaitSeconds(value));
 				}
 			}
 		}
 		return retVal;
 	}
 
+	@Nullable
+	private static Integer parseWaitSeconds(String theValue) {
+		Integer seconds = Ints.tryParse(theValue);
+		return seconds != null && seconds >= 0 ? seconds : null;
+	}
+
 	private static String cleanUpValue(String value) {
 		if (value.length() < 2) {
-			value = "";
+			return "";
 		}
 		if ('"' == value.charAt(0) && '"' == value.charAt(value.length() - 1)) {
 			value = value.substring(1, value.length() - 1);

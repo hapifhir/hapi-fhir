@@ -4,6 +4,12 @@ import ca.uhn.fhir.interceptor.api.IInterceptorService;
 import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.entity.MdmLink;
+import ca.uhn.fhir.jpa.model.dao.JpaPid;
+import ca.uhn.fhir.mdm.api.IMdmSettings;
+import ca.uhn.fhir.mdm.dao.IMdmLinkDao;
+import ca.uhn.fhir.mdm.model.MdmClearOutcome;
+import ca.uhn.fhir.rest.server.exceptions.UnprocessableEntityException;
+import ca.uhn.fhir.rest.server.provider.ProviderConstants;
 import ca.uhn.fhir.jpa.entity.PartitionEntity;
 import ca.uhn.fhir.jpa.interceptor.UserRequestRetryVersionConflictsInterceptor;
 import ca.uhn.fhir.jpa.mdm.provider.BaseLinkR4Test;
@@ -46,16 +52,23 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 import static ca.uhn.fhir.mdm.provider.MdmProviderDstu3Plus.DEFAULT_PAGE_SIZE;
 import static ca.uhn.fhir.mdm.provider.MdmProviderDstu3Plus.MAX_PAGE_SIZE;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 
 public class MdmControllerSvcImplTest extends BaseLinkR4Test {
 	private static final Logger ourLog = LoggerFactory.getLogger(MdmControllerSvcImplTest.class);
@@ -66,6 +79,9 @@ public class MdmControllerSvcImplTest extends BaseLinkR4Test {
 	@MockitoSpyBean
 	@Autowired
 	IRequestPartitionHelperSvc myRequestPartitionHelperSvc;
+
+	@MockitoSpyBean
+	IMdmLinkDao<JpaPid, MdmLink> myMdmLinkDaoSpy;
 
 	@Autowired
 	private IInterceptorService myInterceptorService;
@@ -260,6 +276,103 @@ public class MdmControllerSvcImplTest extends BaseLinkR4Test {
 		 Optional<MdmLink> link2b = myMdmLinkDaoSvc.findMdmLinkBySource(practitioner2b);
 		 assertThat(link2b).isEmpty();
 	 }
+
+	@Test
+	void testSyncMdmClear_clearsOnlyTheRequestPartition() {
+		assertLinkCount(1);
+		createPractitionerAndUpdateLinksOnPartition(buildJanePractitioner(), RequestPartitionId.fromPartitionId(1));
+		createPractitionerAndUpdateLinksOnPartition(buildJanePractitioner(), RequestPartitionId.fromPartitionId(2));
+		assertLinkCount(3);
+
+		MdmClearOutcome outcome = myMdmControllerSvc.clearMdmLinksSynchronously(
+			List.of("Practitioner"), 60, requestForTenant(PARTITION_2));
+
+		assertThat(outcome.status()).isEqualTo(MdmClearOutcome.Status.COMPLETED);
+		assertThat(outcome.resourcesCleared()).isEqualTo(1);
+		assertLinkCount(2);
+		assertThat(myMdmLinkDao.findAll())
+			.extracting(link -> link.getPartitionId() == null ? null : link.getPartitionId().getPartitionId())
+			.doesNotContain(2);
+	}
+
+	@Test
+	void testSyncMdmClear_maxLinkCountAppliesPerPartition() {
+		createPractitionerAndUpdateLinksOnPartition(buildJanePractitioner(), RequestPartitionId.fromPartitionId(1));
+		createPractitionerAndUpdateLinksOnPartition(buildJanePractitioner(), RequestPartitionId.fromPartitionId(1));
+		createPractitionerAndUpdateLinksOnPartition(buildJanePractitioner(), RequestPartitionId.fromPartitionId(2));
+		myMdmSettings.setSyncMdmClearMaxLinkCount(1);
+		try {
+			assertThatThrownBy(() -> myMdmControllerSvc.clearMdmLinksSynchronously(
+				List.of("Practitioner"), 60, requestForTenant(PARTITION_1)))
+				.isInstanceOf(UnprocessableEntityException.class);
+
+			MdmClearOutcome outcome = myMdmControllerSvc.clearMdmLinksSynchronously(
+				List.of("Practitioner"), 60, requestForTenant(PARTITION_2));
+			assertThat(outcome.status()).isEqualTo(MdmClearOutcome.Status.COMPLETED);
+		} finally {
+			myMdmSettings.setSyncMdmClearMaxLinkCount(IMdmSettings.DEFAULT_SYNC_MDM_CLEAR_MAX_LINK_COUNT);
+		}
+	}
+
+	@Test
+	void testSyncMdmClear_maxLinkCountCountsDefaultPartitionLinks() {
+		assertLinkCount(1);
+		createPractitionerAndUpdateLinksOnPartition(buildJanePractitioner(), RequestPartitionId.defaultPartition(myPartitionSettings));
+		assertLinkCount(2);
+		myMdmSettings.setSyncMdmClearMaxLinkCount(1);
+		try {
+			assertThatThrownBy(() -> myMdmControllerSvc.clearMdmLinksSynchronously(
+				List.of("Practitioner"), 60, requestForTenant(ProviderConstants.DEFAULT_PARTITION_NAME)))
+				.isInstanceOf(UnprocessableEntityException.class)
+				.hasMessageContaining("holds 2 MDM links");
+		} finally {
+			myMdmSettings.setSyncMdmClearMaxLinkCount(IMdmSettings.DEFAULT_SYNC_MDM_CLEAR_MAX_LINK_COUNT);
+		}
+		assertLinkCount(2);
+	}
+
+	@Test
+	void testSyncMdmClear_notFinishedWithinWait_returnsInProgressAndConcurrentRequestJoins() throws InterruptedException {
+		createPractitionerAndUpdateLinksOnPartition(buildJanePractitioner(), RequestPartitionId.fromPartitionId(2));
+		createPatientAndUpdateLinksOnPartition(buildFrankPatient(), RequestPartitionId.fromPartitionId(2));
+		assertLinkCount(3);
+
+		CountDownLatch clearStarted = new CountDownLatch(1);
+		CountDownLatch releaseClear = new CountDownLatch(1);
+		AtomicInteger clearsStarted = new AtomicInteger();
+		doAnswer(theInvocation -> {
+			clearsStarted.incrementAndGet();
+			clearStarted.countDown();
+			assertThat(releaseClear.await(60, TimeUnit.SECONDS)).isTrue();
+			return theInvocation.callRealMethod();
+		}).when(myMdmLinkDaoSpy).deleteLinksWithAnyReferenceToPids(anyList());
+
+		try {
+			MdmClearOutcome first = myMdmControllerSvc.clearMdmLinksSynchronously(
+				List.of("Practitioner"), 1, requestForTenant(PARTITION_2));
+			assertThat(first.status()).isEqualTo(MdmClearOutcome.Status.IN_PROGRESS);
+			assertThat(first.resourcesCleared()).isNull();
+			assertThat(clearStarted.await(60, TimeUnit.SECONDS)).isTrue();
+
+			MdmClearOutcome joined = myMdmControllerSvc.clearMdmLinksSynchronously(
+				List.of("Patient"), 1, requestForTenant(PARTITION_2));
+			assertThat(joined.status()).isEqualTo(MdmClearOutcome.Status.IN_PROGRESS);
+		} finally {
+			releaseClear.countDown();
+		}
+
+		await().until(() -> myMdmLinkDao.count() == 2);
+		assertThat(clearsStarted).hasValue(1);
+		assertThat(myMdmLinkDao.findAll())
+			.extracting(MdmLink::getMdmSourceType)
+			.containsOnly("Patient");
+	}
+
+	private ServletRequestDetails requestForTenant(String theTenantId) {
+		ServletRequestDetails details = new ServletRequestDetails();
+		details.setTenantId(theTenantId);
+		return details;
+	}
 
 	private class PartitionIdMatcher implements ArgumentMatcher<RequestPartitionId> {
 		private final RequestPartitionId myRequestPartitionId;

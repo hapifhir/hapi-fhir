@@ -1,5 +1,13 @@
 package ca.uhn.fhir.jpa.mdm.provider;
 
+import ca.uhn.fhir.interceptor.api.IAnonymousInterceptor;
+import ca.uhn.fhir.interceptor.api.Pointcut;
+import ca.uhn.fhir.mdm.api.IMdmSettings;
+import ca.uhn.fhir.mdm.model.MdmClearOutcome;
+import ca.uhn.fhir.mdm.model.mdmevents.MdmClearEvent;
+import ca.uhn.fhir.rest.server.exceptions.UnprocessableEntityException;
+import ca.uhn.fhir.rest.server.provider.ProviderConstants;
+import org.springframework.mock.web.MockHttpServletResponse;
 import ca.uhn.fhir.jpa.api.model.DaoMethodOutcome;
 import ca.uhn.fhir.jpa.entity.MdmLink;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
@@ -41,6 +49,7 @@ import java.util.regex.Pattern;
 
 import static ca.uhn.fhir.mdm.api.MdmMatchOutcome.POSSIBLE_MATCH;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -357,6 +366,112 @@ public class MdmProviderClearLinkR4Test extends BaseLinkR4Test {
 		} catch (InvalidRequestException e) {
 			assertEquals("HAPI-1500: $mdm-clear does not support resource type: Observation", e.getMessage());
 		}
+	}
+
+	@Test
+	void testClearWithoutPreferWait_startsJob() {
+		Parameters result = (Parameters) myMdmProvider.clearMdmLinks(null, null, myRequestDetails);
+
+		assertThat(responseStatus()).isEqualTo(Constants.STATUS_HTTP_200_OK);
+		assertThat(result.getParameter(ProviderConstants.OPERATION_MDM_CLEAR_OUT_PARAM_STATUS)).isNull();
+		String jobId = BatchHelperR4.jobIdFromBatch2Parameters(result);
+		assertThat(jobId).isNotBlank();
+		myBatch2JobHelper.awaitJobCompletion(jobId);
+		assertNoLinksExist();
+	}
+
+	@Test
+	void testClearWithPreferWait_completesWithinWait_returnsCompletedAndResourcesCleared() {
+		assertLinkCount(2);
+		myRequestDetails.addHeader(Constants.HEADER_PREFER, "wait=60");
+
+		Parameters result = (Parameters) myMdmProvider.clearMdmLinks(null, null, myRequestDetails);
+
+		assertThat(responseStatus()).isEqualTo(Constants.STATUS_HTTP_200_OK);
+		assertThat(result.getParameterValue(ProviderConstants.OPERATION_MDM_CLEAR_OUT_PARAM_STATUS).primitiveValue())
+			.isEqualTo(MdmClearOutcome.Status.COMPLETED.name());
+		assertThat(result.getParameterValue(ProviderConstants.OPERATION_MDM_CLEAR_OUT_PARAM_RESOURCES_CLEARED).primitiveValue())
+			.isEqualTo("2");
+		assertThat(result.getParameter(ProviderConstants.OPERATION_BATCH_RESPONSE_JOB_ID)).isNull();
+		assertNoLinksExist();
+		assertNoGoldenPatientsExist();
+	}
+
+	@Test
+	void testClearWithPreferWait_onlyClearsRequestedResourceType() {
+		myRequestDetails.addHeader(Constants.HEADER_PREFER, "wait=60");
+
+		Parameters result = (Parameters) myMdmProvider.clearMdmLinks(getResourceNames("Practitioner"), null, myRequestDetails);
+
+		assertThat(result.getParameterValue(ProviderConstants.OPERATION_MDM_CLEAR_OUT_PARAM_RESOURCES_CLEARED).primitiveValue())
+			.isEqualTo("1");
+		assertNoPractitionerLinksExist();
+		assertLinkCount(1);
+	}
+
+	@Test
+	void testClearWithPreferWaitAndBatchSize_isRejected() {
+		myRequestDetails.addHeader(Constants.HEADER_PREFER, "wait=60");
+
+		assertThatThrownBy(() -> myMdmProvider.clearMdmLinks(null, new DecimalType(5), myRequestDetails))
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessageContaining(ProviderConstants.OPERATION_MDM_BATCH_SIZE)
+			.extracting(e -> ((InvalidRequestException) e).getStatusCode())
+			.isEqualTo(Constants.STATUS_HTTP_400_BAD_REQUEST);
+		assertLinkCount(2);
+	}
+
+	@Test
+	void testClearWithPreferWait_linkCountAboveMax_isRejected() {
+		myMdmSettings.setSyncMdmClearMaxLinkCount(1);
+		myRequestDetails.addHeader(Constants.HEADER_PREFER, "wait=60");
+		try {
+			assertThatThrownBy(() -> myMdmProvider.clearMdmLinks(null, null, myRequestDetails))
+				.isInstanceOf(UnprocessableEntityException.class)
+				.hasMessageContaining("holds 2 MDM links")
+				.hasMessageContaining("maximum of 1")
+				.extracting(e -> ((UnprocessableEntityException) e).getStatusCode())
+				.isEqualTo(Constants.STATUS_HTTP_422_UNPROCESSABLE_ENTITY);
+		} finally {
+			myMdmSettings.setSyncMdmClearMaxLinkCount(IMdmSettings.DEFAULT_SYNC_MDM_CLEAR_MAX_LINK_COUNT);
+		}
+		assertLinkCount(2);
+	}
+
+	@Test
+	void testClearWithPreferWait_linkCountAtMax_isCleared() {
+		myMdmSettings.setSyncMdmClearMaxLinkCount(2);
+		myRequestDetails.addHeader(Constants.HEADER_PREFER, "wait=60");
+		try {
+			myMdmProvider.clearMdmLinks(null, null, myRequestDetails);
+		} finally {
+			myMdmSettings.setSyncMdmClearMaxLinkCount(IMdmSettings.DEFAULT_SYNC_MDM_CLEAR_MAX_LINK_COUNT);
+		}
+		assertThat(responseStatus()).isEqualTo(Constants.STATUS_HTTP_200_OK);
+		assertNoLinksExist();
+	}
+
+	@Test
+	void testClearWithPreferWait_firesMdmClearPointcut() {
+		List<MdmClearEvent> events = new ArrayList<>();
+		IAnonymousInterceptor interceptor = (thePointcut, theArgs) -> events.add(theArgs.get(MdmClearEvent.class));
+		myInterceptorRegistry.registerAnonymousInterceptor(Pointcut.MDM_CLEAR, interceptor);
+		myRequestDetails.addHeader(Constants.HEADER_PREFER, "wait=60");
+		try {
+			myMdmProvider.clearMdmLinks(getResourceNames("Patient"), null, myRequestDetails);
+		} finally {
+			myInterceptorRegistry.unregisterInterceptor(interceptor);
+		}
+
+		assertThat(events).singleElement()
+			.satisfies(e -> {
+				assertThat(e.getResourceTypes()).containsExactly("Patient");
+				assertThat(e.getBatchSize()).isNull();
+			});
+	}
+
+	private int responseStatus() {
+		return ((MockHttpServletResponse) myRequestDetails.getServletResponse()).getStatus();
 	}
 
 	@Nonnull

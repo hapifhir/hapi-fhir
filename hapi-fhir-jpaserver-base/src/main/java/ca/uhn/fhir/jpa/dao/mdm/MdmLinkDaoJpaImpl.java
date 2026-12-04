@@ -74,6 +74,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
@@ -331,8 +332,17 @@ public class MdmLinkDaoJpaImpl implements IMdmLinkDao<JpaPid, MdmLink> {
 		}
 		if (!CollectionUtils.isEmpty(theParams.getPartitionIds())) {
 			Expression<Integer> exp = from.get(PARTITION_ID_NAME).get(PARTITION_ID_NAME);
-			Predicate linkSourcePredicate = exp.in(theParams.getPartitionIds());
-			andPredicates.add(linkSourcePredicate);
+			List<Integer> partitionIds = theParams.getPartitionIds();
+			List<Integer> nonNullPartitionIds =
+					partitionIds.stream().filter(Objects::nonNull).toList();
+			List<Predicate> partitionPredicates = new ArrayList<>();
+			if (!nonNullPartitionIds.isEmpty()) {
+				partitionPredicates.add(exp.in(nonNullPartitionIds));
+			}
+			if (nonNullPartitionIds.size() < partitionIds.size()) {
+				partitionPredicates.add(exp.isNull());
+			}
+			andPredicates.add(criteriaBuilder.or(partitionPredicates.toArray(new Predicate[0])));
 		}
 
 		if (theParams.getResourceType() != null) {

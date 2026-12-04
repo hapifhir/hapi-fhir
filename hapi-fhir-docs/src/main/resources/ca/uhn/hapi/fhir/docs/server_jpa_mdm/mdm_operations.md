@@ -901,6 +901,54 @@ Content-Type: application/fhir+json
 This operation returns the job execution id of the Spring Batch job that will be run to remove all the links and their
 golden resources.
 
+### Clearing Synchronously
+
+To clear without a batch job, send the `Prefer: wait=n` header, where `n` is the number of seconds you are prepared to
+wait for the clear to finish. `n` is capped at 300 seconds. The clear applies to the partition of the request.
+
+```http
+POST /$mdm-clear
+Content-Type: application/fhir+json
+Prefer: wait=60
+
+{
+  "resourceType": "Parameters",
+  "parameter": [ {
+    "name": "resourceType",
+    "valueString": "Patient"
+  } ]
+}
+```
+
+The server responds with:
+
+* **200 OK** when the clear finishes within `n` seconds. The response has a `status` of `COMPLETED` and a
+  `resourcesCleared` parameter with the number of golden resources that were deleted.
+* **202 Accepted** when the clear does not finish within `n` seconds. The response has a `status` of `IN_PROGRESS`,
+  and the clear continues in the background.
+* **422 Unprocessable Entity** when the partition holds more MDM links than the
+  [Synchronous MDM clear max link count](/hapi-fhir/apidocs/hapi-fhir-server-mdm/ca/uhn/fhir/mdm/rules/config/MdmSettings.html#setSyncMdmClearMaxLinkCount(int))
+  setting (default 10,000). Send the request without the `Prefer` header to clear with a batch job instead.
+* **400 Bad Request** when the request also has a `batchSize` parameter.
+
+```json
+{
+  "resourceType": "Parameters",
+  "parameter": [ {
+    "name": "status",
+    "valueCode": "COMPLETED"
+  }, {
+    "name": "resourcesCleared",
+    "valueInteger": 42
+  } ]
+}
+```
+
+Only one synchronous clear runs for a partition at a time. A request for a partition whose clear is still running
+joins that clear rather than starting another, and gets its result.
+
+The `MDM_CLEAR` pointcut is invoked for synchronous clears, as it is for batch clears.
+
 ## Batch-creating MDM Links
 
 Call the `$mdm-submit` operation to submit patients and practitioners for MDM processing. In the rules-tuning phase of your setup, you can use `$mdm-submit` to apply MDM rules across multiple Resources. An important thing to note is that this operation only submits the resources for processing. Actual MDM processing is run asynchronously, and depending on the size of the affected bundle of resources, may take some time to complete.
