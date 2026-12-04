@@ -904,7 +904,8 @@ golden resources.
 ### Clearing Synchronously
 
 To clear without a batch job, send the `Prefer: wait=n` header, where `n` is the number of seconds you are prepared to
-wait for the clear to finish. `n` is capped at 300 seconds. The clear applies to the partition of the request.
+wait for the clear to finish. `n` may be quoted (`wait="60"`) and is capped at 300 seconds. With `wait=0` the operation
+starts a batch job, as it does without the header. The clear applies to the partition of the request.
 The `batchSize` parameter sets how many golden resources are deleted in each transaction, and defaults to 500.
 
 ```http
@@ -930,6 +931,7 @@ The server responds with:
 * **422 Unprocessable Entity** when the partition holds more MDM links than the
   [Synchronous MDM clear max link count](/hapi-fhir/apidocs/hapi-fhir-server-mdm/ca/uhn/fhir/mdm/rules/config/MdmSettings.html#setSyncMdmClearMaxLinkCount(int))
   setting (default 10,000). Send the request without the `Prefer` header to clear with a batch job instead.
+* **400 Bad Request** when `n` is not a whole number of seconds, or is negative.
 
 ```json
 {

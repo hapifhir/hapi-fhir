@@ -113,16 +113,24 @@ public class RestfulServerUtilsTest {
 	@CsvSource(delimiter = '|', nullValues = "NULL", textBlock = """
 		wait=5                     | 5
 		wait=120                   | 120
+		wait="30"                  | 30
 		respond-async; wait=30     | 30
 		return=minimal, wait = 7   | 7
-		wait=abc                   | NULL
-		wait=-1                    | NULL
+		wait=0                     | 0
+		wait=abc                   | abc
+		wait=-1                    | -1
 		wait=                      | NULL
 		return=minimal             | NULL
 		""")
-	void testParsePreferWait(String theHeader, Integer theExpectedWait) {
+	void testParsePreferWait(String theHeader, String theExpectedWait) {
 		PreferHeader header = RestfulServerUtils.parsePreferHeader(null, theHeader);
 		assertThat(header.getWait()).isEqualTo(theExpectedWait);
+	}
+
+	@Test
+	void testParsePreferReturnQuoted() {
+		PreferHeader header = RestfulServerUtils.parsePreferHeader(null, "return=\"minimal\"");
+		assertThat(header.getReturn()).isEqualTo(PreferReturnEnum.MINIMAL);
 	}
 
 	@Test

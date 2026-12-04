@@ -39,6 +39,8 @@ import org.hl7.fhir.r4.model.StringType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.slf4j.LoggerFactory;
 
@@ -407,6 +409,43 @@ public class MdmProviderClearLinkR4Test extends BaseLinkR4Test {
 			.isEqualTo("1");
 		assertNoPractitionerLinksExist();
 		assertLinkCount(1);
+	}
+
+	@Test
+	void testClearWithPreferWaitZero_startsJob() {
+		myRequestDetails.addHeader(Constants.HEADER_PREFER, "wait=0");
+
+		Parameters result = (Parameters) myMdmProvider.clearMdmLinks(null, null, myRequestDetails);
+
+		assertThat(responseStatus()).isEqualTo(Constants.STATUS_HTTP_200_OK);
+		assertThat(result.getParameter(ProviderConstants.OPERATION_MDM_CLEAR_OUT_PARAM_STATUS)).isNull();
+		myBatch2JobHelper.awaitJobCompletion(BatchHelperR4.jobIdFromBatch2Parameters(result));
+		assertNoLinksExist();
+	}
+
+	@Test
+	void testClearWithQuotedPreferWait_clearsSynchronously() {
+		myRequestDetails.addHeader(Constants.HEADER_PREFER, "wait=\"60\"");
+
+		Parameters result = (Parameters) myMdmProvider.clearMdmLinks(null, null, myRequestDetails);
+
+		assertThat(responseStatus()).isEqualTo(Constants.STATUS_HTTP_200_OK);
+		assertThat(result.getParameterValue(ProviderConstants.OPERATION_MDM_CLEAR_OUT_PARAM_STATUS).primitiveValue())
+			.isEqualTo(MdmClearOutcome.Status.COMPLETED.name());
+		assertNoLinksExist();
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {"wait=-1", "wait=abc", "wait=1.5"})
+	void testClearWithInvalidPreferWait_isRejected(String thePrefer) {
+		myRequestDetails.addHeader(Constants.HEADER_PREFER, thePrefer);
+
+		assertThatThrownBy(() -> myMdmProvider.clearMdmLinks(null, null, myRequestDetails))
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessageContaining("wait")
+			.extracting(e -> ((InvalidRequestException) e).getStatusCode())
+			.isEqualTo(Constants.STATUS_HTTP_400_BAD_REQUEST);
+		assertLinkCount(2);
 	}
 
 	@Test

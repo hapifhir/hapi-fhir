@@ -26,7 +26,7 @@ public class PreferHeader {
 	private PreferReturnEnum myReturn;
 	private boolean myRespondAsync;
 	private PreferHandlingEnum myHanding;
-	private Integer myWait;
+	private String myWait;
 
 	@Nullable
 	public PreferReturnEnum getReturn() {
@@ -57,15 +57,15 @@ public class PreferHeader {
 	}
 
 	/**
-	 * @return the number of seconds the client is prepared to wait, from <code>Prefer: wait=n</code>, or
-	 * <code>null</code> if the header has no valid <code>wait</code> preference
+	 * @return the value of the <code>wait</code> preference with any quotes removed, unvalidated, or
+	 * <code>null</code> if the header has none. RFC 7240 defines it as a number of seconds.
 	 */
 	@Nullable
-	public Integer getWait() {
+	public String getWait() {
 		return myWait;
 	}
 
-	public PreferHeader setWait(@Nullable Integer theWait) {
+	public PreferHeader setWait(@Nullable String theWait) {
 		myWait = theWait;
 		return this;
 	}

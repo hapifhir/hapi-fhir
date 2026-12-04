@@ -48,6 +48,8 @@ import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.provider.ProviderConstants;
 import ca.uhn.fhir.rest.server.servlet.ServletRequestDetails;
 import ca.uhn.fhir.util.ParametersUtil;
+import ca.uhn.fhir.util.UrlUtil;
+import com.google.common.primitives.Ints;
 import jakarta.annotation.Nonnull;
 import org.apache.commons.lang3.StringUtils;
 import org.hl7.fhir.instance.model.api.IAnyResource;
@@ -240,9 +242,8 @@ public class MdmProviderDstu3Plus extends BaseMdmProvider {
 			resourceNames.addAll(myMdmSettings.getMdmRules().getMdmTypes());
 		}
 
-		Integer waitSeconds = RestfulServerUtils.parsePreferHeader(theRequestDetails.getHeader(Constants.HEADER_PREFER))
-				.getWait();
-		if (waitSeconds == null) {
+		int waitSeconds = parsePreferWaitSeconds(theRequestDetails);
+		if (waitSeconds == 0) {
 			return myMdmControllerSvc.submitMdmClearJob(resourceNames, theBatchSize, theRequestDetails);
 		}
 
@@ -274,6 +275,20 @@ public class MdmProviderDstu3Plus extends BaseMdmProvider {
 					outcome.resourcesCleared());
 		}
 		return retVal;
+	}
+
+	private static int parsePreferWaitSeconds(RequestDetails theRequestDetails) {
+		String wait = RestfulServerUtils.parsePreferHeader(theRequestDetails.getHeader(Constants.HEADER_PREFER))
+				.getWait();
+		if (wait == null) {
+			return 0;
+		}
+		Integer seconds = Ints.tryParse(wait);
+		if (seconds == null || seconds < 0) {
+			throw new InvalidRequestException(Msg.code(3089) + "Invalid Prefer header wait value \""
+					+ UrlUtil.sanitizeUrlPart(wait) + "\": must be a whole number of seconds, 0 or greater");
+		}
+		return seconds;
 	}
 
 	private void validateResourceNames(List<String> theResourceNames) {
