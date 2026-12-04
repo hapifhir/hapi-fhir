@@ -159,8 +159,6 @@ public interface IMdmControllerSvc {
 	 * starting a second one.
 	 *
 	 * @param theResourceNames the MDM resource types to clear
-	 * @param theBatchSize     how many golden resources to delete at a time, or <code>null</code> for 500.
-	 *                         Ignored when the request joins a running clear.
 	 * @param theWaitSeconds   how long to wait for the clear, capped at 300 seconds
 	 * @param theRequestDetails the request, from which the partition is resolved
 	 * @return {@link MdmClearOutcome.Status#COMPLETED} with the number of golden resources cleared, or
@@ -169,10 +167,7 @@ public interface IMdmControllerSvc {
 	 * links than {@link IMdmSettings#getSyncMdmClearMaxLinkCount()}
 	 */
 	default MdmClearOutcome clearMdmLinksSynchronously(
-			List<String> theResourceNames,
-			@Nullable Integer theBatchSize,
-			int theWaitSeconds,
-			RequestDetails theRequestDetails) {
+			List<String> theResourceNames, int theWaitSeconds, RequestDetails theRequestDetails) {
 		throw new UnsupportedOperationException(Msg.code(3094) + "Synchronous $mdm-clear is not supported");
 	}
 

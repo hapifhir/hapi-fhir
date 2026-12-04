@@ -906,8 +906,7 @@ golden resources.
 To clear without a batch job, send the `Prefer: wait=n` header, where `n` is the number of seconds you are prepared to
 wait for the clear to finish. `n` may be quoted (`wait="60"`) and is capped at 300 seconds. With `wait=0` the operation
 starts a batch job, as it does without the header. The clear applies to the partition of the request.
-The whole clear runs in a single database transaction, so it either completes or leaves the partition unchanged. The
-`batchSize` parameter sets how many golden resources are deleted at a time within that transaction, and defaults to 500.
+The whole clear runs in a single database transaction, so it either completes or leaves the partition unchanged.
 
 ```http
 POST /$mdm-clear
@@ -932,7 +931,10 @@ The server responds with:
 * **422 Unprocessable Entity** when the partition holds more MDM links than the
   [Synchronous MDM clear max link count](/hapi-fhir/apidocs/hapi-fhir-server-mdm/ca/uhn/fhir/mdm/rules/config/MdmSettings.html#setSyncMdmClearMaxLinkCount(int))
   setting (default 10,000). Send the request without the `Prefer` header to clear with a batch job instead.
-* **400 Bad Request** when `n` is not a whole number of seconds, or is negative.
+* **400 Bad Request** when `n` is not a whole number of seconds or is negative, or when the request also has a
+  `batchSize` parameter.
+* **503 Service Unavailable** when too many synchronous clears are already queued. Retry later, or send the request
+  without the `Prefer` header to clear with a batch job.
 
 ```json
 {
@@ -948,8 +950,8 @@ The server responds with:
 ```
 
 Only one synchronous clear runs for a partition at a time. A request for a partition whose clear is still running
-joins that clear rather than starting another, and gets its result. The joining request's `resourceType` and
-`batchSize` parameters are ignored.
+joins that clear rather than starting another, and gets its result. The joining request's `resourceType` parameters
+are ignored.
 
 The `MDM_CLEAR` pointcut is invoked for synchronous clears, as it is for batch clears.
 

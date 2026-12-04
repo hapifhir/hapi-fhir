@@ -451,6 +451,19 @@ public class MdmProviderClearLinkR4Test extends BaseLinkR4Test {
 	}
 
 	@Test
+	void testClearWithPreferWaitAndBatchSize_isRejected() {
+		myRequestDetails.addHeader(Constants.HEADER_PREFER, "wait=60");
+
+		assertThatThrownBy(() -> myMdmProvider.clearMdmLinks(null, new DecimalType(5), myRequestDetails))
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessageContaining("HAPI-3099")
+			.hasMessageContaining(ProviderConstants.OPERATION_MDM_BATCH_SIZE)
+			.extracting(e -> ((InvalidRequestException) e).getStatusCode())
+			.isEqualTo(Constants.STATUS_HTTP_400_BAD_REQUEST);
+		assertLinkCount(2);
+	}
+
+	@Test
 	void testClearWithPreferWait_linkCountAboveMax_isRejected() {
 		myMdmSettings.setSyncMdmClearMaxLinkCount(1);
 		myRequestDetails.addHeader(Constants.HEADER_PREFER, "wait=60");
@@ -487,7 +500,7 @@ public class MdmProviderClearLinkR4Test extends BaseLinkR4Test {
 		myInterceptorRegistry.registerAnonymousInterceptor(Pointcut.MDM_CLEAR, interceptor);
 		myRequestDetails.addHeader(Constants.HEADER_PREFER, "wait=60");
 		try {
-			myMdmProvider.clearMdmLinks(getResourceNames("Patient"), new DecimalType(7), myRequestDetails);
+			myMdmProvider.clearMdmLinks(getResourceNames("Patient"), null, myRequestDetails);
 		} finally {
 			myInterceptorRegistry.unregisterInterceptor(interceptor);
 		}
@@ -495,7 +508,7 @@ public class MdmProviderClearLinkR4Test extends BaseLinkR4Test {
 		assertThat(events).singleElement()
 			.satisfies(e -> {
 				assertThat(e.getResourceTypes()).containsExactly("Patient");
-				assertThat(e.getBatchSize()).isEqualTo(7L);
+				assertThat(e.getBatchSize()).isNull();
 			});
 	}
 

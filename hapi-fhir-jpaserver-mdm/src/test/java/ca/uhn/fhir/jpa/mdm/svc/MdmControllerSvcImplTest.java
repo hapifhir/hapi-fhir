@@ -302,7 +302,7 @@ public class MdmControllerSvcImplTest extends BaseLinkR4Test {
 		assertLinkCount(3);
 
 		MdmClearOutcome outcome = myMdmControllerSvc.clearMdmLinksSynchronously(
-			List.of("Practitioner"), null, 60, requestForTenant(PARTITION_2));
+			List.of("Practitioner"), 60, requestForTenant(PARTITION_2));
 
 		assertThat(outcome.status()).isEqualTo(MdmClearOutcome.Status.COMPLETED);
 		assertThat(outcome.resourcesCleared()).isEqualTo(1);
@@ -313,24 +313,11 @@ public class MdmControllerSvcImplTest extends BaseLinkR4Test {
 	}
 
 	@Test
-	void testSyncMdmClear_withBatchSize_clearsInChunksOfBatchSize() {
-		createThreeUnmatchedPractitionersOnPartition2();
-
-		MdmClearOutcome outcome = myMdmControllerSvc.clearMdmLinksSynchronously(
-			List.of("Practitioner"), 2, 60, requestForTenant(PARTITION_2));
-
-		assertThat(outcome.resourcesCleared()).isEqualTo(3);
-		ArgumentCaptor<List<JpaPid>> chunks = ArgumentCaptor.forClass(List.class);
-		verify(myMdmLinkDaoSpy, times(2)).deleteLinksWithAnyReferenceToPids(chunks.capture());
-		assertThat(chunks.getAllValues()).extracting(List::size).containsExactly(2, 1);
-	}
-
-	@Test
 	void testSyncMdmClear_withoutBatchSize_clearsInChunksOf500() {
 		createThreeUnmatchedPractitionersOnPartition2();
 
 		MdmClearOutcome outcome = myMdmControllerSvc.clearMdmLinksSynchronously(
-			List.of("Practitioner"), null, 60, requestForTenant(PARTITION_2));
+			List.of("Practitioner"), 60, requestForTenant(PARTITION_2));
 
 		assertThat(outcome.resourcesCleared()).isEqualTo(3);
 		ArgumentCaptor<List<JpaPid>> chunks = ArgumentCaptor.forClass(List.class);
@@ -353,11 +340,11 @@ public class MdmControllerSvcImplTest extends BaseLinkR4Test {
 		myMdmSettings.setSyncMdmClearMaxLinkCount(1);
 		try {
 			assertThatThrownBy(() -> myMdmControllerSvc.clearMdmLinksSynchronously(
-				List.of("Practitioner"), null, 60, requestForTenant(PARTITION_1)))
+				List.of("Practitioner"), 60, requestForTenant(PARTITION_1)))
 				.isInstanceOf(UnprocessableEntityException.class);
 
 			MdmClearOutcome outcome = myMdmControllerSvc.clearMdmLinksSynchronously(
-				List.of("Practitioner"), null, 60, requestForTenant(PARTITION_2));
+				List.of("Practitioner"), 60, requestForTenant(PARTITION_2));
 			assertThat(outcome.status()).isEqualTo(MdmClearOutcome.Status.COMPLETED);
 		} finally {
 			myMdmSettings.setSyncMdmClearMaxLinkCount(IMdmSettings.DEFAULT_SYNC_MDM_CLEAR_MAX_LINK_COUNT);
@@ -372,7 +359,7 @@ public class MdmControllerSvcImplTest extends BaseLinkR4Test {
 		myMdmSettings.setSyncMdmClearMaxLinkCount(1);
 		try {
 			assertThatThrownBy(() -> myMdmControllerSvc.clearMdmLinksSynchronously(
-				List.of("Practitioner"), null, 60, requestForTenant(ProviderConstants.DEFAULT_PARTITION_NAME)))
+				List.of("Practitioner"), 60, requestForTenant(ProviderConstants.DEFAULT_PARTITION_NAME)))
 				.isInstanceOf(UnprocessableEntityException.class)
 				.hasMessageContaining("holds 2 MDM links");
 		} finally {
@@ -414,7 +401,7 @@ public class MdmControllerSvcImplTest extends BaseLinkR4Test {
 			assertThat(clearStarted.await(60, TimeUnit.SECONDS)).isTrue();
 
 			MdmClearOutcome joined = myMdmControllerSvc.clearMdmLinksSynchronously(
-				List.of("Patient"), null, 1, requestForTenant(PARTITION_2));
+				List.of("Patient"), 1, requestForTenant(PARTITION_2));
 			assertThat(joined.status()).isEqualTo(MdmClearOutcome.Status.IN_PROGRESS);
 		} finally {
 			releaseClear.countDown();
@@ -430,20 +417,21 @@ public class MdmControllerSvcImplTest extends BaseLinkR4Test {
 	@Test
 	void testSyncMdmClear_failurePartWay_rollsBackTheWholeClear() {
 		createThreeUnmatchedPractitionersOnPartition2();
-		assertLinkCount(4);
+		createPatientAndUpdateLinksOnPartition(buildFrankPatient(), RequestPartitionId.fromPartitionId(2));
+		assertLinkCount(5);
 		AtomicInteger deleteCalls = new AtomicInteger();
 		doAnswer(theInvocation -> {
 			if (deleteCalls.incrementAndGet() == 2) {
-				throw new IllegalStateException("Simulated failure on the second chunk");
+				throw new IllegalStateException("Simulated failure clearing the second resource type");
 			}
 			return theInvocation.callRealMethod();
 		}).when(myMdmLinkDaoSpy).deleteLinksWithAnyReferenceToPids(anyList());
 
 		assertThatThrownBy(() -> myMdmControllerSvc.clearMdmLinksSynchronously(
-			List.of("Practitioner"), 2, 60, requestForTenant(PARTITION_2)))
-			.hasMessageContaining("Simulated failure on the second chunk");
+			List.of("Practitioner", "Patient"), 60, requestForTenant(PARTITION_2)))
+			.hasMessageContaining("Simulated failure clearing the second resource type");
 
-		assertLinkCount(4);
+		assertLinkCount(5);
 		assertThat(countGoldenPractitioners()).isEqualTo(3);
 	}
 
@@ -454,7 +442,7 @@ public class MdmControllerSvcImplTest extends BaseLinkR4Test {
 			.when(myMdmLinkDaoSpy).deleteLinksWithAnyReferenceToPids(anyList());
 
 		assertThatThrownBy(() -> myMdmControllerSvc.clearMdmLinksSynchronously(
-			List.of("Practitioner"), null, 60, requestForTenant(PARTITION_2)))
+			List.of("Practitioner"), 60, requestForTenant(PARTITION_2)))
 			.isInstanceOf(ResourceVersionConflictException.class);
 
 		verify(myMdmLinkDaoSpy, times(1)).deleteLinksWithAnyReferenceToPids(anyList());

@@ -346,16 +346,12 @@ public class MdmControllerSvcImpl implements IMdmControllerSvc {
 
 	@Override
 	public MdmClearOutcome clearMdmLinksSynchronously(
-			@Nonnull List<String> theResourceNames,
-			@Nullable Integer theBatchSize,
-			int theWaitSeconds,
-			RequestDetails theRequestDetails) {
+			@Nonnull List<String> theResourceNames, int theWaitSeconds, RequestDetails theRequestDetails) {
 		RequestPartitionId requestPartition =
 				myRequestPartitionHelperSvc.determineReadPartitionForRequestForServerOperation(
 						theRequestDetails, ProviderConstants.OPERATION_MDM_CLEAR);
-		MdmClearOutcome outcome =
-				myMdmSyncClearSvc.clear(theResourceNames, requestPartition, theBatchSize, theWaitSeconds);
-		callMdmClearHook(theResourceNames, theBatchSize == null ? null : theBatchSize.longValue(), theRequestDetails);
+		MdmClearOutcome outcome = myMdmSyncClearSvc.clear(theResourceNames, requestPartition, theWaitSeconds);
+		callMdmClearHook(theResourceNames, null, theRequestDetails);
 		return outcome;
 	}
 
