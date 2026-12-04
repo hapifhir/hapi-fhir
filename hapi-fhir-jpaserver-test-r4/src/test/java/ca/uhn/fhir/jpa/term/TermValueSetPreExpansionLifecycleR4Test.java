@@ -64,6 +64,7 @@ import org.hl7.fhir.r4.model.CodeType;
 import org.hl7.fhir.r4.model.Enumerations;
 import org.hl7.fhir.r4.model.ValueSet;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -81,6 +82,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static ca.uhn.fhir.batch2.jobs.termcodesystem.TermCodeSystemJobConfig.TERM_CODE_SYSTEM_VERSION_DELETE_JOB_NAME;
 import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetJobAppCtx.JOB_ID_PRE_EXPAND_VALUESET;
@@ -2024,6 +2026,106 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 				return true;
 			}
 			return false;
+		}
+	}
+
+	/**
+	 * A ValueSet that includes another ValueSet holding more codes than
+	 * {@link JpaStorageSettings#getMaximumExpansionSize()}. The maximum limits what a request may expand,
+	 * not what a pre-expansion stores, so the pre-expansion of the including ValueSet holds every code of
+	 * the included one, whether that one is pre-expanded already or not.
+	 */
+	@Nested
+	// Created by Claude Opus 5.5
+	class WhenAValueSetIncludesAValueSetLargerThanTheMaximumExpansionSize {
+
+		private static final String INCLUDING_VS_URL = "http://example.com/including_value_set";
+		private static final int MAXIMUM_EXPANSION_SIZE = 10;
+		private static final int INCLUDED_CODE_COUNT = MAXIMUM_EXPANSION_SIZE + 5;
+
+		@BeforeEach
+		void lowerTheMaximumExpansionSize() {
+			myStorageSettings.setMaximumExpansionSize(MAXIMUM_EXPANSION_SIZE);
+		}
+
+		@Test
+		void preExpansion_includedValueSetPreExpanded_storesEveryCodeOfTheIncludedValueSet() {
+			myStorageSettings.setPreExpandValueSets(true);
+			givenCodeSystemAndValueSetIncludingAllOfIt();
+			myBatch2JobHelper.awaitAllJobsOfJobDefinitionIdToComplete(JOB_ID_PRE_EXPAND_VALUESET);
+			assertThat(findTermValueSet(VS_URL).getExpansionStatus())
+				.isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED);
+
+			myValueSetDao.create(newValueSetIncluding(VS_URL), newSrd());
+			myBatch2JobHelper.awaitAllJobsOfJobDefinitionIdToComplete(JOB_ID_PRE_EXPAND_VALUESET);
+
+			assertThat(findTermValueSet(INCLUDING_VS_URL).getExpansionStatus())
+				.isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED);
+			assertThat(preExpandedCodes(INCLUDING_VS_URL)).containsExactlyInAnyOrderElementsOf(includedCodes());
+			assertThat(validateCode(INCLUDING_VS_URL, lastIncludedCode()).isOk()).isTrue();
+		}
+
+		@Test
+		void preExpansion_includedValueSetNotPreExpanded_storesEveryCodeOfTheIncludedValueSet() {
+			myStorageSettings.setPreExpandValueSets(false);
+			givenCodeSystemAndValueSetIncludingAllOfIt();
+			myStorageSettings.setPreExpandValueSets(true);
+
+			myValueSetDao.create(newValueSetIncluding(VS_URL), newSrd());
+			myBatch2JobHelper.awaitAllJobsOfJobDefinitionIdToComplete(JOB_ID_PRE_EXPAND_VALUESET);
+
+			assertThat(runInTransaction(() -> myTermValueSetDao.findTermValueSetByUrlAndNullVersion(VS_URL)))
+				.as("The included ValueSet was stored with pre-expansion off, so it has no pre-expansion to read")
+				.isEmpty();
+			assertThat(findTermValueSet(INCLUDING_VS_URL).getExpansionStatus())
+				.isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED);
+			assertThat(preExpandedCodes(INCLUDING_VS_URL)).containsExactlyInAnyOrderElementsOf(includedCodes());
+			assertThat(validateCode(INCLUDING_VS_URL, lastIncludedCode()).isOk()).isTrue();
+		}
+
+		private void givenCodeSystemAndValueSetIncludingAllOfIt() {
+			CodeSystem cs = new CodeSystem();
+			cs.setUrl(CS_URL);
+			cs.setContent(CodeSystem.CodeSystemContentMode.COMPLETE);
+			cs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+			includedCodes().forEach(code -> cs.addConcept().setCode(code));
+			myCodeSystemDao.create(cs, newSrd());
+			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), newSrd());
+		}
+
+		private ValueSet newValueSetIncluding(String theIncludedValueSetUrl) {
+			ValueSet vs = new ValueSet();
+			vs.setUrl(INCLUDING_VS_URL);
+			vs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+			vs.getCompose().addInclude().addValueSet(theIncludedValueSetUrl);
+			return vs;
+		}
+
+		private List<String> includedCodes() {
+			return IntStream.rangeClosed(1, INCLUDED_CODE_COUNT).mapToObj(i -> "code-" + i).toList();
+		}
+
+		private String lastIncludedCode() {
+			return "code-" + INCLUDED_CODE_COUNT;
+		}
+
+		private TermValueSet findTermValueSet(String theUrl) {
+			return runInTransaction(() -> myTermValueSetDao
+				.findTermValueSetByUrlAndNullVersion(theUrl)
+				.orElseThrow(IllegalStateException::new));
+		}
+
+		private List<String> preExpandedCodes(String theUrl) {
+			return runInTransaction(() -> myTermValueSetConceptDao.findAll().stream()
+				.filter(concept -> theUrl.equals(concept.getValueSet().getUrl()))
+				.map(TermValueSetConcept::getCode)
+				.toList());
+		}
+
+		private IValidationSupport.CodeValidationResult validateCode(String theValueSetUrl, String theCode) {
+			return myValueSetDao.validateCode(
+				new CodeType(theValueSetUrl), null, new CodeType(theCode), new CodeType(CS_URL), null, null, null,
+				mySrd);
 		}
 	}
 }
