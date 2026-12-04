@@ -47,7 +47,8 @@ job depends on which resource changed:
 - **Creating or updating a `ValueSet`** queues a pre-expansion job for that `ValueSet` in the same
   transaction that stores it. The job starts after that transaction commits, and the `ValueSet` is not
   stored if its job cannot be created.
-- **Creating, updating or uploading a `CodeSystem`** resets the ValueSets that include it to `NOT_EXPANDED`:
+- **Creating, updating or uploading a `CodeSystem`** resets the pre-expansion of the ValueSets that include it to
+  `NOT_EXPANDED`:
   - `EXPANDED` (or in-progress) ones, including one expanded while the `CodeSystem` was a `content=not-present`
     placeholder. Their stored expansion is cleared.
   - `FAILED_TO_EXPAND` ones, whatever the failure was. They keep their error until a pre-expansion job starts
@@ -60,10 +61,10 @@ job depends on which resource changed:
   (`$hapi.fhir.upload-terminology.create-job`) resets them when it finishes; an `ADD` or `REMOVE` upload also
   resets them as each part of it is stored.
 
-  A `ValueSet` that uses the `CodeSystem` only through an included `ValueSet` keeps its status and expansion:
-  invoke `$invalidate-expansion` on it after loading the `CodeSystem`. While the `ValueSet` `reference` search
-  parameter is disabled, the same applies to failed and expanded ValueSets that hold none of the
-  `CodeSystem`'s codes.
+  A `ValueSet` that uses the `CodeSystem` only through an included `ValueSet` keeps its status and expansion,
+  unless its expansion already holds codes from the `CodeSystem`: invoke `$invalidate-expansion` on it after
+  loading the `CodeSystem`. While the `ValueSet` `reference` search parameter is disabled, the same applies to
+  failed and expanded ValueSets that hold none of the `CodeSystem`'s codes.
 - **Calling [`$invalidate-expansion`](#invalidate-expansion)** on a `ValueSet` explicitly queues a
   pre-expansion job for it, regardless of its current status.
 
