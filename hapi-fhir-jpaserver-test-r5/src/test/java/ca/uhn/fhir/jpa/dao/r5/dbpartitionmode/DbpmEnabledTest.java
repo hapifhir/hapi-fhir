@@ -92,7 +92,6 @@ public class DbpmEnabledTest extends BaseDbpmResourceProviderR5Test {
 	@Qualifier("bulkExportV3ExpandResourceAndWriteBinaryStep")
 	private ExpandResourceAndWriteBinaryStep myExpandResourceAndWriteBinaryV3Step;
 
-	private static final Pattern ROW_VALUE_IN = Pattern.compile("\\(\\w+\\.\\w+,\\w+\\.\\w+\\) in \\(\\(");
 	/**
 	 * A row-value list with at least two pairs. A single pair (e.g. from <code>EntityManager.find</code>)
 	 * reaches SQL Server as a plain equality on both columns, which seeks.
@@ -294,9 +293,8 @@ public class DbpmEnabledTest extends BaseDbpmResourceProviderR5Test {
 	 * Updating a resource re-resolves the FHIR IDs of its existing reference targets
 	 * through {@link IIdHelperService#translatePidsToForcedIds(java.util.Set)}.
 	 */
-	@ParameterizedTest
-	@ValueSource(booleans = {true, false})
-	void testUpdate_MsSqlExistingReferenceTargetLookup(boolean theMssqlMode) {
+	@Test
+	void testUpdate_ExistingReferenceTargetLookupGroupsByPartition() {
 		// Setup
 		myPartitionSettings.setAllowReferencesAcrossPartitions(PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
 		try {
@@ -316,7 +314,6 @@ public class DbpmEnabledTest extends BaseDbpmResourceProviderR5Test {
 			myPatientDao.update(patient, newSrd());
 
 			myMemoryCacheService.invalidateAllCaches();
-			DialectSvc.setForceMsSqlMode(theMssqlMode);
 
 			// Test
 			patient.getNameFirstRep().setFamily("After");
@@ -329,7 +326,7 @@ public class DbpmEnabledTest extends BaseDbpmResourceProviderR5Test {
 			Patient actual = myPatientDao.read(new IdType("Patient/P"), newSrd());
 			assertThat(actual.getGeneralPractitioner()).extracting(Reference::getReference)
 				.containsExactly("Organization/O1", "Organization/O2", "Practitioner/PR1");
-			assertPidListLookup(theMssqlMode, "HFJ_RESOURCE", "RES_ID");
+			assertPidListLookup("HFJ_RESOURCE", "RES_ID");
 		} finally {
 			myPartitionSettings.setAllowReferencesAcrossPartitions(new PartitionSettings().getAllowReferencesAcrossPartitions());
 		}
@@ -342,8 +339,8 @@ public class DbpmEnabledTest extends BaseDbpmResourceProviderR5Test {
 	 * @see ca.uhn.fhir.jpa.dao.BaseHapiFhirSystemDao#preFetchResources(List, boolean)
 	 */
 	@ParameterizedTest
-	@CsvSource({"true, false", "true, true", "false, false", "false, true"})
-	void testTransaction_MsSqlPreFetch(boolean theMssqlMode, boolean theMassIngestionMode) {
+	@ValueSource(booleans = {false, true})
+	void testTransaction_PreFetchGroupsByPartition(boolean theMassIngestionMode) {
 		// Setup
 		myPartitionSelectorInterceptor.setPartitionIdForResourceType(TestPartitionSelectorInterceptor.RESOURCE_TYPE_ALL, PARTITION_1);
 		myPartitionSelectorInterceptor.setPartitionIdForResourceType("Organization", PARTITION_2);
@@ -355,8 +352,6 @@ public class DbpmEnabledTest extends BaseDbpmResourceProviderR5Test {
 		myMemoryCacheService.invalidateAllCaches();
 		myStorageSettings.setMassIngestionMode(theMassIngestionMode);
 		try {
-			DialectSvc.setForceMsSqlMode(theMssqlMode);
-
 			BundleBuilder bb = new BundleBuilder(myFhirContext);
 			bb.addTransactionUpdateEntry(buildPatient(withId("P1"), withFamily("P1-updated")));
 			bb.addTransactionUpdateEntry(buildPatient(withId("P2"), withFamily("P2-updated")));
@@ -373,7 +368,7 @@ public class DbpmEnabledTest extends BaseDbpmResourceProviderR5Test {
 			myCaptureQueriesListener.logSelectQueries();
 			assertThat(response.getEntry()).extracting(t -> t.getResponse().getLocation())
 				.containsExactly("Patient/P1/_history/2", "Patient/P2/_history/2", "Organization/O1/_history/1", "Organization/O2/_history/1");
-			assertPidListLookup(theMssqlMode, "HFJ_RESOURCE", "RES_ID");
+			assertPidListLookup("HFJ_RESOURCE", "RES_ID");
 		} finally {
 			myStorageSettings.setMassIngestionMode(new JpaStorageSettings().isMassIngestionMode());
 		}
@@ -386,12 +381,10 @@ public class DbpmEnabledTest extends BaseDbpmResourceProviderR5Test {
 	 */
 	@ParameterizedTest
 	@CsvSource({
-		"true,  NON_VERSIONED, HFJ_RES_TAG,     RES_ID",
-		"true,  VERSIONED,     HFJ_HISTORY_TAG, RES_VER_PID",
-		"false, NON_VERSIONED, HFJ_RES_TAG,     RES_ID",
-		"false, VERSIONED,     HFJ_HISTORY_TAG, RES_VER_PID"
+		"NON_VERSIONED, HFJ_RES_TAG,     RES_ID",
+		"VERSIONED,     HFJ_HISTORY_TAG, RES_VER_PID"
 	})
-	void testSearch_MsSqlTagLoading(boolean theMssqlMode, JpaStorageSettings.TagStorageModeEnum theTagStorageMode, String theTagTable, String theIdColumn) {
+	void testSearch_TagLoadingGroupsByPartition(JpaStorageSettings.TagStorageModeEnum theTagStorageMode, String theTagTable, String theIdColumn) {
 		// Setup
 		myStorageSettings.setTagStorageMode(theTagStorageMode);
 		try {
@@ -404,7 +397,6 @@ public class DbpmEnabledTest extends BaseDbpmResourceProviderR5Test {
 				createPatient(withId("A2"), withTag("http://tag", "A2"));
 				createPatient(withId("B2"), withTag("http://tag", "B2"));
 			});
-			DialectSvc.setForceMsSqlMode(theMssqlMode);
 
 			// Test
 			myPartitionSelectorInterceptor.setNextPartition(RequestPartitionId.fromPartitionIds(PARTITION_1, PARTITION_2));
@@ -415,7 +407,7 @@ public class DbpmEnabledTest extends BaseDbpmResourceProviderR5Test {
 			myCaptureQueriesListener.logSelectQueries();
 			assertThat(actual).extracting(t -> t.getIdElement().getIdPart() + "=" + t.getMeta().getTag().get(0).getCode())
 				.containsExactlyInAnyOrder("A1=A1", "B1=B1", "C1=C1", "A2=A2", "B2=B2");
-			assertPidListLookup(theMssqlMode, theTagTable, theIdColumn);
+			assertPidListLookup(theTagTable, theIdColumn);
 		} finally {
 			myStorageSettings.setTagStorageMode(new JpaStorageSettings().getTagStorageMode());
 		}
@@ -426,9 +418,9 @@ public class DbpmEnabledTest extends BaseDbpmResourceProviderR5Test {
 	 * the resources with their tags.
 	 */
 	@ParameterizedTest
-	@CsvSource({"true, V2", "true, V3", "false, V2", "false, V3"})
-	void testBulkExportExpandStep_MsSql(boolean theMssqlMode, String theStepVersion) {
-		// Setup: NON_VERSIONED is the Smile CDR default, VERSIONED is covered by testSearch_MsSqlTagLoading
+	@ValueSource(strings = {"V2", "V3"})
+	void testBulkExportExpandStep_GroupsByPartition(String theStepVersion) {
+		// Setup: NON_VERSIONED is the Smile CDR default, VERSIONED is covered by testSearch_TagLoadingGroupsByPartition
 		myStorageSettings.setTagStorageMode(JpaStorageSettings.TagStorageModeEnum.NON_VERSIONED);
 		try {
 			myPartitionSelectorInterceptor.setPartitionIdForResourceType(TestPartitionSelectorInterceptor.RESOURCE_TYPE_ALL, PARTITION_1);
@@ -453,7 +445,6 @@ public class DbpmEnabledTest extends BaseDbpmResourceProviderR5Test {
 				"V2".equals(theStepVersion) ? myExpandResourceAndWriteBinaryV2Step : myExpandResourceAndWriteBinaryV3Step;
 
 			myMemoryCacheService.invalidateAllCaches();
-			DialectSvc.setForceMsSqlMode(theMssqlMode);
 
 			// Test
 			myCaptureQueriesListener.clear();
@@ -462,32 +453,27 @@ public class DbpmEnabledTest extends BaseDbpmResourceProviderR5Test {
 			// Verify
 			myCaptureQueriesListener.logSelectQueries();
 			verify(sink, atLeastOnce()).accept(any(BulkExportBinaryFileId.class));
-			assertPidListLookup(theMssqlMode, "HFJ_RESOURCE", "RES_ID");
-			assertPidListLookup(theMssqlMode, "HFJ_RES_TAG", "RES_ID");
+			assertPidListLookup("HFJ_RESOURCE", "RES_ID");
+			assertPidListLookup("HFJ_RES_TAG", "RES_ID");
 		} finally {
 			myStorageSettings.setTagStorageMode(new JpaStorageSettings().getTagStorageMode());
 		}
 	}
 
 	/**
-	 * SQL Server receives a row-value <code>IN</code> over a composite PID as a chain of
-	 * <code>(RES_ID=? AND PARTITION_ID=?) OR ...</code> and scans. In forced MSSQL mode no
-	 * statement on <code>theTable</code> may use a row-value list of two or more pairs, and one
-	 * must group the ids by partition. In the
-	 * other mode the row-value form must still be there, which also shows the path ran.
+	 * A row-value <code>IN</code> over a composite PID reaches some databases as a chain of
+	 * <code>(RES_ID=? AND PARTITION_ID=?) OR ...</code>, which SQL Server scans. In Database
+	 * Partition Mode no statement on <code>theTable</code> may use a row-value list of two or
+	 * more pairs, and one must group the ids by partition, which also shows the path ran.
 	 */
-	private void assertPidListLookup(boolean theMssqlMode, String theTable, String theIdColumn) {
+	private void assertPidListLookup(String theTable, String theIdColumn) {
 		List<String> sql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().stream()
 			.map(t -> t.getSql(false, false))
 			.filter(t -> t.contains(" from " + theTable + " "))
 			.toList();
 		assertThat(sql).as("select statements on %s", theTable).isNotEmpty();
-		if (theMssqlMode) {
-			assertThat(sql).noneSatisfy(t -> assertThat(t).containsPattern(MULTI_PAIR_ROW_VALUE_IN));
-			assertThat(sql).anySatisfy(t -> assertThat(t).containsPattern("\\w+\\.PARTITION_ID=\\? and \\w+\\." + theIdColumn + " in \\("));
-		} else {
-			assertThat(sql).anySatisfy(t -> assertThat(t).containsPattern(ROW_VALUE_IN));
-		}
+		assertThat(sql).noneSatisfy(t -> assertThat(t).containsPattern(MULTI_PAIR_ROW_VALUE_IN));
+		assertThat(sql).anySatisfy(t -> assertThat(t).containsPattern("\\w+\\.PARTITION_ID=\\? and \\w+\\." + theIdColumn + " in \\("));
 	}
 
 

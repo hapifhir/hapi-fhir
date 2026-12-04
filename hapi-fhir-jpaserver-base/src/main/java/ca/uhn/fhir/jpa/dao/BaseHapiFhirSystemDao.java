@@ -40,7 +40,6 @@ import ca.uhn.fhir.jpa.model.entity.ResourceTable;
 import ca.uhn.fhir.jpa.partition.IRequestPartitionHelperSvc;
 import ca.uhn.fhir.jpa.search.PersistedJpaHistoryBundleProviderFactory;
 import ca.uhn.fhir.jpa.search.SearchConstants;
-import ca.uhn.fhir.jpa.util.DialectSvc;
 import ca.uhn.fhir.jpa.util.PartitionedPidInClause;
 import ca.uhn.fhir.jpa.util.QueryChunker;
 import ca.uhn.fhir.jpa.util.ResourceCountCache;
@@ -108,9 +107,6 @@ public abstract class BaseHapiFhirSystemDao<T extends IBaseBundle, MT> extends B
 
 	@Autowired
 	private PartitionSettings myPartitionSettings;
-
-	@Autowired
-	private DialectSvc myDialectSvc;
 
 	@PostConstruct
 	void start() {
@@ -378,11 +374,11 @@ public abstract class BaseHapiFhirSystemDao<T extends IBaseBundle, MT> extends B
 	}
 
 	/**
-	 * Matches <code>ResourceTable r</code> by PID. On SQL Server in Database Partition Mode the PIDs
+	 * Matches <code>ResourceTable r</code> by PID. In Database Partition Mode the PIDs
 	 * are grouped by partition, see {@link PartitionedPidInClause}.
 	 */
 	private PartitionedPidInClause getResourcePidInClause(List<JpaPid> thePids) {
-		boolean groupByPartition = myPartitionSettings.isDatabasePartitionMode() && myDialectSvc.isMssql();
+		boolean groupByPartition = myPartitionSettings.isDatabasePartitionMode();
 		return PartitionedPidInClause.forPids(
 				groupByPartition, "r.myPid", "r.myPartitionIdValue", "r.myResourceId", thePids);
 	}

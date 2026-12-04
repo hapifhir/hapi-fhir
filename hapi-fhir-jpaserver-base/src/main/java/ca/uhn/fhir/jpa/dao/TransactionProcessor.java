@@ -49,7 +49,6 @@ import ca.uhn.fhir.jpa.partition.IRequestPartitionHelperSvc;
 import ca.uhn.fhir.jpa.search.ResourceSearchUrlSvc;
 import ca.uhn.fhir.jpa.searchparam.MatchUrlService;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
-import ca.uhn.fhir.jpa.util.DialectSvc;
 import ca.uhn.fhir.jpa.util.MemoryCacheService;
 import ca.uhn.fhir.jpa.util.PartitionedPidInClause;
 import ca.uhn.fhir.jpa.util.QueryChunker;
@@ -162,9 +161,6 @@ public class TransactionProcessor extends BaseTransactionProcessor {
 
 	@Autowired(required = false)
 	private SearchParamIndexProviderRegistry mySearchParamIndexProviderRegistry;
-
-	@Autowired
-	private DialectSvc myDialectSvc;
 
 	public void setEntityManagerForUnitTest(EntityManager theEntityManager) {
 		myEntityManager = theEntityManager;
@@ -361,7 +357,7 @@ public class TransactionProcessor extends BaseTransactionProcessor {
 
 		if (!theIds.isEmpty()) {
 			Map<JpaPid, JpaPid> idMap = theIds.stream().collect(Collectors.toMap(t -> t, t -> t));
-			boolean groupByPartition = myPartitionSettings.isDatabasePartitionMode() && myDialectSvc.isMssql();
+			boolean groupByPartition = myPartitionSettings.isDatabasePartitionMode();
 
 			QueryChunker.chunk(theIds, ids -> {
 				PartitionedPidInClause pidClause = PartitionedPidInClause.forPids(

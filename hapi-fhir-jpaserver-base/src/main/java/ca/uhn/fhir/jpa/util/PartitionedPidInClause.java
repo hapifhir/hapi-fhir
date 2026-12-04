@@ -41,8 +41,8 @@ import java.util.function.Function;
  * SQL Server picks a scan for that shape once the list is long. When grouping is requested, this
  * class instead emits one <code>partition = ? AND id IN (...)</code> group per partition, joined by
  * <code>OR</code>, as {@link ca.uhn.fhir.jpa.search.builder.SearchBuilder#loadCurrentResourceVersionsForMsSqlDbpm(List)}
- * does. Callers request grouping when <code>PartitionSettings.isDatabasePartitionMode()</code> and
- * {@link DialectSvc#isMssql()} are both true; otherwise the fragment is the plain composite <code>IN</code>.
+ * does. Callers request grouping when <code>PartitionSettings.isDatabasePartitionMode()</code> is true, on every
+ * database, so the partition ID leads each predicate; otherwise the fragment is the plain composite <code>IN</code>.
  * </p>
  */
 public class PartitionedPidInClause {
@@ -62,7 +62,7 @@ public class PartitionedPidInClause {
 	/**
 	 * Builds the fragment for a collection of {@link JpaPid}.
 	 *
-	 * @param theGroupByPartition Group the IDs by partition (Database Partition Mode on SQL Server)
+	 * @param theGroupByPartition Group the IDs by partition (Database Partition Mode)
 	 * @param theCompositePath    JPQL path of the composite key, e.g. <code>r.myPid</code>
 	 * @param thePartitionIdPath  JPQL path of the partition ID column, e.g. <code>r.myPartitionIdValue</code>
 	 * @param theIdPath           JPQL path of the ID column, e.g. <code>r.myResourceId</code>
@@ -90,7 +90,7 @@ public class PartitionedPidInClause {
 	/**
 	 * Builds the fragment for any composite key type.
 	 *
-	 * @param theGroupByPartition Group the IDs by partition (Database Partition Mode on SQL Server)
+	 * @param theGroupByPartition Group the IDs by partition (Database Partition Mode)
 	 * @param theCompositePath    JPQL path of the composite key; bound to <code>theIds</code> when not grouping
 	 * @param thePartitionIdPath  JPQL path of the partition ID column
 	 * @param theIdPath           JPQL path of the ID column

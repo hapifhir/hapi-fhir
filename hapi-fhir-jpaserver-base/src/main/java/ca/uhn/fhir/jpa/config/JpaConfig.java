@@ -423,7 +423,6 @@ public class JpaConfig {
 			IResourceTagDao theResourceTagDao,
 			IResourceHistoryProvenanceDao theResourceHistoryProvenanceDao,
 			PartitionSettings thePartitionSettings,
-			DialectSvc theDialectSvc,
 			EntityManager theEntityManager) {
 		return new ResourceMetadataExtractorSvcImpl(
 				theStorageSettings,
@@ -431,7 +430,6 @@ public class JpaConfig {
 				theResourceTagDao,
 				theResourceHistoryProvenanceDao,
 				thePartitionSettings,
-				theDialectSvc,
 				theEntityManager);
 	}
 

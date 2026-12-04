@@ -2,8 +2,8 @@
 type: perf
 issue: 8957
 jira: SMILE-13494
-title: "Previously, on Microsoft SQL Server with database partition mode enabled, updates that reference existing
-  resources, transaction bundles, searches and bulk exports that load tags looked up resources by a list of
-  resource ID and partition ID pairs. SQL Server ran these lookups as full scans of the resource and tag tables, so
-  writes and bulk ingestion slowed down sharply as the database grew. These lookups now filter on the partition ID and
-  a list of resource IDs, so SQL Server can use the indexes."
+title: "Previously, with database partition mode enabled, updates that reference existing resources, transaction
+  bundles, searches and bulk exports that load tags looked up resources by a list of resource ID and partition ID
+  pairs. Some databases ran these lookups as full scans of the resource and tag tables, so writes and bulk ingestion
+  slowed down sharply as the database grew. These lookups now filter on the partition ID and a list of resource IDs,
+  so the database can use the indexes."

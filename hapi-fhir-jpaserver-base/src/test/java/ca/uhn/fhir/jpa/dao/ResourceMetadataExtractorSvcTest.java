@@ -15,7 +15,6 @@ import ca.uhn.fhir.jpa.model.entity.ResourceTag;
 import ca.uhn.fhir.jpa.model.entity.StorageSettings.TagStorageModeEnum;
 import ca.uhn.fhir.jpa.model.entity.TagDefinition;
 import ca.uhn.fhir.jpa.model.entity.TagTypeEnum;
-import ca.uhn.fhir.jpa.util.DialectSvc;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -52,8 +51,6 @@ public class ResourceMetadataExtractorSvcTest {
 	@Mock
 	private IResourceHistoryProvenanceDao myResourceHistoryProvenanceDao;
 	@Mock
-	private DialectSvc myDialectSvc;
-	@Mock
 	private EntityManager myEntityManager;
 
 	private ResourceHistoryTable myHistoryEntity;
@@ -67,7 +64,7 @@ public class ResourceMetadataExtractorSvcTest {
 		myStorageSettings.setAccessMetaSourceInformationFromProvenanceTable(false);
 		myResourceMetadataExtractorSvc = new ResourceMetadataExtractorSvcImpl(myStorageSettings,
 			myResourceHistoryTagDao, myResourceTagDao, myResourceHistoryProvenanceDao, new PartitionSettings(),
-			myDialectSvc, myEntityManager);
+			myEntityManager);
 		myHistoryEntity = new ResourceHistoryTable();
 		myResourceTable = new ResourceTable();
 	}

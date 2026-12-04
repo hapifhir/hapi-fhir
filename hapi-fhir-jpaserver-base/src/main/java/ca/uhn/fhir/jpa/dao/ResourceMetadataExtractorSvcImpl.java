@@ -32,7 +32,6 @@ import ca.uhn.fhir.jpa.model.entity.ResourceHistoryTablePk;
 import ca.uhn.fhir.jpa.model.entity.ResourceHistoryTag;
 import ca.uhn.fhir.jpa.model.entity.ResourceTable;
 import ca.uhn.fhir.jpa.model.entity.ResourceTag;
-import ca.uhn.fhir.jpa.util.DialectSvc;
 import ca.uhn.fhir.jpa.util.PartitionedPidInClause;
 import jakarta.annotation.Nonnull;
 import jakarta.persistence.EntityManager;
@@ -59,7 +58,6 @@ public class ResourceMetadataExtractorSvcImpl implements IResourceMetadataExtrac
 	private final IResourceTagDao myResourceTagDao;
 	private final IResourceHistoryProvenanceDao myResourceHistoryProvenanceDao;
 	private final PartitionSettings myPartitionSettings;
-	private final DialectSvc myDialectSvc;
 	private final EntityManager myEntityManager;
 
 	public ResourceMetadataExtractorSvcImpl(
@@ -68,14 +66,12 @@ public class ResourceMetadataExtractorSvcImpl implements IResourceMetadataExtrac
 			IResourceTagDao theResourceTagDao,
 			IResourceHistoryProvenanceDao theResourceHistoryProvenanceDao,
 			PartitionSettings thePartitionSettings,
-			DialectSvc theDialectSvc,
 			EntityManager theEntityManager) {
 		myStorageSettings = theStorageSettings;
 		myResourceHistoryTagDao = theResourceHistoryTagDao;
 		myResourceTagDao = theResourceTagDao;
 		myResourceHistoryProvenanceDao = theResourceHistoryProvenanceDao;
 		myPartitionSettings = thePartitionSettings;
-		myDialectSvc = theDialectSvc;
 		myEntityManager = theEntityManager;
 	}
 
@@ -252,11 +248,11 @@ public class ResourceMetadataExtractorSvcImpl implements IResourceMetadataExtrac
 	}
 
 	/**
-	 * On SQL Server in Database Partition Mode the tag lookups group the IDs by partition
+	 * In Database Partition Mode the tag lookups group the IDs by partition
 	 * instead of using the DAO queries, see {@link PartitionedPidInClause}.
 	 */
 	private boolean isGroupByPartition() {
-		return myPartitionSettings.isDatabasePartitionMode() && myDialectSvc.isMssql();
+		return myPartitionSettings.isDatabasePartitionMode();
 	}
 
 	private <T> List<T> findTags(String theSelectAndWhere, PartitionedPidInClause theIdClause, Class<T> theType) {
