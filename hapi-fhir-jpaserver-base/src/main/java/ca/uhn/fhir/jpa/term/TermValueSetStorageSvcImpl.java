@@ -805,8 +805,9 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 				theCodeSystemUrl,
 				calculateReferenceHashUri(theCodeSystemUrl));
 
-		// Found by their codes only: a running job's staging version includes the CodeSystem directly from the start,
-		// and invalidating it deletes the job's codes
+		// Found by their stored codes only. Finding them by include as well would reset every running job's staging
+		// version from the moment the job starts. A staging version that already holds codes of the CodeSystem is still
+		// reset here.
 		List<TermValueSet> inProgressValueSets = myTermValueSetDao.findExpandedByCodeSystemUrl(
 				theCodeSystemUrl, List.of(TermValueSetPreExpansionStatusEnum.EXPANSION_IN_PROGRESS));
 

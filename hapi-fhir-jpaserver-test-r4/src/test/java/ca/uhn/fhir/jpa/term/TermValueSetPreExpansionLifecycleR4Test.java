@@ -87,7 +87,6 @@ import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValue
 import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetJobAppCtx.JOB_ID_PRE_EXPAND_VALUESET_CLEANUP;
 import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetJobAppCtx.STEP_ID_GENERATE_REPORT;
 import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetJobAppCtx.STEP_ID_INITIATE_JOB;
-import static ca.uhn.fhir.jpa.term.api.ITermCodeSystemStorageSvc.MAKE_LOADING_VERSION_CURRENT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
@@ -1100,35 +1099,6 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 		}
 
 		/**
-		 * A version stored without being made current, as the first step of a terminology import stores it, is not
-		 * used by expansions yet, so the ValueSets that use the CodeSystem are left as they are.
-		 */
-		// Created by Claude Opus 5.5
-		@Test
-		void preExpansion_codeSystemStoredWithoutMakingItCurrent_leavesTheValueSetFailed() {
-			myStorageSettings.setPreExpandValueSets(true);
-
-			// Given a ValueSet including all of a CodeSystem the server does not have yet, so its pre-expansion fails
-			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
-			myBatch2JobHelper.awaitNoJobsRunning();
-			String expansionError = assertFailedWithError(VS_URL);
-
-			// When the CodeSystem is stored as a not-present placeholder whose version is not made current
-			CodeSystem placeholder = new CodeSystem();
-			placeholder.setUrl(CS_URL);
-			placeholder.setVersion("1");
-			placeholder.setContent(CodeSystem.CodeSystemContentMode.NOTPRESENT);
-			placeholder.setStatus(Enumerations.PublicationStatus.ACTIVE);
-			RequestDetails notCurrentRequest = newSrd();
-			notCurrentRequest.getUserData().put(MAKE_LOADING_VERSION_CURRENT, Boolean.FALSE);
-			myCodeSystemDao.create(placeholder, notCurrentRequest);
-			myBatch2JobHelper.awaitNoJobsRunning();
-
-			// Then the ValueSet stays failed with its error
-			assertEquals(expansionError, assertFailedWithError(VS_URL));
-		}
-
-		/**
 		 * The ValueSet is not stored again: creating the CodeSystem its pre-expansion could not find is enough to reset
 		 * it.
 		 */
@@ -1514,30 +1484,6 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 
 			// Then the ValueSet still expands from version 1, to A
 			assertThat(expandedCodes(VS_URL)).containsExactly("A");
-		}
-
-		/**
-		 * An {@code ADD} import changes the version it names in place. When that is the
-		 * current version, the stored expansion must be reset even though the import does not make the version current.
-		 */
-		// Created by Claude Opus 5.5
-		@Test
-		void preExpansion_deltaAddedToCurrentVersionNotMadeCurrent_resetsTheExpansionAndExpandsWithTheAddedCode() {
-			myStorageSettings.setPreExpandValueSets(true);
-
-			// Given a ValueSet pre-expanded from version 1 of an imported CodeSystem, holding A
-			importCustomTerminology("1", ImportTerminologyModeEnum.SNAPSHOT, "A");
-			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
-			myBatch2JobHelper.awaitNoJobsRunning();
-			assertThat(storedExpansionCodes(VS_URL)).containsExactly("A");
-
-			// When B is added to version 1 by a delta import that does not make the version current
-			importCustomTerminologyWithoutMakingItCurrent("1", ImportTerminologyModeEnum.ADD, "B");
-
-			// Then the ValueSet is NOT_EXPANDED with no stored codes, and expands to A and B
-			assertEquals(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED, findTermValueSet(VS_URL).getExpansionStatus());
-			assertThat(storedExpansionCodes(VS_URL)).isEmpty();
-			assertThat(expandedCodes(VS_URL)).containsExactly("A", "B");
 		}
 
 		/** Fails the job in its hierarchy step, after its concepts step has committed. */

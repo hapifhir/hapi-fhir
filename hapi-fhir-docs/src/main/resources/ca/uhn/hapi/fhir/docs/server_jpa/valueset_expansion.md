@@ -251,6 +251,13 @@ example: `Unable to expand ValueSet because CodeSystem could not be found: http:
   CodeSystem type.
 - **Circular reference** — The CodeSystem contains circular concept hierarchies.
 
+<a id="triggering-re-expansion"></a>
+
+### Triggering re-expansion
+
+After resolving the root cause, use [`$invalidate-expansion`](#invalidate-expansion)
+on each affected `ValueSet` to queue a new pre-expansion job.
+
 <a id="valuesets-left-at-expansion-in-progress"></a>
 
 ### ValueSets left at `EXPANSION_IN_PROGRESS`
@@ -268,10 +275,3 @@ GET [base]/ValueSet/$hapi.fhir.expansion-status?expansionStatus=EXPANSION_IN_PRO
 
 Invoke [`$invalidate-expansion`](#invalidate-expansion) on each such `ValueSet`. The new job expands it
 again and removes what the earlier job left behind.
-
-<a id="triggering-re-expansion"></a>
-
-### Triggering re-expansion
-
-After resolving the root cause, use [`$invalidate-expansion`](#invalidate-expansion)
-on each affected `ValueSet` to queue a new pre-expansion job.

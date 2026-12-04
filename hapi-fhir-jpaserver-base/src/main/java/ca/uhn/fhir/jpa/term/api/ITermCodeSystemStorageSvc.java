@@ -102,9 +102,8 @@ public interface ITermCodeSystemStorageSvc {
 
 	/**
 	 * Stores the concepts of a stored CodeSystem resource in the terminology tables when its content is complete or
-	 * not-present. Unless the request asks for the version not to be made current (see
-	 * {@link #isMakeVersionCurrent(RequestDetails)}), this also invalidates the pre-calculated expansions of the
-	 * ValueSets that use the code system (see
+	 * not-present. It also invalidates the pre-calculated expansions of the ValueSets that use the code system, whether
+	 * or not the version is made current (see
 	 * {@link ca.uhn.fhir.jpa.term.api.ITermValueSetStorageSvc#invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(String)}).
 	 *
 	 * @param theCodeSystem      the stored CodeSystem resource, or null when it was deleted; nothing is stored or reset
