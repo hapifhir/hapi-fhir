@@ -586,6 +586,36 @@ public class TermValueSetStorageSvcImplTest extends BaseJpaR5Test {
 
 	}
 
+	/**
+	 * Two pre-expansions of one ValueSet run at once when a CodeSystem it uses is updated while the first is still
+	 * running, and the ValueSet is then pre-expanded again, such as by {@code $invalidate-expansion}. If the first,
+	 * started before the update, finishes last, its result must not replace the newer one.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void activateStagingVersion_stagingVersionInvalidatedMeanwhile_dropsItAndKeepsTheNewerExpansion() {
+		// Setup - an earlier pre-expansion has staged CODE0 when the CodeSystem is updated, and a newer
+		// pre-expansion then stages and activates CODE1
+		createValueSetResource("1.0");
+		String earlierStagingVersion = mySvc.startStagingVersion(VS_URI, "1.0", "earlier-job");
+		addConceptToStagingVersion(earlierStagingVersion, "CODE0");
+		mySvc.invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(CS_URL);
+		String newerStagingVersion = mySvc.startStagingVersion(VS_URI, "1.0", "newer-job");
+		addConceptToStagingVersion(newerStagingVersion, "CODE1");
+		mySvc.activateStagingVersion(VS_URI, newerStagingVersion);
+
+		// Test - the earlier pre-expansion finishes last
+		mySvc.activateStagingVersion(VS_URI, earlierStagingVersion);
+
+		// Verify
+		runInTransaction(() -> {
+			assertThat(myTermValueSetDao.findAll()).extracting(TermValueSet::getVersion).containsExactly("1.0");
+			TermValueSet valueSet = myTermValueSetDao.findTermValueSetByUrlAndVersion(VS_URI, "1.0").orElseThrow();
+			assertThat(valueSet.getExpansionStatus()).isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED);
+			assertThat(myTermValueSetConceptDao.findAll()).extracting(TermValueSetConcept::getCode).containsExactly("CODE1");
+		});
+	}
+
 	@Test
 	void testDropStagingVersion() {
 		// Setup
@@ -800,6 +830,40 @@ public class TermValueSetStorageSvcImplTest extends BaseJpaR5Test {
 	}
 
 	/**
+	 * The error handler of a failed job and the cleanup of abandoned staging versions can both drop the same staging
+	 * version. The one that waits for the other to commit must find nothing left to drop.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void dropStagingVersionIfExists_stagingVersionDroppedByAnOpenTransaction_returnsFalse() throws Exception {
+		// Setup
+		createValueSetResource("1.0");
+		String stagingVersion = mySvc.startStagingVersion(VS_URI, "1.0", "job-instance-1");
+		addConceptToStagingVersion(stagingVersion, "CODE0");
+
+		CountDownLatch commitDrop = new CountDownLatch(1);
+		ExecutorService executor = Executors.newFixedThreadPool(2);
+		try {
+			Future<?> firstDrop = startTransactionAndHoldIt(
+				executor, () -> mySvc.dropStagingVersion(VS_URI, stagingVersion), commitDrop);
+
+			// Test
+			Future<Boolean> secondDrop = executor.submit(() -> mySvc.dropStagingVersionIfExists(VS_URI, stagingVersion));
+			awaitACallWaitingForTheOpenTransaction();
+			commitDrop.countDown();
+			firstDrop.get(30, TimeUnit.SECONDS);
+
+			// Verify
+			assertThat(secondDrop.get(30, TimeUnit.SECONDS)).isFalse();
+			runInTransaction(() ->
+				assertThat(myTermValueSetDao.findAll()).extracting(TermValueSet::getVersion).containsExactly("1.0"));
+		} finally {
+			commitDrop.countDown();
+			executor.shutdownNow();
+		}
+	}
+
+	/**
 	 * The error handler of a cancelled job can run while the last step of that job still activates its staging
 	 * version. Marking the ValueSet as failed must then not undo the renaming that the activation did.
 	 */
@@ -831,6 +895,201 @@ public class TermValueSetStorageSvcImplTest extends BaseJpaR5Test {
 			});
 		} finally {
 			commitActivation.countDown();
+			executor.shutdownNow();
+		}
+	}
+
+	/**
+	 * A CodeSystem store can load a staging version to clear it just before the activation of that staging version
+	 * renames it to the live version, then wait for the activation to commit. Clearing it must not write the staging
+	 * version back over the live one.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem_stagingVersionActivatedMeanwhile_keepsTheLiveVersion() throws Exception {
+		// Setup
+		createValueSetResource("1.0");
+		String stagingVersion = mySvc.startStagingVersion(VS_URI, "1.0", "job-instance-1");
+		addConceptToStagingVersion(stagingVersion, "CODE0");
+
+		CountDownLatch commitActivation = new CountDownLatch(1);
+		ExecutorService executor = Executors.newFixedThreadPool(2);
+		try {
+			Future<?> activation = startActivationAndHoldItsTransaction(executor, stagingVersion, commitActivation);
+
+			// Test
+			Future<Integer> invalidation =
+				executor.submit(() -> mySvc.invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(CS_URL));
+			awaitACallWaitingForTheOpenTransaction();
+			commitActivation.countDown();
+			activation.get(30, TimeUnit.SECONDS);
+			invalidation.get(30, TimeUnit.SECONDS);
+
+			// Verify
+			runInTransaction(() -> {
+				assertThat(myTermValueSetDao.findAll()).extracting(TermValueSet::getVersion).contains("1.0");
+				TermValueSet valueSet = myTermValueSetDao.findTermValueSetByUrlAndVersion(VS_URI, "1.0").orElseThrow();
+				assertThat(valueSet.getExpansionStatus()).isEqualTo(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED);
+				assertThat(myTermValueSetConceptDao.findAll()).isEmpty();
+			});
+		} finally {
+			commitActivation.countDown();
+			executor.shutdownNow();
+		}
+	}
+
+	/**
+	 * A CodeSystem store can load a staging version to clear it just before another transaction deletes it, such as
+	 * the error handler of a failed pre-expansion or the second transaction of an activation, then wait for that
+	 * transaction to commit. The store must then skip the row instead of failing.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem_stagingVersionDroppedMeanwhile_skipsIt() throws Exception {
+		// Setup
+		createValueSetResource("1.0");
+		String stagingVersion = mySvc.startStagingVersion(VS_URI, "1.0", "job-instance-1");
+		addConceptToStagingVersion(stagingVersion, "CODE0");
+
+		CountDownLatch commitDrop = new CountDownLatch(1);
+		ExecutorService executor = Executors.newFixedThreadPool(2);
+		try {
+			Future<?> drop = startTransactionAndHoldIt(
+				executor, () -> mySvc.dropStagingVersion(VS_URI, stagingVersion), commitDrop);
+
+			// Test
+			Future<Integer> invalidation =
+				executor.submit(() -> mySvc.invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(CS_URL));
+			awaitACallWaitingForTheOpenTransaction();
+			commitDrop.countDown();
+			drop.get(30, TimeUnit.SECONDS);
+
+			// Verify
+			assertThat(invalidation.get(30, TimeUnit.SECONDS)).isZero();
+			runInTransaction(() ->
+				assertThat(myTermValueSetDao.findAll()).extracting(TermValueSet::getVersion).containsExactly("1.0"));
+		} finally {
+			commitDrop.countDown();
+			executor.shutdownNow();
+		}
+	}
+
+	/**
+	 * A pre-expansion can load its staging version to add concepts just before a CodeSystem store clears it, then
+	 * wait for the store to commit. Updating its statistics must not mark it in progress again.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void addConceptsToExpansion_stagingVersionClearedMeanwhile_keepsItCleared() throws Exception {
+		// Setup
+		createValueSetResource("1.0");
+		String stagingVersion = mySvc.startStagingVersion(VS_URI, "1.0", "job-instance-1");
+		addConceptToStagingVersion(stagingVersion, "CODE0");
+
+		CountDownLatch commitInvalidation = new CountDownLatch(1);
+		ExecutorService executor = Executors.newFixedThreadPool(2);
+		try {
+			Future<?> invalidation = startTransactionAndHoldIt(
+				executor, () -> mySvc.invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(CS_URL), commitInvalidation);
+
+			// Test
+			Future<?> conceptAdding = executor.submit(() -> addConceptToStagingVersion(stagingVersion, "CODE1"));
+			awaitACallWaitingForTheOpenTransaction();
+			commitInvalidation.countDown();
+			invalidation.get(30, TimeUnit.SECONDS);
+			conceptAdding.get(30, TimeUnit.SECONDS);
+
+			// Verify
+			runInTransaction(() -> {
+				TermValueSet staging = myTermValueSetDao.findTermValueSetByUrlAndVersion(VS_URI, stagingVersion).orElseThrow();
+				assertThat(staging.getExpansionStatus()).isEqualTo(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED);
+			});
+		} finally {
+			commitInvalidation.countDown();
+			executor.shutdownNow();
+		}
+	}
+
+	/**
+	 * A pre-expansion can activate its staging version while a CodeSystem store that has cleared it is still to
+	 * commit. The activation must see that it was cleared, and drop it instead of activating an expansion whose
+	 * concepts were deleted.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void activateStagingVersion_stagingVersionClearedByAnOpenTransaction_dropsItOnceThatCommits() throws Exception {
+		// Setup
+		createValueSetResource("1.0");
+		String stagingVersion = mySvc.startStagingVersion(VS_URI, "1.0", "job-instance-1");
+		addConceptToStagingVersion(stagingVersion, "CODE0");
+
+		CountDownLatch commitInvalidation = new CountDownLatch(1);
+		ExecutorService executor = Executors.newFixedThreadPool(2);
+		try {
+			Future<?> invalidation = startTransactionAndHoldIt(
+				executor, () -> mySvc.invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(CS_URL), commitInvalidation);
+
+			// Test
+			Future<?> activation = executor.submit(() -> mySvc.activateStagingVersion(VS_URI, stagingVersion));
+			awaitACallWaitingForTheOpenTransaction();
+			commitInvalidation.countDown();
+			invalidation.get(30, TimeUnit.SECONDS);
+			activation.get(30, TimeUnit.SECONDS);
+
+			// Verify
+			runInTransaction(() -> {
+				assertThat(myTermValueSetDao.findAll()).extracting(TermValueSet::getVersion).containsExactly("1.0");
+				TermValueSet valueSet = myTermValueSetDao.findTermValueSetByUrlAndVersion(VS_URI, "1.0").orElseThrow();
+				assertThat(valueSet.getExpansionStatus()).isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANSION_IN_PROGRESS);
+			});
+		} finally {
+			commitInvalidation.countDown();
+			executor.shutdownNow();
+		}
+	}
+
+	/**
+	 * Activation locks the staging version and then the live one. Storing the ValueSet deletes both, and must take them
+	 * in the same order, or each waits for the other.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void storeTermValueSet_activationHoldsTheStagingVersion_waitsForTheActivationInsteadOfDeadlocking() throws Exception {
+		// Setup
+		disablePreExpansionOnStore();
+		createValueSetResource("1.0");
+		String stagingVersion = mySvc.startStagingVersion(VS_URI, "1.0", "job-instance-1");
+
+		CountDownLatch stagingVersionLocked = new CountDownLatch(1);
+		CountDownLatch lockLiveVersion = new CountDownLatch(1);
+		ExecutorService executor = Executors.newFixedThreadPool(2);
+		try {
+			Future<?> activation = executor.submit(() -> runInTransaction(() -> {
+				TermValueSet stagingValueSet = myTermValueSetDao.findTermValueSetByUrlAndVersion(VS_URI, stagingVersion).orElseThrow();
+				myEntityManager.lock(stagingValueSet, LockModeType.PESSIMISTIC_WRITE);
+				stagingVersionLocked.countDown();
+				awaitUninterruptibly(lockLiveVersion);
+				TermValueSet liveValueSet = myTermValueSetDao.findTermValueSetByUrlAndVersion(VS_URI, "1.0").orElseThrow();
+				myEntityManager.lock(liveValueSet, LockModeType.PESSIMISTIC_WRITE);
+			}));
+			assertThat(stagingVersionLocked.await(30, TimeUnit.SECONDS)).isTrue();
+
+			// Test
+			Future<?> store = executor.submit(() -> createValueSetResource("1.0", "Stored during activation"));
+			awaitACallWaitingForTheOpenTransaction();
+			lockLiveVersion.countDown();
+			activation.get(30, TimeUnit.SECONDS);
+			store.get(30, TimeUnit.SECONDS);
+
+			// Verify
+			runInTransaction(() -> assertThat(myTermValueSetDao.findAll())
+				.singleElement()
+				.satisfies(valueSet -> {
+					assertThat(valueSet.getVersion()).isEqualTo("1.0");
+					assertThat(valueSet.getName()).isEqualTo("Stored during activation");
+				}));
+		} finally {
+			lockLiveVersion.countDown();
 			executor.shutdownNow();
 		}
 	}
@@ -1007,6 +1266,24 @@ public class TermValueSetStorageSvcImplTest extends BaseJpaR5Test {
 	}
 
 	/**
+	 * Runs the given work in a transaction on another thread, and keeps that transaction open until the given latch
+	 * is released. Returns once the rows the work wrote are flushed and not yet committed.
+	 */
+	// Created by Claude Opus 5.5
+	private Future<?> startTransactionAndHoldIt(ExecutorService theExecutor, Runnable theWork, CountDownLatch theCommit)
+			throws InterruptedException {
+		CountDownLatch rowsWritten = new CountDownLatch(1);
+		Future<?> transaction = theExecutor.submit(() -> runInTransaction(() -> {
+			theWork.run();
+			myEntityManager.flush();
+			rowsWritten.countDown();
+			awaitUninterruptibly(theCommit);
+		}));
+		assertThat(rowsWritten.await(30, TimeUnit.SECONDS)).isTrue();
+		return transaction;
+	}
+
+	/**
 	 * Waits until a call on another thread waits for a row that an open transaction has written. H2 tells
 	 * when that is: a session that waits for a lock names the session that holds it.
 	 * Dev note: this is a little low-level(ish) but the considered alternative (waiting for TIMED_WAITING state
@@ -1122,11 +1399,15 @@ public class TermValueSetStorageSvcImplTest extends BaseJpaR5Test {
 
 
 	private void createValueSetResource(String version) {
+		createValueSetResource(version, THE_VALUE_SET_NAME);
+	}
+
+	private void createValueSetResource(String version, String theName) {
 		org.hl7.fhir.r5.model.ValueSet vs = new org.hl7.fhir.r5.model.ValueSet();
 		vs.setId(VS_ID);
 		vs.setUrl(VS_URI);
 		vs.setVersion(version);
-		vs.setName(THE_VALUE_SET_NAME);
+		vs.setName(theName);
 		myValueSetDao.update(vs, newSrd());
 	}
 
