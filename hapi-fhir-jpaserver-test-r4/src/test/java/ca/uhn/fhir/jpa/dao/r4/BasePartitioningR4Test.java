@@ -77,6 +77,7 @@ public abstract class BasePartitioningR4Test extends BaseJpaR4SystemTest {
 		myPartitionSettings.setAllowReferencesAcrossPartitions(defaultPartitionSettings.getAllowReferencesAcrossPartitions());
 		myPartitionSettings.setDefaultPartitionId(defaultPartitionSettings.getDefaultPartitionId());
 		myPartitionSettings.setUnnamedPartitionMode(defaultPartitionSettings.isUnnamedPartitionMode());
+		myPartitionSettings.setAllPartitionSearchSupported(defaultPartitionSettings.isAllPartitionSearchSupported());
 
 		unregisterPartitionInterceptor();
 

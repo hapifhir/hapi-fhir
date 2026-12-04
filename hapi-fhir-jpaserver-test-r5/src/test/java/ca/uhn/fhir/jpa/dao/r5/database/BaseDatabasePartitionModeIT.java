@@ -4,6 +4,8 @@ import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.api.dao.IFhirResourceDaoPatient;
+import ca.uhn.fhir.jpa.api.model.ExpungeOptions;
+import ca.uhn.fhir.jpa.api.model.ExpungeOutcome;
 import ca.uhn.fhir.jpa.dao.TestDaoSearch;
 import ca.uhn.fhir.jpa.dao.expunge.ExpungeEverythingService;
 import ca.uhn.fhir.jpa.embedded.JpaEmbeddedDatabase;
@@ -20,6 +22,7 @@ import ca.uhn.fhir.jpa.test.config.TestR5Config;
 import ca.uhn.fhir.jpa.util.TestPartitionSelectorInterceptor;
 import ca.uhn.fhir.rest.api.EncodingEnum;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
+import ca.uhn.fhir.rest.server.exceptions.ResourceGoneException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
 import ca.uhn.fhir.rest.server.provider.ResourceProviderFactory;
 import ca.uhn.fhir.test.utilities.ITestDataBuilder;
@@ -57,6 +60,7 @@ import java.util.Set;
 
 import static ca.uhn.fhir.jpa.model.util.JpaConstants.HAPI_DATABASE_PARTITION_MODE;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @ExtendWith(SpringExtension.class)
 @EnableJpaRepositories(repositoryFactoryBeanClass = EnversRevisionRepositoryFactoryBean.class)
@@ -68,6 +72,7 @@ public abstract class BaseDatabasePartitionModeIT extends BaseJpaTest implements
 	private static final Logger ourLog = LoggerFactory.getLogger(BaseDatabasePartitionModeIT.class);
 	private static final String MIGRATION_TABLENAME = "MIGRATIONS";
 	private static final int PARTITION_ID = 1;
+	private static final int OTHER_PARTITION_ID = 2;
 
 	@Autowired
 	IFhirResourceDaoPatient<Patient> myPatientDao;
@@ -134,6 +139,72 @@ public abstract class BaseDatabasePartitionModeIT extends BaseJpaTest implements
 		SystemRequestDetails details = new SystemRequestDetails();
 		details.setRequestPartitionId(RequestPartitionId.fromPartitionId(PARTITION_ID));
 		return details;
+	}
+
+	@Test
+	void testExpunge_typeLevelInOnePartition_doesNotExpungeOtherPartitions() {
+		// setup
+		boolean expungeEnabled = myStorageSettings.isExpungeEnabled();
+		myStorageSettings.setExpungeEnabled(true);
+		try {
+			createPartitionIfAbsent(OTHER_PARTITION_ID);
+			RequestPartitionId partition = RequestPartitionId.fromPartitionId(PARTITION_ID);
+			RequestPartitionId otherPartition = RequestPartitionId.fromPartitionId(OTHER_PARTITION_ID);
+			RequestPartitionId defaultPartition = RequestPartitionId.defaultPartition(myPartitionSettings);
+			IIdType partitionPatientId = createUpdatedAndDeletedPatient(partition);
+			IIdType otherPartitionPatientId = createUpdatedAndDeletedPatient(otherPartition);
+			IIdType defaultPartitionPatientId = createUpdatedAndDeletedPatient(defaultPartition);
+			ExpungeOptions expungeOptions = new ExpungeOptions().setExpungeOldVersions(true).setExpungeDeletedResources(true);
+
+			// execute
+			ExpungeOutcome outcome = myPatientDao.expunge(expungeOptions, SystemRequestDetails.forRequestPartitionId(partition));
+
+			// verify
+			// the 3 versions of the Patient in the requested partition only
+			assertThat(outcome.getDeletedCount()).isEqualTo(3);
+			assertExpunged(partitionPatientId, partition);
+			assertNotExpunged(otherPartitionPatientId, otherPartition);
+			assertNotExpunged(defaultPartitionPatientId, defaultPartition);
+		} finally {
+			myStorageSettings.setExpungeEnabled(expungeEnabled);
+		}
+	}
+
+	/**
+	 * Creates, updates and deletes a Patient, so both expungeOldVersions and expungeDeletedResources select it.
+	 *
+	 * @return the versionless ID of the Patient
+	 */
+	private IIdType createUpdatedAndDeletedPatient(RequestPartitionId thePartitionId) {
+		SystemRequestDetails requestDetails = SystemRequestDetails.forRequestPartitionId(thePartitionId);
+		Patient patient = new Patient();
+		patient.setActive(true);
+		IIdType id = myPatientDao.create(patient, requestDetails).getId().toUnqualifiedVersionless();
+		patient.setId(id);
+		patient.setActive(false);
+		myPatientDao.update(patient, requestDetails);
+		myPatientDao.delete(id, requestDetails);
+		return id;
+	}
+
+	private void assertExpunged(IIdType theId, RequestPartitionId thePartitionId) {
+		SystemRequestDetails requestDetails = SystemRequestDetails.forRequestPartitionId(thePartitionId);
+		assertThatThrownBy(() -> myPatientDao.read(theId, requestDetails))
+			.as("%s should have been expunged", theId)
+			.isInstanceOf(ResourceNotFoundException.class);
+		assertThatThrownBy(() -> myPatientDao.read(theId.withVersion("1"), requestDetails))
+			.as("version 1 of %s should have been expunged", theId)
+			.isInstanceOf(ResourceNotFoundException.class);
+	}
+
+	private void assertNotExpunged(IIdType theId, RequestPartitionId thePartitionId) {
+		SystemRequestDetails requestDetails = SystemRequestDetails.forRequestPartitionId(thePartitionId);
+		assertThatThrownBy(() -> myPatientDao.read(theId, requestDetails))
+			.as("%s must still be deleted, not expunged", theId)
+			.isInstanceOf(ResourceGoneException.class);
+		assertThat(myPatientDao.read(theId.withVersion("1"), requestDetails).getIdElement().getVersionIdPart())
+			.as("version 1 of %s must not be expunged", theId)
+			.isEqualTo("1");
 	}
 
 	/**

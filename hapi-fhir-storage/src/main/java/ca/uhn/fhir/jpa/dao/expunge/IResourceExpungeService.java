@@ -19,9 +19,11 @@
  */
 package ca.uhn.fhir.jpa.dao.expunge;
 
+import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.storage.IResourcePersistentId;
 import ca.uhn.fhir.rest.api.server.storage.IResourceVersionPersistentId;
+import jakarta.annotation.Nullable;
 
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -31,9 +33,25 @@ import java.util.concurrent.atomic.AtomicInteger;
  * @param <V> The resource version PID type
  */
 public interface IResourceExpungeService<R extends IResourcePersistentId<?>, V extends IResourceVersionPersistentId> {
-	List<R> findHistoricalVersionsOfDeletedResources(String theResourceName, R theResourceId, int theI);
+	/**
+	 * @param theRequestPartitionId the partition to search in a type- or system-level expunge; {@code null} or all
+	 *                              partitions searches every partition. Ignored when {@code theResourceId} is set.
+	 */
+	List<R> findHistoricalVersionsOfDeletedResources(
+			String theResourceName,
+			R theResourceId,
+			@Nullable RequestPartitionId theRequestPartitionId,
+			int theRemainingCount);
 
-	List<V> findHistoricalVersionsOfNonDeletedResources(String theResourceName, R theResourceId, int theI);
+	/**
+	 * @param theRequestPartitionId the partition to search in a type- or system-level expunge; {@code null} or all
+	 *                              partitions searches every partition. Ignored when {@code theResourceId} is set.
+	 */
+	List<V> findHistoricalVersionsOfNonDeletedResources(
+			String theResourceName,
+			R theResourceId,
+			@Nullable RequestPartitionId theRequestPartitionId,
+			int theRemainingCount);
 
 	void expungeHistoricalVersions(
 			RequestDetails theRequestDetails, List<V> thePartition, AtomicInteger theRemainingCount);

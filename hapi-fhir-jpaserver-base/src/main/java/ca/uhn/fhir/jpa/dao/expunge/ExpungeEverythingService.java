@@ -51,6 +51,7 @@ import ca.uhn.fhir.jpa.entity.TermConceptProperty;
 import ca.uhn.fhir.jpa.entity.TermValueSet;
 import ca.uhn.fhir.jpa.entity.TermValueSetConcept;
 import ca.uhn.fhir.jpa.entity.TermValueSetConceptDesignation;
+import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.entity.IndexedSearchParamIdentity;
 import ca.uhn.fhir.jpa.model.entity.NpmPackageEntity;
 import ca.uhn.fhir.jpa.model.entity.NpmPackageVersionEntity;
@@ -80,6 +81,7 @@ import ca.uhn.fhir.jpa.search.builder.SearchBuilder;
 import ca.uhn.fhir.jpa.util.MemoryCacheService;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.server.exceptions.InternalErrorException;
+import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceVersionConflictException;
 import ca.uhn.fhir.rest.server.provider.ProviderConstants;
 import ca.uhn.fhir.rest.server.servlet.ServletRequestDetails;
@@ -134,12 +136,21 @@ public class ExpungeEverythingService implements IExpungeEverythingService {
 	@Autowired
 	private IJobMaintenanceService myJobMaintenanceService;
 
+	@Autowired
+	private PartitionSettings myPartitionSettings;
+
 	private int deletedResourceEntityCount;
 
 	@Override
 	public void expungeEverything(@Nullable RequestDetails theRequest) {
 
 		final AtomicInteger counter = new AtomicInteger();
+
+		// Resolve and check the partition first, so a refused request never reaches the hooks below
+		RequestPartitionId requestPartitionId =
+				myRequestPartitionHelperSvc.determineReadPartitionForRequestForServerOperation(
+						theRequest, ProviderConstants.OPERATION_EXPUNGE);
+		validatePartitionForExpungeEverything(requestPartitionId);
 
 		// Notify Interceptors about pre-action call
 		IInterceptorBroadcaster compositeBroadcaster =
@@ -154,15 +165,27 @@ public class ExpungeEverythingService implements IExpungeEverythingService {
 
 		ourLog.info("BEGINNING GLOBAL $expunge");
 		Propagation propagation = Propagation.REQUIRES_NEW;
-		RequestPartitionId requestPartitionId =
-				myRequestPartitionHelperSvc.determineReadPartitionForRequestForServerOperation(
-						theRequest, ProviderConstants.OPERATION_EXPUNGE);
 
 		deleteAll(theRequest, propagation, requestPartitionId, counter);
 
 		purgeAllCaches();
 
 		ourLog.info("COMPLETED GLOBAL $expunge - Deleted {} rows", counter.get());
+	}
+
+	/**
+	 * The deletes below have no partition condition, so they erase everything in the database. A single-partition
+	 * request is only allowed with sharded storage, where it empties the database the request is routed to,
+	 * including any other partitions stored there.
+	 */
+	private void validatePartitionForExpungeEverything(RequestPartitionId theRequestPartitionId) {
+		if (myPartitionSettings.isPartitioningEnabled()
+				&& myPartitionSettings.isAllPartitionSearchSupported()
+				&& !theRequestPartitionId.isAllPartitions()) {
+			throw new InvalidRequestException(Msg.code(3091)
+					+ "With partitioning enabled, expungeEverything requires a request for all partitions, "
+					+ "for example [base]/_ALL/$expunge. Requested partition: " + theRequestPartitionId);
+		}
 	}
 
 	protected void deleteAll(
