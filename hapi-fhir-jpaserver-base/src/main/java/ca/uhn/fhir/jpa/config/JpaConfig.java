@@ -74,7 +74,6 @@ import ca.uhn.fhir.jpa.dao.data.IResourceIndexedSearchParamIdentityDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceLinkDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceModifiedDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceSearchUrlDao;
-import ca.uhn.fhir.jpa.dao.data.IResourceTableDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceTagDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceTypeDao;
 import ca.uhn.fhir.jpa.dao.data.ITagDefinitionDao;
@@ -1038,16 +1037,10 @@ public class JpaConfig {
 			JpaStorageSettings theStorageSettings,
 			PartitionSettings thePartitionSettings,
 			ITermValueSetDao theTermValueSetDao,
-			IResourceTableDao theResourceTableDao,
 			IJobCoordinator theJobCoordinator,
 			IHapiTransactionService theTxService) {
 		return new TermValueSetPreExpansionScheduler(
-				theStorageSettings,
-				thePartitionSettings,
-				theTermValueSetDao,
-				theResourceTableDao,
-				theJobCoordinator,
-				theTxService);
+				theStorageSettings, thePartitionSettings, theTermValueSetDao, theJobCoordinator, theTxService);
 	}
 
 	@Bean

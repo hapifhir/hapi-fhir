@@ -111,7 +111,6 @@ import org.mockito.Mock;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Propagation;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -255,7 +254,6 @@ abstract class TestDefinitions implements ITestDataBuilder {
 			myStorageSettings.setTagStorageMode(defaults.getTagStorageMode());
 			myStorageSettings.setIndexOnContainedResources(defaults.isIndexOnContainedResources());
 		}
-		myTermValueSetPreExpansionScheduler.setQuietPeriodForUnitTest(TermValueSetPreExpansionScheduler.QUIET_PERIOD);
 		{
 			PartitionSettings defaults = new PartitionSettings();
 			myPartitionSettings.setConditionalCreateDuplicateIdentifiersEnabled(defaults.isConditionalCreateDuplicateIdentifiersEnabled());
@@ -2254,9 +2252,7 @@ abstract class TestDefinitions implements ITestDataBuilder {
 	@Test
 	void testScheduledPreExpansion_valueSetNotExpanded_startsItsJobOnItsPartitionAndExpandsIt() {
 		// Setup
-		// The quiet period is off, as the CodeSystem is stored right before the pass
 		myStorageSettings.setPreExpandValueSets(true);
-		myTermValueSetPreExpansionScheduler.setQuietPeriodForUnitTest(Duration.ZERO);
 		myStorageSettings.setEnableTaskPreExpandValueSets(false);
 		CodeSystem cs = new CodeSystem();
 		cs.setUrl("http://cs");

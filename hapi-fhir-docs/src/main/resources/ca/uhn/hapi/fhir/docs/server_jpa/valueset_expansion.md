@@ -72,8 +72,16 @@ job depends on which resource changed:
   oldest first. It does not retry a `FAILED_TO_EXPAND` `ValueSet`. Storing a `CodeSystem` it includes, updating the
   `ValueSet` or calling `$invalidate-expansion` on it queues it again.
 
-  It queues nothing within two minutes of a `CodeSystem` being stored, or while a terminology upload job is running,
-  so that a package install or terminology upload does not get jobs for ValueSets it is still resetting.
+  It queues nothing while a terminology upload job or an asynchronous package install job is running, so that it
+  does not queue jobs for ValueSets the upload or install is still resetting.
+
+  It does not wait for other bulk loads, such as a synchronous package install, a `$import` or a script storing
+  `CodeSystem`s. A job it queues during such a load can be reset by a later `CodeSystem` in the same load and run
+  again. The result is still correct, but the load runs more pre-expansion jobs than it needs. For a long load of
+  `CodeSystem`s used by many or large ValueSets, disable the pre-expansion task
+  (`JpaStorageSettings#setEnableTaskPreExpandValueSets(false)`, on every server of a cluster) for the duration of
+  the load. When it is enabled again, the scheduled pre-expansion queues a job for each `ValueSet` left
+  `NOT_EXPANDED`.
 
 Whichever way it is queued, the job performs the same steps:
 

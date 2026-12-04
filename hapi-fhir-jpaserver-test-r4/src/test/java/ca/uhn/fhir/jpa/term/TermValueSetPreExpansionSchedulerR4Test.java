@@ -30,19 +30,17 @@ import ca.uhn.fhir.jpa.entity.TermValueSetConcept;
 import ca.uhn.fhir.jpa.entity.TermValueSetPreExpansionStatusEnum;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
+import ca.uhn.fhir.util.Batch2JobDefinitionConstants;
 import jakarta.annotation.Nullable;
 import org.hl7.fhir.r4.model.CodeSystem;
 import org.hl7.fhir.r4.model.Enumerations;
 import org.hl7.fhir.r4.model.ValueSet;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 
-import java.time.Clock;
-import java.time.Duration;
-import java.time.Instant;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -59,22 +57,12 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 	@Autowired
 	private TermValueSetPreExpansionScheduler myScheduler;
 
-	/**
-	 * Most tests store a CodeSystem right before the pass, which the quiet period would make the pass skip.
-	 */
-	@BeforeEach
-	void turnOffTheQuietPeriod() {
-		myScheduler.setQuietPeriodForUnitTest(Duration.ZERO);
-	}
-
 	@AfterEach
 	void restoreSettings() {
 		JpaStorageSettings defaults = new JpaStorageSettings();
 		myStorageSettings.setPreExpandValueSets(defaults.isPreExpandValueSets());
 		myStorageSettings.setEnableTaskPreExpandValueSets(true);
 		myScheduler.setMaxJobsStartedPerPassForUnitTest(TermValueSetPreExpansionScheduler.MAX_JOBS_STARTED_PER_PASS);
-		myScheduler.setQuietPeriodForUnitTest(TermValueSetPreExpansionScheduler.QUIET_PERIOD);
-		myScheduler.setClockForUnitTest(Clock.systemUTC());
 		myBatch2JobHelper.enableMaintenanceRunner(true);
 	}
 
@@ -304,43 +292,40 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 	}
 
 	@Test
-	void startPreExpansionJobs_codeSystemStoredWithinTheQuietPeriod_startsNoJobUntilTheQuietPeriodHasPassed() {
+	void startPreExpansionJobs_codeSystemStoredRightBeforeThePass_startsAJob() {
 		myStorageSettings.setPreExpandValueSets(true);
 
-		// Given a ValueSet reset by a CodeSystem update, and a quiet period of two minutes
+		// Given a ValueSet reset by a CodeSystem update just now
 		givenValueSetResetByACodeSystemUpdate();
-		myScheduler.setQuietPeriodForUnitTest(TermValueSetPreExpansionScheduler.QUIET_PERIOD);
-		Instant now = Instant.now();
 
-		// When a pass runs now, and another three minutes later
-		setClock(now);
-		int startedWithinTheQuietPeriod = myScheduler.startPreExpansionJobsForNotExpandedValueSets();
-		setClock(now.plus(Duration.ofMinutes(3)));
-		int startedAfterTheQuietPeriod = myScheduler.startPreExpansionJobsForNotExpandedValueSets();
+		// When a pass runs
+		int started = myScheduler.startPreExpansionJobsForNotExpandedValueSets();
 
-		// Then only the later pass starts a job
-		assertThat(startedWithinTheQuietPeriod).isZero();
-		assertThat(startedAfterTheQuietPeriod).isEqualTo(1);
+		// Then it starts a job
+		assertThat(started).isEqualTo(1);
 		myBatch2JobHelper.awaitNoJobsRunning();
 	}
 
-	@Test
-	void startPreExpansionJobs_terminologyImportJobNotEnded_startsNoJob() {
+	@ParameterizedTest
+	@ValueSource(
+			strings = {
+				ImportCustomTerminologyJobAppCtx.JOB_ID_IMPORT_CUSTOM_TERMINOLOGY,
+				Batch2JobDefinitionConstants.INSTALL_PACKAGE
+			})
+	void startPreExpansionJobs_terminologyImportOrPackageInstallJobNotEnded_startsNoJob(String theJobDefinitionId) {
 		myStorageSettings.setPreExpandValueSets(true);
 
-		// Given a ValueSet that needs a job, no CodeSystem stored within the quiet period, and an import job not ended
+		// Given a ValueSet that needs a job, and a terminology import or package install job not ended
 		givenValueSetStoredWithoutAJob();
-		myScheduler.setQuietPeriodForUnitTest(TermValueSetPreExpansionScheduler.QUIET_PERIOD);
-		setClock(Instant.now().plus(Duration.ofMinutes(3)));
 		myBatch2JobHelper.enableMaintenanceRunner(false);
-		String importJobId = storeImportJobNotEnded();
+		String jobId = storeJobNotEnded(theJobDefinitionId);
 
 		// When a pass runs
 		int started;
 		try {
 			started = myScheduler.startPreExpansionJobsForNotExpandedValueSets();
 		} finally {
-			runInTransaction(() -> myJobPersistence.deleteInstanceAndChunks(importJobId));
+			runInTransaction(() -> myJobPersistence.deleteInstanceAndChunks(jobId));
 		}
 
 		// Then it starts no job
@@ -350,7 +335,7 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 
 	private void givenValueSetResetByACodeSystemUpdate() {
 		CodeSystem codeSystem = newCodeSystemHolding(CS_URL, "A");
-		codeSystem.setId("cs-reset-within-quiet-period");
+		codeSystem.setId("cs-reset");
 		myCodeSystemDao.update(codeSystem, mySrd);
 		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL, null), mySrd);
 		myBatch2JobHelper.awaitNoJobsRunning();
@@ -366,17 +351,13 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 		myStorageSettings.setEnableTaskPreExpandValueSets(true);
 	}
 
-	private String storeImportJobNotEnded() {
+	private String storeJobNotEnded(String theJobDefinitionId) {
 		JobInstance instance = new JobInstance();
-		instance.setJobDefinitionId(ImportCustomTerminologyJobAppCtx.JOB_ID_IMPORT_CUSTOM_TERMINOLOGY);
+		instance.setJobDefinitionId(theJobDefinitionId);
 		instance.setJobDefinitionVersion(1);
 		instance.setStatus(StatusEnum.QUEUED);
 		instance.setParameters("{}");
 		return runInTransaction(() -> myJobPersistence.storeNewInstance(newSrd(), instance));
-	}
-
-	private void setClock(Instant theNow) {
-		myScheduler.setClockForUnitTest(Clock.fixed(theNow, ZoneOffset.UTC));
 	}
 
 	private List<JobInstance> preExpansionJobs() {

@@ -30,7 +30,6 @@ import ca.uhn.fhir.jpa.batch2.jobs.term.loinc.ImportLoincJobAppCtx;
 import ca.uhn.fhir.jpa.batch2.jobs.term.snomedct.ImportSnomedCtJobAppCtx;
 import ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetJobAppCtx;
 import ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetParameters;
-import ca.uhn.fhir.jpa.dao.data.IResourceTableDao;
 import ca.uhn.fhir.jpa.dao.data.ITermValueSetDao;
 import ca.uhn.fhir.jpa.dao.tx.IHapiTransactionService;
 import ca.uhn.fhir.jpa.entity.TermValueSet;
@@ -42,6 +41,7 @@ import ca.uhn.fhir.jpa.model.sched.IHasScheduledJobs;
 import ca.uhn.fhir.jpa.model.sched.ISchedulerService;
 import ca.uhn.fhir.jpa.model.sched.ScheduledJobDefinition;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
+import ca.uhn.fhir.util.Batch2JobDefinitionConstants;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.apache.commons.lang3.time.DateUtils;
@@ -52,11 +52,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Slice;
 
-import java.time.Clock;
-import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -71,39 +67,34 @@ import static org.apache.commons.lang3.StringUtils.defaultIfBlank;
 // Created by Claude Opus 5.5
 public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
 	public static final int MAX_JOBS_STARTED_PER_PASS = 50;
-	public static final Duration QUIET_PERIOD = Duration.ofMinutes(2);
 
 	private static final Logger ourLog = LoggerFactory.getLogger(TermValueSetPreExpansionScheduler.class);
 	private static final long PASS_INTERVAL_MILLIS = DateUtils.MILLIS_PER_MINUTE;
 	private static final int PAGE_SIZE = 100;
-	private static final List<String> TERMINOLOGY_IMPORT_JOB_IDS = List.of(
+	private static final List<String> TERMINOLOGY_CHANGING_JOB_IDS = List.of(
 			ImportCustomTerminologyJobAppCtx.JOB_ID_IMPORT_CUSTOM_TERMINOLOGY,
 			ImportLoincJobAppCtx.JOB_ID_IMPORT_TERM_LOINC,
 			ImportSnomedCtJobAppCtx.JOB_ID_IMPORT_TERM_SNOMED_CT,
 			ImportIcdJobAppCtx.JOB_ID_IMPORT_ICD_10,
-			ImportIcdJobAppCtx.JOB_ID_IMPORT_ICD_10_CM);
+			ImportIcdJobAppCtx.JOB_ID_IMPORT_ICD_10_CM,
+			Batch2JobDefinitionConstants.INSTALL_PACKAGE);
 
 	private final JpaStorageSettings myStorageSettings;
 	private final PartitionSettings myPartitionSettings;
 	private final ITermValueSetDao myTermValueSetDao;
-	private final IResourceTableDao myResourceTableDao;
 	private final IJobCoordinator myJobCoordinator;
 	private final IHapiTransactionService myTxService;
 	private int myMaxJobsStartedPerPass = MAX_JOBS_STARTED_PER_PASS;
-	private Duration myQuietPeriod = QUIET_PERIOD;
-	private Clock myClock = Clock.systemUTC();
 
 	public TermValueSetPreExpansionScheduler(
 			@Nonnull JpaStorageSettings theStorageSettings,
 			@Nonnull PartitionSettings thePartitionSettings,
 			@Nonnull ITermValueSetDao theTermValueSetDao,
-			@Nonnull IResourceTableDao theResourceTableDao,
 			@Nonnull IJobCoordinator theJobCoordinator,
 			@Nonnull IHapiTransactionService theTxService) {
 		myStorageSettings = theStorageSettings;
 		myPartitionSettings = thePartitionSettings;
 		myTermValueSetDao = theTermValueSetDao;
-		myResourceTableDao = theResourceTableDao;
 		myJobCoordinator = theJobCoordinator;
 		myTxService = theTxService;
 	}
@@ -112,8 +103,8 @@ public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
 	 * Starts a pre-expansion job, on the ValueSet's partition, for each
 	 * {@link TermValueSetPreExpansionStatusEnum#NOT_EXPANDED NOT_EXPANDED} ValueSet that has no job that has not
 	 * ended, oldest first and at most {@link #MAX_JOBS_STARTED_PER_PASS}. Starts none unless pre-expansion and its
-	 * task are enabled, nor within {@link #QUIET_PERIOD} of a CodeSystem being stored or while a terminology upload
-	 * job is running. A job that cannot be started is logged and left for the next pass.
+	 * task are enabled, nor while a terminology upload or asynchronous package install job is running. A job that
+	 * cannot be started is logged and left for the next pass.
 	 *
 	 * @return the number of jobs started
 	 */
@@ -124,9 +115,9 @@ public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
 		if (!hasNotExpandedValueSet()) {
 			return 0;
 		}
-		String terminologyChange = findTerminologyChange();
-		if (terminologyChange != null) {
-			ourLog.debug("Not starting pre-expansion jobs yet, because {}", terminologyChange);
+		String terminologyChangingJob = findTerminologyChangingJobNotEnded();
+		if (terminologyChangingJob != null) {
+			ourLog.debug("Not starting pre-expansion jobs yet, because a {} job has not ended", terminologyChangingJob);
 			return 0;
 		}
 
@@ -151,30 +142,16 @@ public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
 	}
 
 	/**
-	 * @return why terminology is still changing, or {@literal null} if it has been left unchanged for the quiet
-	 * period, so that no job is started for a ValueSet that a package install or terminology upload is still
-	 * resetting
+	 * @return the definition ID of a terminology upload or asynchronous package install job that has not ended, or
+	 * {@literal null} if there is none, so that no job is started for a ValueSet that the job is still resetting
 	 */
 	@Nullable
-	private String findTerminologyChange() {
-		if (myQuietPeriod.isZero()) {
-			return null;
-		}
-
-		Instant quietSince = myClock.instant().minus(myQuietPeriod);
-		Date lastCodeSystemUpdate = myTxService
-				.withSystemRequestOnDefaultPartition()
-				.readOnly()
-				.execute(() -> myResourceTableDao.findLastUpdatedOfType("CodeSystem"));
-		if (lastCodeSystemUpdate != null && lastCodeSystemUpdate.toInstant().isAfter(quietSince)) {
-			return "a CodeSystem was stored at " + lastCodeSystemUpdate.toInstant();
-		}
-
-		for (String jobDefinitionId : TERMINOLOGY_IMPORT_JOB_IDS) {
+	private String findTerminologyChangingJobNotEnded() {
+		for (String jobDefinitionId : TERMINOLOGY_CHANGING_JOB_IDS) {
 			if (!myJobCoordinator
 					.getInstancesbyJobDefinitionIdAndEndedStatus(jobDefinitionId, false, 1, 0)
 					.isEmpty()) {
-				return "a " + jobDefinitionId + " job has not ended";
+				return jobDefinitionId;
 			}
 		}
 		return null;
@@ -258,17 +235,6 @@ public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
 
 	void setMaxJobsStartedPerPassForUnitTest(int theMaxJobsStartedPerPass) {
 		myMaxJobsStartedPerPass = theMaxJobsStartedPerPass;
-	}
-
-	/**
-	 * {@link Duration#ZERO} starts jobs whatever terminology is doing.
-	 */
-	public void setQuietPeriodForUnitTest(@Nonnull Duration theQuietPeriod) {
-		myQuietPeriod = theQuietPeriod;
-	}
-
-	void setClockForUnitTest(@Nonnull Clock theClock) {
-		myClock = theClock;
 	}
 
 	@Override
