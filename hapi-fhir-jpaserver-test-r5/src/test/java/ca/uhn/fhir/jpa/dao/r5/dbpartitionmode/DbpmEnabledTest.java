@@ -48,16 +48,17 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.test.context.TestPropertySource;
 
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
-import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import static ca.uhn.fhir.batch2.jobs.termcodesystem.TermCodeSystemJobConfig.TERM_CODE_SYSTEM_VERSION_DELETE_JOB_NAME;
 import static ca.uhn.fhir.storage.test.CircularQueueCaptureQueriesListenerAssertions.onCurrentThread;
@@ -92,11 +93,6 @@ public class DbpmEnabledTest extends BaseDbpmResourceProviderR5Test {
 	@Qualifier("bulkExportV3ExpandResourceAndWriteBinaryStep")
 	private ExpandResourceAndWriteBinaryStep myExpandResourceAndWriteBinaryV3Step;
 
-	/**
-	 * A row-value list with at least two pairs. A single pair (e.g. from <code>EntityManager.find</code>)
-	 * reaches SQL Server as a plain equality on both columns, which seeks.
-	 */
-	private static final Pattern MULTI_PAIR_ROW_VALUE_IN = Pattern.compile("\\(\\w+\\.\\w+,\\w+\\.\\w+\\) in \\(\\(\\?,\\?\\),\\(");
 
 	@Override
 	@BeforeEach
@@ -304,6 +300,9 @@ public class DbpmEnabledTest extends BaseDbpmResourceProviderR5Test {
 			createOrganization(withId("O1"));
 			createOrganization(withId("O2"));
 			createPractitioner(withId("PR1"));
+			long o1 = resourcePid(PARTITION_1, "Organization", "O1");
+			long o2 = resourcePid(PARTITION_1, "Organization", "O2");
+			long pr1 = resourcePid(PARTITION_2, "Practitioner", "PR1");
 
 			Patient patient = new Patient();
 			patient.setId("Patient/P");
@@ -326,7 +325,20 @@ public class DbpmEnabledTest extends BaseDbpmResourceProviderR5Test {
 			Patient actual = myPatientDao.read(new IdType("Patient/P"), newSrd());
 			assertThat(actual.getGeneralPractitioner()).extracting(Reference::getReference)
 				.containsExactly("Organization/O1", "Organization/O2", "Practitioner/PR1");
-			assertPidListLookup("HFJ_RESOURCE", "RES_ID");
+			assertThat(selectSqlFromClauses()).contains("""
+				from
+				    HFJ_RESOURCE rt1_0
+				where
+				    (
+				        (
+				            rt1_0.PARTITION_ID='1'
+				            and rt1_0.RES_ID in (%s)
+				        )
+				        or (
+				            rt1_0.PARTITION_ID='2'
+				            and rt1_0.RES_ID in (%s)
+				        )
+				    )""".formatted(inList(o1, o2), inList(pr1)));
 		} finally {
 			myPartitionSettings.setAllowReferencesAcrossPartitions(new PartitionSettings().getAllowReferencesAcrossPartitions());
 		}
@@ -348,6 +360,8 @@ public class DbpmEnabledTest extends BaseDbpmResourceProviderR5Test {
 		createPatient(withId("P2"), withFamily("P2"));
 		createOrganization(withId("O1"), withIdentifier("http://sys", "O1"));
 		createOrganization(withId("O2"), withIdentifier("http://sys", "O2"));
+		String patientPids = inList(resourcePid(PARTITION_1, "Patient", "P1"), resourcePid(PARTITION_1, "Patient", "P2"));
+		String organizationPids = inList(resourcePid(PARTITION_2, "Organization", "O1"), resourcePid(PARTITION_2, "Organization", "O2"));
 
 		myMemoryCacheService.invalidateAllCaches();
 		myStorageSettings.setMassIngestionMode(theMassIngestionMode);
@@ -368,7 +382,50 @@ public class DbpmEnabledTest extends BaseDbpmResourceProviderR5Test {
 			myCaptureQueriesListener.logSelectQueries();
 			assertThat(response.getEntry()).extracting(t -> t.getResponse().getLocation())
 				.containsExactly("Patient/P1/_history/2", "Patient/P2/_history/2", "Organization/O1/_history/1", "Organization/O2/_history/1");
-			assertPidListLookup("HFJ_RESOURCE", "RES_ID");
+			List<String> sql = selectSqlFromClauses();
+			if (!theMassIngestionMode) {
+				// The updated patients with their current versions
+				assertThat(sql).contains("""
+					from
+					    HFJ_RESOURCE rt1_0
+					left join
+					    HFJ_RES_VER rht1_0
+					        on rt1_0.RES_VER=rht1_0.RES_VER
+					        and (rt1_0.RES_ID, rt1_0.PARTITION_ID)=(rht1_0.RES_ID, rht1_0.PARTITION_ID)
+					where
+					    (
+					        (
+					            rt1_0.PARTITION_ID='1'
+					            and rt1_0.RES_ID in (%s)
+					        )
+					    )""".formatted(patientPids));
+			}
+			// The token indexes of the updated patients
+			assertThat(sql).contains("""
+				from
+				    HFJ_RESOURCE rt1_0
+				left join
+				    HFJ_SPIDX_TOKEN mpt1_0
+				        on rt1_0.RES_ID=mpt1_0.RES_ID
+				        and rt1_0.PARTITION_ID=mpt1_0.PARTITION_ID
+				where
+				    (
+				        (
+				            rt1_0.PARTITION_ID='1'
+				            and rt1_0.RES_ID in (%s)
+				        )
+				    )""".formatted(patientPids));
+			// The versions of the conditional-create matches
+			assertThat(sql).contains("""
+				from
+				    HFJ_RESOURCE rt1_0
+				where
+				    (
+				        (
+				            rt1_0.PARTITION_ID='2'
+				            and rt1_0.RES_ID in (%s)
+				        )
+				    )""".formatted(organizationPids));
 		} finally {
 			myStorageSettings.setMassIngestionMode(new JpaStorageSettings().isMassIngestionMode());
 		}
@@ -380,11 +437,8 @@ public class DbpmEnabledTest extends BaseDbpmResourceProviderR5Test {
 	 * @see ca.uhn.fhir.jpa.dao.ResourceMetadataExtractorSvcImpl#getTagsBatch(java.util.Collection)
 	 */
 	@ParameterizedTest
-	@CsvSource({
-		"NON_VERSIONED, HFJ_RES_TAG,     RES_ID",
-		"VERSIONED,     HFJ_HISTORY_TAG, RES_VER_PID"
-	})
-	void testSearch_TagLoadingGroupsByPartition(JpaStorageSettings.TagStorageModeEnum theTagStorageMode, String theTagTable, String theIdColumn) {
+	@EnumSource(value = JpaStorageSettings.TagStorageModeEnum.class, names = {"NON_VERSIONED", "VERSIONED"})
+	void testSearch_TagLoadingGroupsByPartition(JpaStorageSettings.TagStorageModeEnum theTagStorageMode) {
 		// Setup
 		myStorageSettings.setTagStorageMode(theTagStorageMode);
 		try {
@@ -397,6 +451,8 @@ public class DbpmEnabledTest extends BaseDbpmResourceProviderR5Test {
 				createPatient(withId("A2"), withTag("http://tag", "A2"));
 				createPatient(withId("B2"), withTag("http://tag", "B2"));
 			});
+			long[] partition1Pids = {resourcePid(PARTITION_1, "Patient", "A1"), resourcePid(PARTITION_1, "Patient", "B1"), resourcePid(PARTITION_1, "Patient", "C1")};
+			long[] partition2Pids = {resourcePid(PARTITION_2, "Patient", "A2"), resourcePid(PARTITION_2, "Patient", "B2")};
 
 			// Test
 			myPartitionSelectorInterceptor.setNextPartition(RequestPartitionId.fromPartitionIds(PARTITION_1, PARTITION_2));
@@ -407,7 +463,44 @@ public class DbpmEnabledTest extends BaseDbpmResourceProviderR5Test {
 			myCaptureQueriesListener.logSelectQueries();
 			assertThat(actual).extracting(t -> t.getIdElement().getIdPart() + "=" + t.getMeta().getTag().get(0).getCode())
 				.containsExactlyInAnyOrder("A1=A1", "B1=B1", "C1=C1", "A2=A2", "B2=B2");
-			assertPidListLookup(theTagTable, theIdColumn);
+			if (theTagStorageMode == JpaStorageSettings.TagStorageModeEnum.NON_VERSIONED) {
+				assertThat(selectSqlFromClauses()).contains("""
+					from
+					    HFJ_RES_TAG rt1_0
+					left join
+					    HFJ_TAG_DEF mt1_0
+					        on mt1_0.TAG_ID=rt1_0.TAG_ID
+					where
+					    (
+					        (
+					            rt1_0.PARTITION_ID='1'
+					            and rt1_0.RES_ID in (%s)
+					        )
+					        or (
+					            rt1_0.PARTITION_ID='2'
+					            and rt1_0.RES_ID in (%s)
+					        )
+					    )""".formatted(inList(partition1Pids), inList(partition2Pids)));
+			} else {
+				// Versioned tags are keyed by the PID of the current version
+				assertThat(selectSqlFromClauses()).contains("""
+					from
+					    HFJ_HISTORY_TAG rht1_0
+					left join
+					    HFJ_TAG_DEF mt1_0
+					        on mt1_0.TAG_ID=rht1_0.TAG_ID
+					where
+					    (
+					        (
+					            rht1_0.PARTITION_ID='1'
+					            and rht1_0.RES_VER_PID in (%s)
+					        )
+					        or (
+					            rht1_0.PARTITION_ID='2'
+					            and rht1_0.RES_VER_PID in (%s)
+					        )
+					    )""".formatted(inList(currentVersionPids(partition1Pids)), inList(currentVersionPids(partition2Pids))));
+			}
 		} finally {
 			myStorageSettings.setTagStorageMode(new JpaStorageSettings().getTagStorageMode());
 		}
@@ -432,6 +525,7 @@ public class DbpmEnabledTest extends BaseDbpmResourceProviderR5Test {
 				.filter(t -> "Patient".equals(t.getResourceType()))
 				.map(t -> new TypedPidJson("Patient", t.getPartitionId().getPartitionId(), t.getId().getId().toString()))
 				.toList());
+			String patientPids = inList(ids.stream().mapToLong(t -> Long.parseLong(t.getPid())).toArray());
 			ResourceIdList resourceIdList = new ResourceIdList();
 			resourceIdList.setResourceType("Patient");
 			resourceIdList.setIds(ids);
@@ -453,27 +547,69 @@ public class DbpmEnabledTest extends BaseDbpmResourceProviderR5Test {
 			// Verify
 			myCaptureQueriesListener.logSelectQueries();
 			verify(sink, atLeastOnce()).accept(any(BulkExportBinaryFileId.class));
-			assertPidListLookup("HFJ_RESOURCE", "RES_ID");
-			assertPidListLookup("HFJ_RES_TAG", "RES_ID");
+			List<String> sql = selectSqlFromClauses();
+			// The FHIR IDs of the exported PIDs
+			assertThat(sql).contains("""
+				from
+				    HFJ_RESOURCE rt1_0
+				where
+				    (
+				        (
+				            rt1_0.PARTITION_ID='1'
+				            and rt1_0.RES_ID in (%s)
+				        )
+				    )""".formatted(patientPids));
+			// The tags of the exported resources
+			assertThat(sql).contains("""
+				from
+				    HFJ_RES_TAG rt1_0
+				left join
+				    HFJ_TAG_DEF mt1_0
+				        on mt1_0.TAG_ID=rt1_0.TAG_ID
+				where
+				    (
+				        (
+				            rt1_0.PARTITION_ID='1'
+				            and rt1_0.RES_ID in (%s)
+				        )
+				    )""".formatted(patientPids));
 		} finally {
 			myStorageSettings.setTagStorageMode(new JpaStorageSettings().getTagStorageMode());
 		}
 	}
 
 	/**
-	 * A row-value <code>IN</code> over a composite PID reaches some databases as a chain of
-	 * <code>(RES_ID=? AND PARTITION_ID=?) OR ...</code>, which SQL Server scans. In Database
-	 * Partition Mode no statement on <code>theTable</code> may use a row-value list of two or
-	 * more pairs, and one must group the ids by partition, which also shows the path ran.
+	 * The <code>from</code> clause onward of each select on the current thread, formatted and with the
+	 * parameters inlined. The select list is left out because it changes whenever an entity gains a column.
 	 */
-	private void assertPidListLookup(String theTable, String theIdColumn) {
-		List<String> sql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().stream()
-			.map(t -> t.getSql(false, false))
-			.filter(t -> t.contains(" from " + theTable + " "))
+	private List<String> selectSqlFromClauses() {
+		return myCaptureQueriesListener.getSelectQueriesForCurrentThread().stream()
+			.map(t -> t.getSql(true, true))
+			.map(t -> t.substring(t.indexOf("\n    from\n") + 1).stripIndent().strip())
 			.toList();
-		assertThat(sql).as("select statements on %s", theTable).isNotEmpty();
-		assertThat(sql).noneSatisfy(t -> assertThat(t).containsPattern(MULTI_PAIR_ROW_VALUE_IN));
-		assertThat(sql).anySatisfy(t -> assertThat(t).containsPattern("\\w+\\.PARTITION_ID=\\? and \\w+\\." + theIdColumn + " in \\("));
+	}
+
+	private long resourcePid(int thePartitionId, String theResourceType, String theId) {
+		return runInTransaction(() -> myIdHelperService.resolveResourceIdentityPid(
+			RequestPartitionId.fromPartitionId(thePartitionId), theResourceType, theId, ResolveIdentityMode.includeDeleted().cacheOk()).getId());
+	}
+
+	private long[] currentVersionPids(long[] theResourcePids) {
+		return runInTransaction(() -> Arrays.stream(theResourcePids)
+			.map(pid -> myResourceHistoryTableDao.findAll().stream()
+				.filter(t -> t.getResourceId().getId() == pid)
+				.findFirst()
+				.orElseThrow()
+				.getId()
+				.getId())
+			.toArray());
+	}
+
+	/**
+	 * @return the PIDs as they appear in an inlined <code>IN</code> list, sorted, e.g. <code>'1', '2'</code>
+	 */
+	private static String inList(long... thePids) {
+		return Arrays.stream(thePids).sorted().mapToObj(t -> "'" + t + "'").collect(Collectors.joining(", "));
 	}
 
 

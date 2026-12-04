@@ -41,8 +41,7 @@ import java.util.function.Function;
  * SQL Server picks a scan for that shape once the list is long. When grouping is requested, this
  * class instead emits one <code>partition = ? AND id IN (...)</code> group per partition, joined by
  * <code>OR</code>, as {@link ca.uhn.fhir.jpa.search.builder.SearchBuilder#loadCurrentResourceVersionsForMsSqlDbpm(List)}
- * does. Callers request grouping when <code>PartitionSettings.isDatabasePartitionMode()</code> is true, on every
- * database, so the partition ID leads each predicate; otherwise the fragment is the plain composite <code>IN</code>.
+ * does.
  * </p>
  */
 public class PartitionedPidInClause {
@@ -115,7 +114,7 @@ public class PartitionedPidInClause {
 			return new PartitionedPidInClause(theCompositePath + " IN (:" + PIDS_PARAM + ")", parameters);
 		}
 
-		// A tree keeps the SQL stable for a given set of partitions
+		// Sorting the partitions and the IDs keeps the SQL stable for a given set of keys
 		Map<Integer, List<Long>> partitionIdToIds = new TreeMap<>();
 		for (T next : theIds) {
 			Integer partitionId = thePartitionIdFn.apply(next);
@@ -127,6 +126,7 @@ public class PartitionedPidInClause {
 					.computeIfAbsent(partitionId, t -> new ArrayList<>())
 					.add(theIdFn.apply(next));
 		}
+		partitionIdToIds.values().forEach(Collections::sort);
 
 		List<String> groups = new ArrayList<>(partitionIdToIds.size());
 		int index = 0;

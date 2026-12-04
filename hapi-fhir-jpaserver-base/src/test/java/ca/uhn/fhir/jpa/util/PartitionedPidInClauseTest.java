@@ -41,8 +41,8 @@ class PartitionedPidInClauseTest {
 	}
 
 	@Test
-	void testGrouped_twoPartitions_orderedByPartitionId() {
-		List<JpaPid> pids = List.of(JpaPid.fromId(5L, 2), JpaPid.fromId(1L, 1), JpaPid.fromId(6L, 2));
+	void testGrouped_twoPartitions_orderedByPartitionIdAndId() {
+		List<JpaPid> pids = List.of(JpaPid.fromId(6L, 2), JpaPid.fromId(1L, 1), JpaPid.fromId(5L, 2));
 
 		PartitionedPidInClause clause = PartitionedPidInClause.forPids(true, COMPOSITE, PARTITION, ID, pids);
 
