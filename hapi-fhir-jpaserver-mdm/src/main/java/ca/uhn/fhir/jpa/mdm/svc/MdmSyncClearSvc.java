@@ -126,7 +126,7 @@ public class MdmSyncClearSvc implements DisposableBean {
 		long linkCount = countLinks(theRequestPartitionId);
 		int maxLinkCount = myMdmSettings.getSyncMdmClearMaxLinkCount();
 		if (linkCount > maxLinkCount) {
-			throw new UnprocessableEntityException(Msg.code(3086) + ProviderConstants.OPERATION_MDM_CLEAR
+			throw new UnprocessableEntityException(Msg.code(3095) + ProviderConstants.OPERATION_MDM_CLEAR
 					+ " cannot run synchronously: the partition holds " + linkCount
 					+ " MDM links, more than the maximum of " + maxLinkCount
 					+ ". Send the request without a Prefer: wait header to clear with a batch job.");
@@ -235,13 +235,13 @@ public class MdmSyncClearSvc implements DisposableBean {
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
 			throw new InternalErrorException(
-					Msg.code(3087) + "Interrupted while waiting for " + ProviderConstants.OPERATION_MDM_CLEAR, e);
+					Msg.code(3096) + "Interrupted while waiting for " + ProviderConstants.OPERATION_MDM_CLEAR, e);
 		} catch (ExecutionException e) {
 			if (e.getCause() instanceof BaseServerResponseException serverResponseException) {
 				throw serverResponseException;
 			}
 			throw new InternalErrorException(
-					Msg.code(3088) + ProviderConstants.OPERATION_MDM_CLEAR + " failed: "
+					Msg.code(3097) + ProviderConstants.OPERATION_MDM_CLEAR + " failed: "
 							+ e.getCause().getMessage(),
 					e.getCause());
 		}

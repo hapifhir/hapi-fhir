@@ -177,7 +177,7 @@ public class MdmSettings implements IMdmSettings {
 	public MdmSettings setSyncMdmClearMaxLinkCount(int theSyncMdmClearMaxLinkCount) {
 		Validate.isTrue(
 				theSyncMdmClearMaxLinkCount > 0,
-				Msg.code(3084) + "Synchronous MDM clear max link count must be positive, was %d",
+				Msg.code(3093) + "Synchronous MDM clear max link count must be positive, was %d",
 				theSyncMdmClearMaxLinkCount);
 		mySyncMdmClearMaxLinkCount = theSyncMdmClearMaxLinkCount;
 		return this;

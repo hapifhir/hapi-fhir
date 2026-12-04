@@ -173,7 +173,7 @@ public interface IMdmControllerSvc {
 			@Nullable Integer theBatchSize,
 			int theWaitSeconds,
 			RequestDetails theRequestDetails) {
-		throw new UnsupportedOperationException(Msg.code(3085) + "Synchronous $mdm-clear is not supported");
+		throw new UnsupportedOperationException(Msg.code(3094) + "Synchronous $mdm-clear is not supported");
 	}
 
 	IBaseParameters submitMdmSubmitJob(

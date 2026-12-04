@@ -30,7 +30,7 @@ class MdmSettingsTest {
 	void testSyncMdmClearMaxLinkCount_mustBePositive(int theCount) {
 		assertThatThrownBy(() -> mySettings.setSyncMdmClearMaxLinkCount(theCount))
 			.isInstanceOf(IllegalArgumentException.class)
-			.hasMessageContaining("HAPI-3084");
+			.hasMessageContaining("HAPI-3093");
 		assertThat(mySettings.getSyncMdmClearMaxLinkCount()).isEqualTo(IMdmSettings.DEFAULT_SYNC_MDM_CLEAR_MAX_LINK_COUNT);
 	}
 }

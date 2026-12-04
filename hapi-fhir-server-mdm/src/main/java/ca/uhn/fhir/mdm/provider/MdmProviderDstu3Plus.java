@@ -293,7 +293,7 @@ public class MdmProviderDstu3Plus extends BaseMdmProvider {
 		}
 		Integer seconds = Ints.tryParse(wait);
 		if (seconds == null || seconds < 0) {
-			throw new InvalidRequestException(Msg.code(3089) + "Invalid Prefer header wait value \""
+			throw new InvalidRequestException(Msg.code(3098) + "Invalid Prefer header wait value \""
 					+ UrlUtil.sanitizeUrlPart(wait) + "\": must be a whole number of seconds, 0 or greater");
 		}
 		return seconds;
