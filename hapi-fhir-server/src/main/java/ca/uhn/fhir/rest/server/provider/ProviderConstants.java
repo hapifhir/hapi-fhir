@@ -105,6 +105,7 @@ public class ProviderConstants {
 	public static final String OPERATION_MDM_BATCH_SIZE = "batchSize";
 	public static final String OPERATION_MDM_CLEAR_OUT_PARAM_STATUS = "status";
 	public static final String OPERATION_MDM_CLEAR_OUT_PARAM_RESOURCES_CLEARED = "resourcesCleared";
+	public static final String OPERATION_MDM_CLEAR_OUT_PARAM_MESSAGE = "message";
 	public static final String OPERATION_MDM_SUBMIT = "$mdm-submit";
 	public static final String OPERATION_MDM_SUBMIT_OUT_PARAM_SUBMITTED = "submitted";
 	public static final String MDM_BATCH_RUN_CRITERIA = "criteria";

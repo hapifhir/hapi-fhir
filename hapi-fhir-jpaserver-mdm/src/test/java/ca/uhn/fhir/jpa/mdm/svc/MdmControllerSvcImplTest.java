@@ -4,6 +4,15 @@ import ca.uhn.fhir.interceptor.api.IInterceptorService;
 import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.entity.MdmLink;
+import ca.uhn.fhir.rest.param.TokenParam;
+import ca.uhn.fhir.mdm.api.MdmConstants;
+import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.mock.web.MockHttpServletRequest;
+import ca.uhn.fhir.rest.api.Constants;
+import ca.uhn.fhir.mdm.provider.MdmProviderDstu3Plus;
+import ca.uhn.fhir.mdm.provider.MdmControllerHelper;
+import ca.uhn.fhir.mdm.api.IMdmSubmitSvc;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.mdm.api.IMdmSettings;
 import ca.uhn.fhir.mdm.dao.IMdmLinkDao;
@@ -70,6 +79,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
@@ -90,6 +100,10 @@ public class MdmControllerSvcImplTest extends BaseLinkR4Test {
 	private IInterceptorService myInterceptorService;
 	@Autowired
 	private Batch2JobHelper myBatch2JobHelper;
+	@Autowired
+	private MdmControllerHelper myMdmControllerHelper;
+	@Autowired
+	private IMdmSubmitSvc myMdmSubmitSvc;
 	@Autowired
 	private MdmSettings myMdmSettings;
 	private UserRequestRetryVersionConflictsInterceptor myUserRequestRetryVersionConflictsInterceptor;
@@ -384,10 +398,19 @@ public class MdmControllerSvcImplTest extends BaseLinkR4Test {
 		}).when(myMdmLinkDaoSpy).deleteLinksWithAnyReferenceToPids(anyList());
 
 		try {
-			MdmClearOutcome first = myMdmControllerSvc.clearMdmLinksSynchronously(
-				List.of("Practitioner"), null, 1, requestForTenant(PARTITION_2));
-			assertThat(first.status()).isEqualTo(MdmClearOutcome.Status.IN_PROGRESS);
-			assertThat(first.resourcesCleared()).isNull();
+			ServletRequestDetails firstRequest = providerRequestForTenant(PARTITION_2, "wait=1");
+			Parameters first = (Parameters) newMdmProvider().clearMdmLinks(
+				List.of(new StringType("Practitioner")), null, firstRequest);
+			assertThat(((MockHttpServletResponse) firstRequest.getServletResponse()).getStatus())
+				.isEqualTo(Constants.STATUS_HTTP_202_ACCEPTED);
+			assertThat(first.getParameter()).extracting(Parameters.ParametersParameterComponent::getName)
+				.containsExactly("status", "message");
+			assertThat(first.getParameterValue("status")).isInstanceOf(StringType.class)
+				.extracting(t -> ((StringType) t).getValue()).isEqualTo("IN_PROGRESS");
+			assertThat(first.getParameterValue("message")).isInstanceOf(StringType.class)
+				.extracting(t -> ((StringType) t).getValue())
+				.isEqualTo("The $mdm-clear operation is still running in the background. "
+					+ "Check server logs for completion status.");
 			assertThat(clearStarted.await(60, TimeUnit.SECONDS)).isTrue();
 
 			MdmClearOutcome joined = myMdmControllerSvc.clearMdmLinksSynchronously(
@@ -402,6 +425,59 @@ public class MdmControllerSvcImplTest extends BaseLinkR4Test {
 		assertThat(myMdmLinkDao.findAll())
 			.extracting(MdmLink::getMdmSourceType)
 			.containsOnly("Patient");
+	}
+
+	@Test
+	void testSyncMdmClear_failurePartWay_rollsBackTheWholeClear() {
+		createThreeUnmatchedPractitionersOnPartition2();
+		assertLinkCount(4);
+		AtomicInteger deleteCalls = new AtomicInteger();
+		doAnswer(theInvocation -> {
+			if (deleteCalls.incrementAndGet() == 2) {
+				throw new IllegalStateException("Simulated failure on the second chunk");
+			}
+			return theInvocation.callRealMethod();
+		}).when(myMdmLinkDaoSpy).deleteLinksWithAnyReferenceToPids(anyList());
+
+		assertThatThrownBy(() -> myMdmControllerSvc.clearMdmLinksSynchronously(
+			List.of("Practitioner"), 2, 60, requestForTenant(PARTITION_2)))
+			.hasMessageContaining("Simulated failure on the second chunk");
+
+		assertLinkCount(4);
+		assertThat(countGoldenPractitioners()).isEqualTo(3);
+	}
+
+	@Test
+	void testSyncMdmClear_versionConflict_isNotRetried() {
+		createThreeUnmatchedPractitionersOnPartition2();
+		doThrow(new ResourceVersionConflictException("Simulated conflict"))
+			.when(myMdmLinkDaoSpy).deleteLinksWithAnyReferenceToPids(anyList());
+
+		assertThatThrownBy(() -> myMdmControllerSvc.clearMdmLinksSynchronously(
+			List.of("Practitioner"), null, 60, requestForTenant(PARTITION_2)))
+			.isInstanceOf(ResourceVersionConflictException.class);
+
+		verify(myMdmLinkDaoSpy, times(1)).deleteLinksWithAnyReferenceToPids(anyList());
+		assertLinkCount(4);
+	}
+
+	private int countGoldenPractitioners() {
+		SearchParameterMap map = SearchParameterMap.newSynchronous()
+			.add(Constants.PARAM_TAG, new TokenParam(MdmConstants.SYSTEM_GOLDEN_RECORD_STATUS, MdmConstants.CODE_GOLDEN_RECORD));
+		return myPractitionerDao.search(map, SystemRequestDetails.forAllPartitions()).size();
+	}
+
+	private MdmProviderDstu3Plus newMdmProvider() {
+		return new MdmProviderDstu3Plus(
+			myFhirContext, myMdmControllerSvc, myMdmControllerHelper, myMdmSubmitSvc, myInterceptorService, myMdmSettings);
+	}
+
+	private ServletRequestDetails providerRequestForTenant(String theTenantId, String thePrefer) {
+		ServletRequestDetails details = requestForTenant(theTenantId);
+		details.setServletRequest(new MockHttpServletRequest());
+		details.setServletResponse(new MockHttpServletResponse());
+		details.addHeader(Constants.HEADER_PREFER, thePrefer);
+		return details;
 	}
 
 	private ServletRequestDetails requestForTenant(String theTenantId) {

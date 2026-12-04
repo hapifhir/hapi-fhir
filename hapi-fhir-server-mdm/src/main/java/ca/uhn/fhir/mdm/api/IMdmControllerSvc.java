@@ -159,7 +159,7 @@ public interface IMdmControllerSvc {
 	 * starting a second one.
 	 *
 	 * @param theResourceNames the MDM resource types to clear
-	 * @param theBatchSize     how many golden resources to delete per transaction, or <code>null</code> for 500.
+	 * @param theBatchSize     how many golden resources to delete at a time, or <code>null</code> for 500.
 	 *                         Ignored when the request joins a running clear.
 	 * @param theWaitSeconds   how long to wait for the clear, capped at 300 seconds
 	 * @param theRequestDetails the request, from which the partition is resolved

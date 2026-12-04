@@ -66,7 +66,6 @@ public class MdmSyncClearSvc implements DisposableBean {
 
 	static final int MAX_WAIT_SECONDS = 300;
 	static final int DEFAULT_BATCH_SIZE = 500;
-	private static final int MAX_RETRIES_PER_CHUNK = 100;
 
 	private final IMdmSettings myMdmSettings;
 	private final IMdmLinkDao myMdmLinkDao;
@@ -96,7 +95,7 @@ public class MdmSyncClearSvc implements DisposableBean {
 	 *
 	 * @param theResourceNames the MDM resource types to clear, used only if no clear is running for the partition
 	 * @param theRequestPartitionId the partition to clear
-	 * @param theBatchSize how many golden resources to delete per transaction, or <code>null</code> for
+	 * @param theBatchSize how many golden resources to delete at a time, or <code>null</code> for
 	 * {@value #DEFAULT_BATCH_SIZE}; used only if no clear is running for the partition
 	 * @param theWaitSeconds how long to wait for the clear to finish, capped at {@value #MAX_WAIT_SECONDS}
 	 * @return the outcome, {@link MdmClearOutcome.Status#IN_PROGRESS} if the clear did not finish in time
@@ -189,44 +188,43 @@ public class MdmSyncClearSvc implements DisposableBean {
 
 	private int clearPartition(
 			List<String> theResourceNames, RequestPartitionId theRequestPartitionId, int theBatchSize) {
-		int cleared = 0;
-		for (String resourceType : theResourceNames) {
-			List<IResourcePersistentId> goldenPids = myGoldenResourceSearchSvc
-					.fetchGoldenResourceIdStream(
-							Batch2Utils.BATCH_START_DATE, new Date(), theRequestPartitionId, resourceType)
-					.visitStream(theStream -> theStream.map(thePid -> thePid.id).toList());
-
-			for (List<IResourcePersistentId> chunk : ListUtils.partition(goldenPids, theBatchSize)) {
-				cleared += clearChunk(chunk, theRequestPartitionId);
-			}
-			ourLog.info(
-					"Synchronous $mdm-clear removed {} {} golden resources from partition {}",
-					goldenPids.size(),
-					resourceType,
-					theRequestPartitionId);
-		}
+		SystemRequestDetails requestDetails = SystemRequestDetails.forRequestPartitionId(theRequestPartitionId);
+		int cleared = myTransactionService
+				.withRequest(requestDetails)
+				.withTransactionDetails(new TransactionDetails())
+				.execute(() -> {
+					MdmStorageInterceptor.setLinksDeletedBeforehand();
+					try {
+						int total = 0;
+						for (String resourceType : theResourceNames) {
+							total += clearResourceType(resourceType, theRequestPartitionId, theBatchSize);
+						}
+						return total;
+					} finally {
+						MdmStorageInterceptor.resetLinksDeletedBeforehand();
+					}
+				});
+		ourLog.info(
+				"Synchronous $mdm-clear of partition {} completed. {} golden resources cleared.",
+				theRequestPartitionId,
+				cleared);
 		return cleared;
 	}
 
-	private int clearChunk(List<IResourcePersistentId> theGoldenPids, RequestPartitionId theRequestPartitionId) {
-		SystemRequestDetails requestDetails = SystemRequestDetails.forRequestPartitionId(theRequestPartitionId);
-		requestDetails.setRetry(true);
-		requestDetails.setMaxRetries(MAX_RETRIES_PER_CHUNK);
-		return myTransactionService
-				.withRequest(requestDetails)
-				.withTransactionDetails(new TransactionDetails())
-				.execute(() -> deleteLinksAndGoldenResources(theGoldenPids));
-	}
+	private int clearResourceType(String theResourceType, RequestPartitionId theRequestPartitionId, int theBatchSize) {
+		ourLog.info("Synchronously clearing MDM data for resource type: {}", theResourceType);
+		List<IResourcePersistentId> goldenPids = myGoldenResourceSearchSvc
+				.fetchGoldenResourceIdStream(
+						Batch2Utils.BATCH_START_DATE, new Date(), theRequestPartitionId, theResourceType)
+				.visitStream(theStream -> theStream.map(thePid -> thePid.id).toList());
 
-	private int deleteLinksAndGoldenResources(List<IResourcePersistentId> theGoldenPids) {
-		MdmStorageInterceptor.setLinksDeletedBeforehand();
-		try {
-			myMdmLinkDao.deleteLinksWithAnyReferenceToPids(theGoldenPids);
-			IDeleteExpungeSvc deleteExpungeSvc = myMdmClearHelperSvc.getDeleteExpungeSvc();
-			return deleteExpungeSvc.deleteExpunge(theGoldenPids, false, null);
-		} finally {
-			MdmStorageInterceptor.resetLinksDeletedBeforehand();
+		IDeleteExpungeSvc deleteExpungeSvc = myMdmClearHelperSvc.getDeleteExpungeSvc();
+		int cleared = 0;
+		for (List<IResourcePersistentId> batch : ListUtils.partition(goldenPids, theBatchSize)) {
+			myMdmLinkDao.deleteLinksWithAnyReferenceToPids(batch);
+			cleared += deleteExpungeSvc.deleteExpunge(batch, false, null);
 		}
+		return cleared;
 	}
 
 	private static MdmClearOutcome await(CompletableFuture<Integer> theClear, int theWaitSeconds) {

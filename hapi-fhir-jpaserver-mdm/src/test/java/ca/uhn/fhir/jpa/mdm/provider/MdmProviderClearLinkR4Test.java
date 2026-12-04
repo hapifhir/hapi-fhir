@@ -32,6 +32,7 @@ import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.hapi.rest.server.helper.BatchHelperR4;
 import org.hl7.fhir.r4.model.Coding;
 import org.hl7.fhir.r4.model.DecimalType;
+import org.hl7.fhir.r4.model.IntegerType;
 import org.hl7.fhir.r4.model.Parameters;
 import org.hl7.fhir.r4.model.Patient;
 import org.hl7.fhir.r4.model.Practitioner;
@@ -390,11 +391,12 @@ public class MdmProviderClearLinkR4Test extends BaseLinkR4Test {
 		Parameters result = (Parameters) myMdmProvider.clearMdmLinks(null, null, myRequestDetails);
 
 		assertThat(responseStatus()).isEqualTo(Constants.STATUS_HTTP_200_OK);
-		assertThat(result.getParameterValue(ProviderConstants.OPERATION_MDM_CLEAR_OUT_PARAM_STATUS).primitiveValue())
-			.isEqualTo(MdmClearOutcome.Status.COMPLETED.name());
-		assertThat(result.getParameterValue(ProviderConstants.OPERATION_MDM_CLEAR_OUT_PARAM_RESOURCES_CLEARED).primitiveValue())
-			.isEqualTo("2");
-		assertThat(result.getParameter(ProviderConstants.OPERATION_BATCH_RESPONSE_JOB_ID)).isNull();
+		assertThat(result.getParameter()).extracting(Parameters.ParametersParameterComponent::getName)
+			.containsExactly("status", "resourcesCleared");
+		assertThat(result.getParameterValue("status")).isInstanceOf(StringType.class)
+			.extracting(t -> ((StringType) t).getValue()).isEqualTo("COMPLETED");
+		assertThat(result.getParameterValue("resourcesCleared")).isInstanceOf(IntegerType.class)
+			.extracting(t -> ((IntegerType) t).getValue()).isEqualTo(2);
 		assertNoLinksExist();
 		assertNoGoldenPatientsExist();
 	}

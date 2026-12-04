@@ -216,10 +216,11 @@ public class MdmProviderDstu3Plus extends BaseMdmProvider {
 			name = ProviderConstants.OPERATION_MDM_CLEAR,
 			returnParameters = {
 				@OperationParam(name = ProviderConstants.OPERATION_BATCH_RESPONSE_JOB_ID, typeName = "decimal"),
-				@OperationParam(name = ProviderConstants.OPERATION_MDM_CLEAR_OUT_PARAM_STATUS, typeName = "code"),
+				@OperationParam(name = ProviderConstants.OPERATION_MDM_CLEAR_OUT_PARAM_STATUS, typeName = "string"),
 				@OperationParam(
 						name = ProviderConstants.OPERATION_MDM_CLEAR_OUT_PARAM_RESOURCES_CLEARED,
-						typeName = "integer")
+						typeName = "integer"),
+				@OperationParam(name = ProviderConstants.OPERATION_MDM_CLEAR_OUT_PARAM_MESSAGE, typeName = "string")
 			})
 	public IBaseParameters clearMdmLinks(
 			@OperationParam(
@@ -262,17 +263,24 @@ public class MdmProviderDstu3Plus extends BaseMdmProvider {
 								: Constants.STATUS_HTTP_202_ACCEPTED);
 
 		IBaseParameters retVal = ParametersUtil.newInstance(myFhirContext);
-		ParametersUtil.addParameterToParametersCode(
+		ParametersUtil.addParameterToParametersString(
 				myFhirContext,
 				retVal,
 				ProviderConstants.OPERATION_MDM_CLEAR_OUT_PARAM_STATUS,
 				outcome.status().name());
-		if (outcome.resourcesCleared() != null) {
+		if (outcome.status() == MdmClearOutcome.Status.COMPLETED) {
 			ParametersUtil.addParameterToParametersInteger(
 					myFhirContext,
 					retVal,
 					ProviderConstants.OPERATION_MDM_CLEAR_OUT_PARAM_RESOURCES_CLEARED,
 					outcome.resourcesCleared());
+		} else {
+			ParametersUtil.addParameterToParametersString(
+					myFhirContext,
+					retVal,
+					ProviderConstants.OPERATION_MDM_CLEAR_OUT_PARAM_MESSAGE,
+					"The " + ProviderConstants.OPERATION_MDM_CLEAR
+							+ " operation is still running in the background. Check server logs for completion status.");
 		}
 		return retVal;
 	}
