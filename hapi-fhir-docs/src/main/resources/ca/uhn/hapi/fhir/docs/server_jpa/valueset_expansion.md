@@ -70,15 +70,16 @@ job depends on which resource changed:
 - <a id="scheduled-pre-expansion"></a>**The scheduled pre-expansion** runs every minute, on one server of a cluster
   at a time. It queues a pre-expansion job for each `NOT_EXPANDED` `ValueSet` that has none queued or running, such
   as one reset by a `CodeSystem` change or stored while pre-expansion was disabled. It queues at most 50 each minute,
-  oldest first. It does not retry a `FAILED_TO_EXPAND` `ValueSet`. Storing a `CodeSystem` it includes, updating the
-  `ValueSet` or calling `$invalidate-expansion` on it queues it again.
+  oldest first. It does not retry a `FAILED_TO_EXPAND` `ValueSet`. Storing a `CodeSystem` it includes resets it to
+  `NOT_EXPANDED`, so a later pass queues it; updating the `ValueSet` or calling `$invalidate-expansion` on it queues a
+  job directly.
 
-  It queues nothing while a terminology upload job or an asynchronous package install job is running, so that it
-  does not queue jobs for ValueSets the upload or install is still resetting.
+  It queues nothing while a terminology upload job or an asynchronous package install job is queued or running, so
+  that it does not queue jobs for ValueSets the upload or install is still resetting.
 
-  It does not wait for other bulk loads, such as a synchronous package install, a `$import` or a script storing
-  `CodeSystem`s. A job it queues during such a load can be reset by a later `CodeSystem` in the same load and run
-  again. The result is still correct, but the load runs more pre-expansion jobs than it needs. For a long load of
+  It does not wait for other bulk loads, such as a synchronous package install, a bulk `$import` or a script
+  storing `CodeSystem`s. A job it queues during such a load can be reset by a later `CodeSystem` in the same load and
+  run again. The expansions are still correct, but the load runs more pre-expansion jobs than it needs. For a long load of
   `CodeSystem`s used by many or large ValueSets, disable the pre-expansion task
   (`JpaStorageSettings#setEnableTaskPreExpandValueSets(false)`, on every server of a cluster) for the duration of
   the load. When it is enabled again, the scheduled pre-expansion queues a job for each `ValueSet` left
@@ -262,9 +263,9 @@ example: `Unable to expand ValueSet because CodeSystem could not be found: http:
 ### Common failure reasons
 
 - **CodeSystem not loaded** — The `ValueSet` references a CodeSystem, or a CodeSystem version (shown as
-  `url|version`), that has not been uploaded to the server. Upload it. The failed ValueSets that include it
-  directly are then reset and pre-expanded by the [scheduled pre-expansion](#scheduled-pre-expansion). Invalidate
-  the others to trigger re-expansion. For an unknown version, you can instead
+  `url|version`), that has not been uploaded to the server. Upload it. The failed pre-expansions of the ValueSets
+  that include it directly are then reset, and the [scheduled pre-expansion](#scheduled-pre-expansion) runs them
+  again. Invalidate the others to trigger re-expansion. For an unknown version, you can instead
   [use the current version](/hapi-fhir/docs/validation/validation_support_modules.html#use-current-codesystem-version).
 - **Unsupported filter** — The `ValueSet` uses a filter operator not supported by the server for that
   CodeSystem type.
