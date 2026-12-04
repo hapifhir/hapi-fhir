@@ -46,6 +46,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Slice;
 
 import java.util.Date;
 import java.util.Optional;
@@ -88,6 +89,13 @@ public class ResourceModifiedMessagePersistenceSvcImpl implements IResourceModif
 		return myHapiTransactionService.withSystemRequest().execute(() -> {
 			return myResourceModifiedDao.findAllOrderedByCreatedTime(thePageable);
 		});
+	}
+
+	@Override
+	public Slice<IPersistedResourceModifiedMessage> findSliceOrderedByCreatedTime(Pageable thePageable) {
+		return myHapiTransactionService
+				.withSystemRequest()
+				.execute(() -> myResourceModifiedDao.findSliceOrderedByCreatedTime(thePageable));
 	}
 
 	@Override

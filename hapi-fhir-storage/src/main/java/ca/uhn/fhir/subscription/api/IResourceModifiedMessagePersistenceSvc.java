@@ -25,6 +25,7 @@ import ca.uhn.fhir.jpa.model.entity.IPersistedResourceModifiedMessagePK;
 import ca.uhn.fhir.jpa.subscription.model.ResourceModifiedMessage;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Slice;
 
 import java.util.Optional;
 
@@ -43,6 +44,19 @@ public interface IResourceModifiedMessagePersistenceSvc {
 	 * @return A sorted list of persistedResourceModifiedMessage needing submission.
 	 */
 	Page<IPersistedResourceModifiedMessage> findAllOrderedByCreatedTime(Pageable thePageable);
+
+	/**
+	 * Same as {@link #findAllOrderedByCreatedTime(Pageable)}, but returns a {@link Slice} so that implementations can
+	 * skip counting the persisted messages, which on a large backlog can outlast the query timeout.  The default
+	 * implementation delegates to {@link #findAllOrderedByCreatedTime(Pageable)}, so it still counts.
+	 *
+	 * @param thePageable Page request
+	 * @return A sorted slice of persistedResourceModifiedMessage needing submission.
+	 * @since 9.2.0
+	 */
+	default Slice<IPersistedResourceModifiedMessage> findSliceOrderedByCreatedTime(Pageable thePageable) {
+		return findAllOrderedByCreatedTime(thePageable);
+	}
 
 	/**
 	 * Delete a persistedResourceModifiedMessage by its primary key.

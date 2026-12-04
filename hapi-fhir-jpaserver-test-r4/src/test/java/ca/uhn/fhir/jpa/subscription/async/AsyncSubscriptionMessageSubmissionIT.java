@@ -45,6 +45,7 @@ import org.springframework.test.context.ContextConfiguration;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 
 import static ca.uhn.fhir.util.HapiExtensions.EX_SEND_DELETE_MESSAGES;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -53,6 +54,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 
 @ContextConfiguration(classes = {AsyncSubscriptionMessageSubmissionIT.SpringConfig.class})
 public class AsyncSubscriptionMessageSubmissionIT extends BaseSubscriptionsR4Test {
+
+	private static final String RESOURCE_MODIFIED_TABLE_NAME = "HFJ_RESOURCE_MODIFIED";
 
 	@RegisterExtension
 	public LogbackTestExtension myLogbackTestExtension = new LogbackTestExtension(AsyncResourceModifiedSubmitterSvc.class.getName(), Level.DEBUG);
@@ -134,6 +137,39 @@ public class AsyncSubscriptionMessageSubmissionIT extends BaseSubscriptionsR4Tes
 
 		List<ILoggingEvent> events = myLogbackTestExtension.getLogEvents(e -> e.getLevel() == Level.DEBUG && e.getFormattedMessage().contains("Attempting to submit"));
 		assertEquals(factor, events.size());
+	}
+
+	@Test
+	// The purpose of this test is to assert that fetching a batch never counts HFJ_RESOURCE_MODIFIED, which on a large
+	// backlog outlasts the query timeout.
+	void runDeliveryPass_withMoreRowsThanTheBatchSize_neverCountsTheRowsWaitingForSubmission() throws Exception {
+		// given more rows than fit in one batch
+		int numberOfRowsToSeed = AsyncResourceModifiedSubmitterSvc.MAX_LIMIT + 1;
+		myResourceModifiedDao.deleteAll();
+
+		SystemRequestDetails requestDetails = new SystemRequestDetails();
+		for (int i = 0; i < numberOfRowsToSeed; i++) {
+			myPatientDao.create(new Patient(), requestDetails);
+		}
+		assertThat(myResourceModifiedDao.count()).isEqualTo(numberOfRowsToSeed);
+
+		// when
+		myCaptureQueriesListener.clear();
+		myAsyncResourceModifiedSubmitterSvc.runDeliveryPass();
+		List<String> resourceModifiedSelects = myCaptureQueriesListener.getSelectQueries().stream()
+			.map(theQuery -> theQuery.getSql(false, false).toUpperCase(Locale.ROOT))
+			.filter(theSql -> theSql.contains(RESOURCE_MODIFIED_TABLE_NAME))
+			.toList();
+
+		// then - the batches were fetched without counting the table
+		assertThat(resourceModifiedSelects)
+			.isNotEmpty()
+			.noneMatch(theSql -> theSql.contains("COUNT("));
+
+		// then - the pass still drains every row
+		assertThat(myResourceModifiedDao.count()).isZero();
+
+		waitForQueueToDrain();
 	}
 
 	@Test
