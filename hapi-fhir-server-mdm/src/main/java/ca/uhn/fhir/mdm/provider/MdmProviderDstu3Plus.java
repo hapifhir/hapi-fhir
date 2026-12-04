@@ -246,13 +246,13 @@ public class MdmProviderDstu3Plus extends BaseMdmProvider {
 			return myMdmControllerSvc.submitMdmClearJob(resourceNames, theBatchSize, theRequestDetails);
 		}
 
-		if (theBatchSize != null) {
-			throw new InvalidRequestException(Msg.code(3089) + ProviderConstants.OPERATION_MDM_CLEAR
-					+ " does not accept " + ProviderConstants.OPERATION_MDM_BATCH_SIZE + " with a Prefer: wait header");
-		}
-
+		Integer batchSize = theBatchSize != null
+						&& theBatchSize.getValue() != null
+						&& theBatchSize.getValue().intValue() > 0
+				? theBatchSize.getValue().intValue()
+				: null;
 		MdmClearOutcome outcome =
-				myMdmControllerSvc.clearMdmLinksSynchronously(resourceNames, waitSeconds, theRequestDetails);
+				myMdmControllerSvc.clearMdmLinksSynchronously(resourceNames, batchSize, waitSeconds, theRequestDetails);
 		theRequestDetails
 				.getServletResponse()
 				.setStatus(

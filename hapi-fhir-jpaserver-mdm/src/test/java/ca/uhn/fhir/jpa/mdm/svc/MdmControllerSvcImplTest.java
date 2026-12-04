@@ -39,6 +39,7 @@ import org.hl7.fhir.r4.model.StringType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatcher;
 import org.mockito.Mockito;
 import org.slf4j.Logger;
@@ -69,6 +70,8 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 public class MdmControllerSvcImplTest extends BaseLinkR4Test {
 	private static final Logger ourLog = LoggerFactory.getLogger(MdmControllerSvcImplTest.class);
@@ -285,7 +288,7 @@ public class MdmControllerSvcImplTest extends BaseLinkR4Test {
 		assertLinkCount(3);
 
 		MdmClearOutcome outcome = myMdmControllerSvc.clearMdmLinksSynchronously(
-			List.of("Practitioner"), 60, requestForTenant(PARTITION_2));
+			List.of("Practitioner"), null, 60, requestForTenant(PARTITION_2));
 
 		assertThat(outcome.status()).isEqualTo(MdmClearOutcome.Status.COMPLETED);
 		assertThat(outcome.resourcesCleared()).isEqualTo(1);
@@ -296,6 +299,39 @@ public class MdmControllerSvcImplTest extends BaseLinkR4Test {
 	}
 
 	@Test
+	void testSyncMdmClear_withBatchSize_clearsInChunksOfBatchSize() {
+		createThreeUnmatchedPractitionersOnPartition2();
+
+		MdmClearOutcome outcome = myMdmControllerSvc.clearMdmLinksSynchronously(
+			List.of("Practitioner"), 2, 60, requestForTenant(PARTITION_2));
+
+		assertThat(outcome.resourcesCleared()).isEqualTo(3);
+		ArgumentCaptor<List<JpaPid>> chunks = ArgumentCaptor.forClass(List.class);
+		verify(myMdmLinkDaoSpy, times(2)).deleteLinksWithAnyReferenceToPids(chunks.capture());
+		assertThat(chunks.getAllValues()).extracting(List::size).containsExactly(2, 1);
+	}
+
+	@Test
+	void testSyncMdmClear_withoutBatchSize_clearsInChunksOf500() {
+		createThreeUnmatchedPractitionersOnPartition2();
+
+		MdmClearOutcome outcome = myMdmControllerSvc.clearMdmLinksSynchronously(
+			List.of("Practitioner"), null, 60, requestForTenant(PARTITION_2));
+
+		assertThat(outcome.resourcesCleared()).isEqualTo(3);
+		ArgumentCaptor<List<JpaPid>> chunks = ArgumentCaptor.forClass(List.class);
+		verify(myMdmLinkDaoSpy).deleteLinksWithAnyReferenceToPids(chunks.capture());
+		assertThat(chunks.getValue()).hasSize(3);
+	}
+
+	private void createThreeUnmatchedPractitionersOnPartition2() {
+		RequestPartitionId partition2 = RequestPartitionId.fromPartitionId(2);
+		createPractitionerAndUpdateLinksOnPartition(buildPractitionerWithNameAndId("Anne", "ANNE"), partition2);
+		createPractitionerAndUpdateLinksOnPartition(buildPractitionerWithNameAndId("Boris", "BORIS"), partition2);
+		createPractitionerAndUpdateLinksOnPartition(buildPractitionerWithNameAndId("Celine", "CELINE"), partition2);
+	}
+
+	@Test
 	void testSyncMdmClear_maxLinkCountAppliesPerPartition() {
 		createPractitionerAndUpdateLinksOnPartition(buildJanePractitioner(), RequestPartitionId.fromPartitionId(1));
 		createPractitionerAndUpdateLinksOnPartition(buildJanePractitioner(), RequestPartitionId.fromPartitionId(1));
@@ -303,11 +339,11 @@ public class MdmControllerSvcImplTest extends BaseLinkR4Test {
 		myMdmSettings.setSyncMdmClearMaxLinkCount(1);
 		try {
 			assertThatThrownBy(() -> myMdmControllerSvc.clearMdmLinksSynchronously(
-				List.of("Practitioner"), 60, requestForTenant(PARTITION_1)))
+				List.of("Practitioner"), null, 60, requestForTenant(PARTITION_1)))
 				.isInstanceOf(UnprocessableEntityException.class);
 
 			MdmClearOutcome outcome = myMdmControllerSvc.clearMdmLinksSynchronously(
-				List.of("Practitioner"), 60, requestForTenant(PARTITION_2));
+				List.of("Practitioner"), null, 60, requestForTenant(PARTITION_2));
 			assertThat(outcome.status()).isEqualTo(MdmClearOutcome.Status.COMPLETED);
 		} finally {
 			myMdmSettings.setSyncMdmClearMaxLinkCount(IMdmSettings.DEFAULT_SYNC_MDM_CLEAR_MAX_LINK_COUNT);
@@ -322,7 +358,7 @@ public class MdmControllerSvcImplTest extends BaseLinkR4Test {
 		myMdmSettings.setSyncMdmClearMaxLinkCount(1);
 		try {
 			assertThatThrownBy(() -> myMdmControllerSvc.clearMdmLinksSynchronously(
-				List.of("Practitioner"), 60, requestForTenant(ProviderConstants.DEFAULT_PARTITION_NAME)))
+				List.of("Practitioner"), null, 60, requestForTenant(ProviderConstants.DEFAULT_PARTITION_NAME)))
 				.isInstanceOf(UnprocessableEntityException.class)
 				.hasMessageContaining("holds 2 MDM links");
 		} finally {
@@ -349,13 +385,13 @@ public class MdmControllerSvcImplTest extends BaseLinkR4Test {
 
 		try {
 			MdmClearOutcome first = myMdmControllerSvc.clearMdmLinksSynchronously(
-				List.of("Practitioner"), 1, requestForTenant(PARTITION_2));
+				List.of("Practitioner"), null, 1, requestForTenant(PARTITION_2));
 			assertThat(first.status()).isEqualTo(MdmClearOutcome.Status.IN_PROGRESS);
 			assertThat(first.resourcesCleared()).isNull();
 			assertThat(clearStarted.await(60, TimeUnit.SECONDS)).isTrue();
 
 			MdmClearOutcome joined = myMdmControllerSvc.clearMdmLinksSynchronously(
-				List.of("Patient"), 1, requestForTenant(PARTITION_2));
+				List.of("Patient"), null, 1, requestForTenant(PARTITION_2));
 			assertThat(joined.status()).isEqualTo(MdmClearOutcome.Status.IN_PROGRESS);
 		} finally {
 			releaseClear.countDown();

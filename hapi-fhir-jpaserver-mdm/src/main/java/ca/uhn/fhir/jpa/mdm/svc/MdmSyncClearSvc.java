@@ -41,6 +41,7 @@ import ca.uhn.fhir.rest.server.exceptions.UnprocessableEntityException;
 import ca.uhn.fhir.rest.server.provider.ProviderConstants;
 import ca.uhn.fhir.util.ThreadPoolUtil;
 import com.google.common.annotations.VisibleForTesting;
+import jakarta.annotation.Nullable;
 import org.apache.commons.collections4.ListUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -64,7 +65,7 @@ public class MdmSyncClearSvc implements DisposableBean {
 	private static final Logger ourLog = LoggerFactory.getLogger(MdmSyncClearSvc.class);
 
 	static final int MAX_WAIT_SECONDS = 300;
-	private static final int CLEAR_CHUNK_SIZE = 500;
+	static final int DEFAULT_BATCH_SIZE = 500;
 	private static final int MAX_RETRIES_PER_CHUNK = 100;
 
 	private final IMdmSettings myMdmSettings;
@@ -95,18 +96,24 @@ public class MdmSyncClearSvc implements DisposableBean {
 	 *
 	 * @param theResourceNames the MDM resource types to clear, used only if no clear is running for the partition
 	 * @param theRequestPartitionId the partition to clear
+	 * @param theBatchSize how many golden resources to delete per transaction, or <code>null</code> for
+	 * {@value #DEFAULT_BATCH_SIZE}; used only if no clear is running for the partition
 	 * @param theWaitSeconds how long to wait for the clear to finish, capped at {@value #MAX_WAIT_SECONDS}
 	 * @return the outcome, {@link MdmClearOutcome.Status#IN_PROGRESS} if the clear did not finish in time
 	 * @throws UnprocessableEntityException if no clear is running and the partition holds more MDM links than
 	 * {@link IMdmSettings#getSyncMdmClearMaxLinkCount()}
 	 */
 	public MdmClearOutcome clear(
-			List<String> theResourceNames, RequestPartitionId theRequestPartitionId, int theWaitSeconds) {
+			List<String> theResourceNames,
+			RequestPartitionId theRequestPartitionId,
+			@Nullable Integer theBatchSize,
+			int theWaitSeconds) {
 		String partitionKey = toPartitionKey(theRequestPartitionId);
 		CompletableFuture<Integer> clear = myRunningClears.get(partitionKey);
 		if (clear == null) {
 			validateLinkCount(theRequestPartitionId);
-			clear = startOrJoin(partitionKey, theResourceNames, theRequestPartitionId);
+			int batchSize = theBatchSize != null && theBatchSize > 0 ? theBatchSize : DEFAULT_BATCH_SIZE;
+			clear = startOrJoin(partitionKey, theResourceNames, theRequestPartitionId, batchSize);
 		}
 		return await(clear, capWaitSeconds(theWaitSeconds));
 	}
@@ -140,7 +147,10 @@ public class MdmSyncClearSvc implements DisposableBean {
 	}
 
 	private CompletableFuture<Integer> startOrJoin(
-			String thePartitionKey, List<String> theResourceNames, RequestPartitionId theRequestPartitionId) {
+			String thePartitionKey,
+			List<String> theResourceNames,
+			RequestPartitionId theRequestPartitionId,
+			int theBatchSize) {
 		CompletableFuture<Integer> started = new CompletableFuture<>();
 		CompletableFuture<Integer> running = myRunningClears.putIfAbsent(thePartitionKey, started);
 		if (running != null) {
@@ -148,7 +158,8 @@ public class MdmSyncClearSvc implements DisposableBean {
 		}
 
 		try {
-			myExecutor.execute(() -> runClear(thePartitionKey, started, theResourceNames, theRequestPartitionId));
+			myExecutor.execute(
+					() -> runClear(thePartitionKey, started, theResourceNames, theRequestPartitionId, theBatchSize));
 		} catch (RuntimeException e) {
 			myRunningClears.remove(thePartitionKey, started);
 			throw e;
@@ -160,10 +171,11 @@ public class MdmSyncClearSvc implements DisposableBean {
 			String thePartitionKey,
 			CompletableFuture<Integer> theClear,
 			List<String> theResourceNames,
-			RequestPartitionId theRequestPartitionId) {
+			RequestPartitionId theRequestPartitionId,
+			int theBatchSize) {
 		int cleared;
 		try {
-			cleared = clearPartition(theResourceNames, theRequestPartitionId);
+			cleared = clearPartition(theResourceNames, theRequestPartitionId, theBatchSize);
 		} catch (Throwable t) {
 			ourLog.error("Synchronous $mdm-clear of partition {} failed", thePartitionKey, t);
 			myRunningClears.remove(thePartitionKey, theClear);
@@ -175,7 +187,8 @@ public class MdmSyncClearSvc implements DisposableBean {
 		theClear.complete(cleared);
 	}
 
-	private int clearPartition(List<String> theResourceNames, RequestPartitionId theRequestPartitionId) {
+	private int clearPartition(
+			List<String> theResourceNames, RequestPartitionId theRequestPartitionId, int theBatchSize) {
 		int cleared = 0;
 		for (String resourceType : theResourceNames) {
 			List<IResourcePersistentId> goldenPids = myGoldenResourceSearchSvc
@@ -183,7 +196,7 @@ public class MdmSyncClearSvc implements DisposableBean {
 							Batch2Utils.BATCH_START_DATE, new Date(), theRequestPartitionId, resourceType)
 					.visitStream(theStream -> theStream.map(thePid -> thePid.id).toList());
 
-			for (List<IResourcePersistentId> chunk : ListUtils.partition(goldenPids, CLEAR_CHUNK_SIZE)) {
+			for (List<IResourcePersistentId> chunk : ListUtils.partition(goldenPids, theBatchSize)) {
 				cleared += clearChunk(chunk, theRequestPartitionId);
 			}
 			ourLog.info(
