@@ -41,6 +41,7 @@ import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.rest.param.ParameterUtil;
 import ca.uhn.fhir.util.BundleBuilder;
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import org.apache.commons.lang3.ObjectUtils;
 import org.hl7.fhir.instance.model.api.IBaseBundle;
 import org.hl7.fhir.instance.model.api.IBaseResource;
@@ -105,6 +106,19 @@ public class SubscriptionTopicPayloadBuilder {
 			ActiveSubscription theActiveSubscription,
 			String theTopicUrl,
 			RestOperationTypeEnum theRestOperationType) {
+		return buildPayload(theResources, theActiveSubscription, theTopicUrl, theRestOperationType, null);
+	}
+
+	/**
+	 * @param theResourcePartition The partition the triggering resources are stored in, if known. Notification shape
+	 *                             includes are loaded from it.
+	 */
+	public IBaseBundle buildPayload(
+			List<IBaseResource> theResources,
+			ActiveSubscription theActiveSubscription,
+			String theTopicUrl,
+			RestOperationTypeEnum theRestOperationType,
+			@Nullable RequestPartitionId theResourcePartition) {
 		BundleBuilder bundleBuilder = new BundleBuilder(myFhirContext);
 
 		IBaseResource notificationStatus =
@@ -114,7 +128,8 @@ public class SubscriptionTopicPayloadBuilder {
 		addResources(theResources, theActiveSubscription.getSubscription(), theRestOperationType, bundleBuilder);
 
 		// Handle notification shape includes and revIncludes
-		Set<IBaseResource> notificationShapeResources = getNotificationShapeResources(theResources, theTopicUrl);
+		Set<IBaseResource> notificationShapeResources = getNotificationShapeResources(
+				theResources, theTopicUrl, theActiveSubscription.getSubscription(), theResourcePartition);
 		for (IBaseResource resource : notificationShapeResources) {
 			bundleBuilder.addCollectionEntry(resource);
 		}
@@ -130,7 +145,11 @@ public class SubscriptionTopicPayloadBuilder {
 		return retval;
 	}
 
-	private Set<IBaseResource> getNotificationShapeResources(List<IBaseResource> theResources, String theTopicUrl) {
+	private Set<IBaseResource> getNotificationShapeResources(
+			List<IBaseResource> theResources,
+			String theTopicUrl,
+			CanonicalSubscription theSubscription,
+			@Nullable RequestPartitionId theResourcePartition) {
 
 		Set<IBaseResource> resultResources = new HashSet<>();
 
@@ -170,8 +189,8 @@ public class SubscriptionTopicPayloadBuilder {
 			List<StringType> include = shape.getInclude();
 			List<StringType> revInclude = shape.getRevInclude();
 
-			Set<IBaseResource> includedResources =
-					getIncludedResources(resourceType, resourcesOfThisType, include, revInclude);
+			Set<IBaseResource> includedResources = getIncludedResources(
+					resourceType, resourcesOfThisType, include, revInclude, theSubscription, theResourcePartition);
 			resultResources.addAll(includedResources);
 		}
 
@@ -182,7 +201,9 @@ public class SubscriptionTopicPayloadBuilder {
 			String theResourceType,
 			List<IBaseResource> theResourcesOfThisType,
 			List<StringType> theIncludes,
-			List<StringType> theRevIncludes) {
+			List<StringType> theRevIncludes,
+			CanonicalSubscription theSubscription,
+			@Nullable RequestPartitionId theResourcePartition) {
 		Set<IBaseResource> resultResources = new HashSet<>();
 		IFhirResourceDao<?> dao = myDaoRegistry.getResourceDao(theResourceType);
 
@@ -200,7 +221,8 @@ public class SubscriptionTopicPayloadBuilder {
 					myMatchUrlService.getResourceSearchWithIncludesAndRevIncludes(query.toString());
 			SearchParameterMap map = resourceSearch.getSearchParameterMap();
 			map.setLoadSynchronousUpTo(MAX_INCLUDES);
-			SystemRequestDetails systemRequestDetails = buildSystemRequestDetails(resource);
+			SystemRequestDetails systemRequestDetails =
+					buildIncludeRequestDetails(theSubscription, resource, theResourcePartition);
 			IBundleProvider result = dao.search(map, systemRequestDetails);
 
 			Integer size = result.size();
@@ -220,16 +242,31 @@ public class SubscriptionTopicPayloadBuilder {
 		return resultResources;
 	}
 
+	/**
+	 * The include search matches the triggering resource in the partition it is stored in. A subscription that is not
+	 * cross-partition only fires for resources in its own partition, so it always reads that partition. A
+	 * cross-partition subscription reads the partition the resource was dispatched from or, when the caller gave none,
+	 * the partition recorded on the resource; when neither is known it searches every partition. As a system request
+	 * it is not limited by {@link ca.uhn.fhir.interceptor.api.Pointcut#STORAGE_PARTITION_IDENTIFY_PERMITTED_READ}.
+	 */
 	@Nonnull
-	private static SystemRequestDetails buildSystemRequestDetails(IBaseResource resource) {
+	static SystemRequestDetails buildIncludeRequestDetails(
+			CanonicalSubscription theSubscription,
+			IBaseResource theResource,
+			@Nullable RequestPartitionId theDispatchPartition) {
 		SystemRequestDetails systemRequestDetails = new SystemRequestDetails();
-		// TODO KHS might need to check cross-partition subscription settings here
-		RequestPartitionId requestPartitionId =
-				(RequestPartitionId) resource.getUserData(Constants.RESOURCE_PARTITION_ID);
-		if (requestPartitionId == null) {
+		if (!theSubscription.isCrossPartitionEnabled()) {
+			systemRequestDetails.setRequestPartitionId(
+					RequestPartitionId.fromPartitionId(theSubscription.getRequestPartitionId()));
+			return systemRequestDetails;
+		}
+		RequestPartitionId resourcePartition = theDispatchPartition != null
+				? theDispatchPartition
+				: (RequestPartitionId) theResource.getUserData(Constants.RESOURCE_PARTITION_ID);
+		if (resourcePartition == null || resourcePartition.isAllPartitions()) {
 			systemRequestDetails.setRequestPartitionId(RequestPartitionId.allPartitions());
 		} else {
-			systemRequestDetails.setRequestPartitionId(requestPartitionId);
+			systemRequestDetails.setRequestPartitionId(resourcePartition);
 		}
 		return systemRequestDetails;
 	}

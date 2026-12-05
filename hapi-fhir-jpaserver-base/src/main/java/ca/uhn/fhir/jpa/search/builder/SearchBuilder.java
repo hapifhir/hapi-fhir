@@ -52,6 +52,7 @@ import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.model.entity.BaseResourceIndexedSearchParam;
 import ca.uhn.fhir.jpa.model.entity.ResourceHistoryTable;
 import ca.uhn.fhir.jpa.model.entity.ResourceLink;
+import ca.uhn.fhir.jpa.model.entity.ResourceTable;
 import ca.uhn.fhir.jpa.model.search.SearchBuilderLoadIncludesParameters;
 import ca.uhn.fhir.jpa.model.search.SearchRuntimeDetails;
 import ca.uhn.fhir.jpa.model.search.StorageProcessingMessage;
@@ -136,11 +137,13 @@ import jakarta.persistence.Tuple;
 import jakarta.persistence.TypedQuery;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
+import jakarta.persistence.criteria.Expression;
 import jakarta.persistence.criteria.Join;
 import jakarta.persistence.criteria.JoinType;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Selection;
+import jakarta.persistence.criteria.Subquery;
 import org.apache.commons.collections4.ListUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Validate;
@@ -1787,6 +1790,11 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 		if (!reverseMode && myStorageSettings.isRespectVersionsForSearchIncludes()) {
 			findVersionFieldName = MY_TARGET_RESOURCE_VERSION;
 		}
+		RequestPartitionId searchPartition = theParameters.getRequestPartitionId() != null
+				? theParameters.getRequestPartitionId()
+				: myRequestPartitionId;
+		IncludePartitionScope permittedScope =
+				determinePermittedIncludeScope(request).withSearchPartition(searchPartition);
 
 		List<JpaPid> nextRoundMatches = new ArrayList<>(matches);
 		HashSet<JpaPid> allAdded = new HashSet<>();
@@ -1836,7 +1844,8 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 							maxCount,
 							desiredResourceTypes,
 							pidsToInclude,
-							request);
+							request,
+							permittedScope);
 				} else {
 					loadIncludesMatchSpecific(
 							nextInclude,
@@ -1850,7 +1859,8 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 							entityManager,
 							maxCount,
 							pidsToInclude,
-							request);
+							request,
+							permittedScope);
 				}
 			}
 
@@ -1940,7 +1950,8 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 			EntityManager entityManager,
 			Integer maxCount,
 			HashSet<JpaPid> pidsToInclude,
-			RequestDetails theRequest) {
+			RequestDetails theRequest,
+			IncludePartitionScope thePermittedScope) {
 		List<String> paths;
 
 		// Start replace
@@ -2017,6 +2028,12 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 						.append(partitionFieldToSearch)
 						.append(" = :search_partition_id ");
 			}
+			if (!thePermittedScope.isUnrestricted()) {
+				localReferenceQuery
+						.append("AND ")
+						.append(localFoundPartitionCondition(reverseMode, thePermittedScope))
+						.append(' ');
+			}
 			localReferenceQueryParams.put("src_path", nextPath);
 			// we loop over target_pids later.
 			if (targetResourceTypes != null) {
@@ -2032,8 +2049,8 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 			}
 
 			// Case 2:
-			Pair<String, Map<String, Object>> canonicalQuery =
-					buildCanonicalUrlQuery(findVersionFieldName, targetResourceTypes, reverseMode, theRequest, param);
+			Pair<String, Map<String, Object>> canonicalQuery = buildCanonicalUrlQuery(
+					findVersionFieldName, targetResourceTypes, reverseMode, theRequest, param, thePermittedScope);
 
 			String sql = localReferenceQuery.toString();
 			if (canonicalQuery != null) {
@@ -2118,7 +2135,8 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 			Integer maxCount,
 			List<String> desiredResourceTypes,
 			HashSet<JpaPid> pidsToInclude,
-			RequestDetails request) {
+			RequestDetails request,
+			IncludePartitionScope thePermittedScope) {
 
 		record IncludesRecord(
 				Long resourceId, String resourceType, String resourceCanonicalUrl, Long version, Integer partitionId) {}
@@ -2191,6 +2209,10 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 					root.get("myTargetResourceType").in(cb.parameter(List.class, "desired_target_resource_types")));
 		}
 
+		if (!thePermittedScope.isUnrestricted()) {
+			predicates.add(matchAllFoundPartitionPredicate(cb, query, root, reverseMode, thePermittedScope));
+		}
+
 		query.where(cb.and(predicates.toArray(new Predicate[0])));
 
 		List<Collection<JpaPid>> partitions = partitionBySizeAndPartitionId(nextRoundMatches, getMaximumPageSize());
@@ -2245,7 +2267,7 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 			}
 
 			if (canonicalUrls != null) {
-				loadCanonicalUrls(request, canonicalUrls, entityManager, pidsToInclude, reverseMode);
+				loadCanonicalUrls(request, canonicalUrls, entityManager, pidsToInclude, reverseMode, thePermittedScope);
 			}
 		}
 	}
@@ -2255,7 +2277,8 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 			Set<String> theCanonicalUrls,
 			EntityManager theEntityManager,
 			HashSet<JpaPid> thePidsToInclude,
-			boolean theReverse) {
+			boolean theReverse,
+			IncludePartitionScope thePermittedScope) {
 		StringBuilder sqlBuilder;
 		CanonicalUrlTargets canonicalUrlTargets =
 				calculateIndexUriIdentityHashesForResourceTypes(theRequestDetails, null, theReverse);
@@ -2280,6 +2303,10 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 		sqlBuilder.append("FROM ResourceIndexedSearchParamUri i ");
 		sqlBuilder.append("WHERE i.myHashIdentity IN (:hash_identity) ");
 		sqlBuilder.append("AND i.myUri IN (:uris)");
+
+		if (!thePermittedScope.isUnrestricted()) {
+			sqlBuilder.append(" AND ").append(thePermittedScope.toCondition("i.myPartitionIdValue"));
+		}
 
 		String canonicalResSql = sqlBuilder.toString();
 
@@ -2344,7 +2371,8 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 			Set<String> theTargetResourceTypes,
 			boolean theReverse,
 			RequestDetails theRequest,
-			RuntimeSearchParam theParam) {
+			RuntimeSearchParam theParam,
+			IncludePartitionScope thePermittedScope) {
 
 		String[] searchParameterPaths = SearchParameterUtil.splitSearchParameterExpressions(theParam.getPath());
 
@@ -2422,6 +2450,11 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 			canonicalUrlQuery.append(" r.src_resource_id");
 		}
 		canonicalUrlQuery.append(" IN (:target_pids)");
+
+		if (!thePermittedScope.isUnrestricted()) {
+			String foundPartitionColumn = theReverse ? "r.partition_id" : "rUri.partition_id";
+			canonicalUrlQuery.append(" AND ").append(thePermittedScope.toCondition(foundPartitionColumn));
+		}
 
 		return Pair.of(canonicalUrlQuery.toString(), canonicalUriQueryParams);
 	}
@@ -2507,6 +2540,76 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 		}
 
 		return new CanonicalUrlTargets(hashIdentityValues, partitionIds);
+	}
+
+	private IncludePartitionScope determinePermittedIncludeScope(RequestDetails theRequest) {
+		if (!myPartitionSettings.isPartitioningEnabled()) {
+			return IncludePartitionScope.unrestricted();
+		}
+		RequestPartitionId permitted = myPartitionHelperSvc.determinePermittedReadPartitions(theRequest);
+		return IncludePartitionScope.fromPermitted(permitted, myPartitionSettings.getDefaultPartitionId());
+	}
+
+	/**
+	 * The link records the target's partition, but links written before that column existed hold <code>null</code>,
+	 * which also means the default partition when no default partition ID is configured. A <code>null</code> is
+	 * decided by the target's resource row; with no row in this database (a MegaScale target in the default
+	 * database) the target is in the default partition.
+	 */
+	private String localFoundPartitionCondition(boolean theReverse, IncludePartitionScope theScope) {
+		if (theReverse) {
+			return theScope.toCondition("r.partition_id");
+		}
+		if (myPartitionSettings.isDatabasePartitionMode()) {
+			return theScope.toCondition("r.target_res_partition_id");
+		}
+		String nullTargetPartition = "EXISTS (SELECT 1 FROM hfj_resource rTgt WHERE rTgt.res_id = r.target_resource_id"
+				+ " AND " + theScope.toCondition("rTgt.partition_id") + ")";
+		if (theScope.includesDefaultPartition()) {
+			nullTargetPartition +=
+					" OR NOT EXISTS (SELECT 1 FROM hfj_resource rAny" + " WHERE rAny.res_id = r.target_resource_id)";
+		}
+		return "(" + theScope.toNonNullCondition("r.target_res_partition_id")
+				+ " OR (r.target_res_partition_id IS NULL AND (" + nullTargetPartition + ")))";
+	}
+
+	private Predicate matchAllFoundPartitionPredicate(
+			CriteriaBuilder theBuilder,
+			CriteriaQuery<?> theQuery,
+			Root<ResourceLink> theLink,
+			boolean theReverse,
+			IncludePartitionScope theScope) {
+		if (theReverse) {
+			return theScope.toPredicate(theBuilder, theLink.get(MY_SOURCE_RESOURCE_PARTITION_ID));
+		}
+		Predicate targetInScope;
+		if (myPartitionSettings.isDatabasePartitionMode()) {
+			targetInScope = theScope.toPredicate(theBuilder, theLink.get(MY_TARGET_RESOURCE_PARTITION_ID));
+		} else {
+			Expression<Integer> targetPartition = theLink.get(MY_TARGET_RESOURCE_PARTITION_ID);
+			Subquery<Integer> targetRowInScope = theQuery.subquery(Integer.class);
+			Root<ResourceTable> target = targetRowInScope.from(ResourceTable.class);
+			targetRowInScope
+					.select(theBuilder.literal(1))
+					.where(
+							theBuilder.equal(target.get("myResourceId"), theLink.get(MY_TARGET_RESOURCE_PID)),
+							theScope.toPredicate(theBuilder, target.get("myPartitionIdValue")));
+			Predicate nullTargetPartition = theBuilder.exists(targetRowInScope);
+			if (theScope.includesDefaultPartition()) {
+				Subquery<Integer> anyTargetRow = theQuery.subquery(Integer.class);
+				Root<ResourceTable> anyTarget = anyTargetRow.from(ResourceTable.class);
+				anyTargetRow
+						.select(theBuilder.literal(1))
+						.where(theBuilder.equal(anyTarget.get("myResourceId"), theLink.get(MY_TARGET_RESOURCE_PID)));
+				nullTargetPartition =
+						theBuilder.or(nullTargetPartition, theBuilder.not(theBuilder.exists(anyTargetRow)));
+			}
+			targetInScope = theBuilder.or(
+					theScope.toNonNullPredicate(theBuilder, targetPartition),
+					theBuilder.and(theBuilder.isNull(targetPartition), nullTargetPartition));
+		}
+		// Canonical references have no target row; their targets are scoped when the URLs are resolved
+		return theBuilder.or(theBuilder.isNull(theLink.get(MY_TARGET_RESOURCE_PID)), targetInScope);
 	}
 
 	record CanonicalUrlTargets(@Nonnull Set<Long> hashIdentityValues, @Nonnull Set<Integer> partitionIds) {
