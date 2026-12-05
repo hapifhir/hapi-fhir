@@ -92,6 +92,14 @@ public class MigrationTaskSkipperTest {
 	}
 
 	@Test
+	void underscoreFormat() {
+		// The format of the CLI help and the upgrade notes
+		String underscorePrefix = RELEASE.replace('.', '_') + "." + DATE_PREFIX;
+		MigrationTaskSkipper.setDoNothingOnSkippedTasks(myTasks, underscorePrefix + 2 + "," + underscorePrefix + 3);
+		assertSkipped(myTasks, 2, 3);
+	}
+
+	@Test
 	public void endComma() {
 		MigrationTaskSkipper.setDoNothingOnSkippedTasks(myTasks, VERSION_PREFIX + 2 + "," + VERSION_PREFIX + 3 + ",");
 		assertSkipped(myTasks, 2, 3);
