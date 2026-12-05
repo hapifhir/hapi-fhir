@@ -44,6 +44,11 @@ public interface IMdmSettings {
 	 */
 	int DEFAULT_MAX_RETRIES_ON_CONFLICT = 10;
 
+	/**
+	 * Default for {@link #getSyncMdmClearMaxLinkCount()}.
+	 */
+	int DEFAULT_SYNC_MDM_CLEAR_MAX_LINK_COUNT = 10_000;
+
 	boolean isEnabled();
 
 	/**
@@ -76,6 +81,14 @@ public interface IMdmSettings {
 	 */
 	default int getMaxRetriesOnConflict() {
 		return DEFAULT_MAX_RETRIES_ON_CONFLICT;
+	}
+
+	/**
+	 * The most MDM links a partition may hold for {@code $mdm-clear} to run synchronously, when it is invoked
+	 * with a {@code Prefer: wait=n} header. Above it, the synchronous request is rejected with HTTP 422.
+	 */
+	default int getSyncMdmClearMaxLinkCount() {
+		return DEFAULT_SYNC_MDM_CLEAR_MAX_LINK_COUNT;
 	}
 
 	MdmRulesJson getMdmRules();
