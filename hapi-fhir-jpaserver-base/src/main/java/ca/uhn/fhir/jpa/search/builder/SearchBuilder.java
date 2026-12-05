@@ -120,6 +120,7 @@ import com.google.common.collect.ListMultimap;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Multimap;
 import com.google.common.collect.MultimapBuilder;
+import com.google.common.math.IntMath;
 import com.healthmarketscience.sqlbuilder.ComboCondition;
 import com.healthmarketscience.sqlbuilder.Condition;
 import com.healthmarketscience.sqlbuilder.SelectQuery;
@@ -945,7 +946,7 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 			if (!excluded) {
 				if (theSearchProperties.getMaxResultsRequested() != null) {
 					theSearchProperties.setMaxResultsRequested(
-							theSearchProperties.getMaxResultsRequested() + myPidSet.size());
+							IntMath.saturatedAdd(theSearchProperties.getMaxResultsRequested(), myPidSet.size()));
 				}
 			}
 		}
@@ -3418,7 +3419,7 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 				if (myParams.getEverythingMode() != null) {
 					offset = 0;
 					if (maxResultsToFetch != null && !myPidSet.isEmpty()) {
-						maxResultsToFetch += myPidSet.size();
+						maxResultsToFetch = IntMath.saturatedAdd(maxResultsToFetch, myPidSet.size());
 					}
 				}
 
