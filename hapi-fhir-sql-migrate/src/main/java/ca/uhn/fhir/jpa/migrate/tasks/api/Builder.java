@@ -21,6 +21,7 @@ package ca.uhn.fhir.jpa.migrate.tasks.api;
 
 import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.jpa.migrate.DriverTypeEnum;
+import ca.uhn.fhir.jpa.migrate.JdbcUtils;
 import ca.uhn.fhir.jpa.migrate.MigrationJdbcUtils;
 import ca.uhn.fhir.jpa.migrate.taskdef.AddColumnTask;
 import ca.uhn.fhir.jpa.migrate.taskdef.AddForeignKeyTask;
@@ -29,6 +30,7 @@ import ca.uhn.fhir.jpa.migrate.taskdef.AddIndexTask;
 import ca.uhn.fhir.jpa.migrate.taskdef.AddPrimaryKeyTask;
 import ca.uhn.fhir.jpa.migrate.taskdef.AddTableByColumnTask;
 import ca.uhn.fhir.jpa.migrate.taskdef.AddTableRawSqlTask;
+import ca.uhn.fhir.jpa.migrate.taskdef.BaseTableColumnTask;
 import ca.uhn.fhir.jpa.migrate.taskdef.BaseTableTask;
 import ca.uhn.fhir.jpa.migrate.taskdef.BaseTask;
 import ca.uhn.fhir.jpa.migrate.taskdef.ColumnTypeEnum;
@@ -708,6 +710,45 @@ public class Builder {
 					},
 					reason));
 
+			return this;
+		}
+
+		/**
+		 * Adds a precondition that is only met if the column of this task doesn't have the given type yet. For
+		 * example, a migration that drops a column to re-add it with another type can skip a column that already has
+		 * the new type, e.g. because {@literal hibernate.hbm2ddl.auto} created it, so its data is kept.
+		 *
+		 * @param theColumnType the type that makes this task unnecessary
+		 * @param theLength the length that makes this task unnecessary, or {@literal null} to only compare the type
+		 * @param theReason the text that is logged if the column already has the type
+		 * @return The BuilderCompleteTask in order to chain further method calls on this builder.
+		 */
+		public BuilderCompleteTask onlyIfColumnTypeIsNot(
+				ColumnTypeEnum theColumnType, @Nullable Long theLength, String theReason) {
+			Validate.isTrue(myTask instanceof BaseTableColumnTask, "Only supported for tasks on a column: %s", myTask);
+			BaseTableColumnTask task = (BaseTableColumnTask) myTask;
+			myTask.addPrecondition(new ExecuteTaskPrecondition(
+					() -> {
+						JdbcUtils.ColumnType columnType;
+						try {
+							columnType = JdbcUtils.getColumnType(
+									task.getConnectionProperties(), task.getTableName(), task.getColumnName());
+						} catch (Exception e) {
+							// e.g. a type that JdbcUtils doesn't map, such as NVARCHAR on MS SQL Server
+							ourLog.warn(
+									"Could not read the type of column {}.{}, so the task runs: {}",
+									task.getTableName(),
+									task.getColumnName(),
+									e.toString());
+							return true;
+						}
+						// null if the table or column doesn't exist, which the task itself handles
+						if (columnType == null || columnType.getColumnTypeEnum() != theColumnType) {
+							return true;
+						}
+						return theLength != null && !theLength.equals(columnType.getLength());
+					},
+					theReason));
 			return this;
 		}
 
