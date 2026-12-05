@@ -2494,21 +2494,32 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 			SearchParameterMap theParams,
 			RequestDetails theRequest,
 			@Nullable IBaseResource theConditionalOperationTargetOrNull) {
+
+		NonPersistedSearch search = new NonPersistedSearch(getResourceName());
+
 		TransactionDetails transactionDetails = new TransactionDetails();
 		RequestPartitionId requestPartitionId =
 				myRequestPartitionHelperService.determineReadPartitionForRequestForSearchType(
 						theRequest, myResourceName, theParams, theConditionalOperationTargetOrNull);
 
-		myStorageInterceptorHooks.callStoragePresearchRegistered(
-				theRequest, theParams, new NonPersistedSearch(getResourceName()), requestPartitionId);
+		myStorageInterceptorHooks.callStoragePresearchRegistered(theRequest, theParams, search, requestPartitionId);
 
 		return myTransactionService
 				.withRequest(theRequest)
 				.withTransactionDetails(transactionDetails)
 				.withRequestPartitionId(requestPartitionId)
 				.searchList(partition -> {
-					if (isNull(theParams.getLoadSynchronousUpTo())) {
-						theParams.setLoadSynchronousUpTo(myStorageSettings.getInternalSynchronousSearchSize());
+					/*
+					 * we have to clone here because sharded dbs use the same
+					 * (mutated) search parameters on all shards.
+					 * This isn't desirable, so we change the params and send in a clone for
+					 * the actual search
+					 */
+					SearchParameterMap map = theParams.clone();
+					myStorageInterceptorHooks.callStoragePresearchExecuted(search, map, theRequest, partition);
+
+					if (isNull(map.getLoadSynchronousUpTo())) {
+						map.setLoadSynchronousUpTo(myStorageSettings.getInternalSynchronousSearchSize());
 					}
 
 					ISearchBuilder<JpaPid> builder =
@@ -2520,7 +2531,7 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 
 					SearchRuntimeDetails searchRuntimeDetails = new SearchRuntimeDetails(uuid);
 					try (IResultIterator<JpaPid> iter =
-							builder.createQuery(theParams, searchRuntimeDetails, theRequest, partition)) {
+							builder.createQuery(map, searchRuntimeDetails, theRequest, partition)) {
 						while (iter.hasNext()) {
 							ids.add(iter.next());
 						}

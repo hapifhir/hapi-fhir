@@ -30,6 +30,7 @@ import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.api.dao.IFhirResourceDao;
+import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.search.StorageProcessingMessage;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import ca.uhn.fhir.model.api.IQueryParameterType;
@@ -46,6 +47,7 @@ import jakarta.annotation.Nonnull;
 import org.apache.commons.lang3.Validate;
 import org.hl7.fhir.instance.model.api.IIdType;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -66,14 +68,71 @@ import static org.hl7.fhir.r4.model.Patient.SP_IDENTIFIER;
 /// large-scale, since the resulting query has fewer joins and is therefore
 /// easier for the database query planner to execute efficiently.
 ///
+/// In database partition mode, a search whose only parameter is a chained identifier
+/// is pre-resolved too, since on a sharded database the chain's join runs across shards.
+/// This also covers conditional operations, whose match URLs are resolved as searches.
+///
+/// The identifier is looked up against the reference's target type when it has only one,
+/// against each target type when it has a few and none of them is Patient, and against
+/// Patient alone when Patient is one of a few targets. When the lookup checked every
+/// possible target type and found nothing, the search is marked to return nothing
+/// (see [SearchParameterMap#setReturnNothing()]) and no query is run. A Patient-only
+/// lookup that finds nothing leaves the chain in place, since another target type may
+/// still match.
+///
 /// @since 8.14.0
 @Interceptor
 public class PreResolveChainedSearchesInterceptor {
+
+	/**
+	 * we want a very high order because other listeners on the same pointcut could
+	 * (conceivably) widen the results we're seeing.
+	 * This resolution will (otherwise) opt to skip querying if what it sees returns nothing.
+	 * We don't use max_value in case we need tests to also listen on this hook
+	 * and check the results of *this* interceptor.
+	 */
+	private static final int STORAGE_PRESEARCH_EXECUTED_ORDER = Integer.MAX_VALUE - 100;
+
+	enum PreResolveStatus {
+		/**
+		 * When all resource identifiers are resolved to resource ids
+		 */
+		RESOLVED,
+		/**
+		 * All the resource identifiers were resolved, but
+		 * there are no resource ids that match anything.
+		 * Only true if the search was exhaustive on all resource types
+		 * referenced by the identifiers
+		 */
+		MATCHES_NOTHING,
+		/**
+		 * The chain can't be replaced, so the search runs with it as written: either the
+		 * lookups returned too many resource ids to pre-resolve, or a lookup that wasn't
+		 * exhaustive (Patient only) found nothing, so another target type may still match.
+		 */
+		NOT_RESOLVED;
+	}
+
+	record PreResolution(PreResolveStatus status, List<String> referenceIds) {}
+
 	public static final int IDENTIFIER_CAP = 100;
+	/**
+	 * this is the number of targets we will assume to be
+	 * "a small number" for various performance reasons.
+	 */
+	private static final int SMALL_TARGET_CAP = 20;
+	/**
+	 * The most target types, none of them Patient, that a chain is pre-resolved against.
+	 * Each type is one lookup, so above this the chain is left for the database to join.
+	 */
+	private static final int MULTIPLE_TARGET_TYPE_CAP = 10;
+
 	private final ISearchParamRegistry mySearchParamRegistry;
 	private final FhirContext myContext;
 	private final DaoRegistry myDaoRegistry;
 	private final IInterceptorService myInterceptorService;
+
+	private final PartitionSettings myPartitionSettings;
 
 	/**
 	 * Constructor
@@ -82,31 +141,36 @@ public class PreResolveChainedSearchesInterceptor {
 			@Nonnull FhirContext theContext,
 			@Nonnull IInterceptorService theInterceptorService,
 			@Nonnull ISearchParamRegistry theSearchParamRegistry,
-			@Nonnull DaoRegistry theDaoRegistry) {
+			@Nonnull DaoRegistry theDaoRegistry,
+			@Nonnull PartitionSettings theSettings) {
 		Validate.notNull(theContext, "theContext must not be null");
 		Validate.notNull(theSearchParamRegistry, "theSearchParamRegistry must not be null");
 		Validate.notNull(theDaoRegistry, "theDaoRegistry must not be null");
 		Validate.notNull(theInterceptorService, "theInterceptorService must not be null");
+		Validate.notNull(theSettings, "Partition settings must not be null");
 
 		myContext = theContext;
 		mySearchParamRegistry = theSearchParamRegistry;
 		myDaoRegistry = theDaoRegistry;
 		myInterceptorService = theInterceptorService;
+		myPartitionSettings = theSettings;
 	}
 
-	@Hook(Pointcut.STORAGE_PRESEARCH_EXECUTED)
+	@Hook(value = Pointcut.STORAGE_PRESEARCH_EXECUTED, order = STORAGE_PRESEARCH_EXECUTED_ORDER)
 	void preResolveChainedSearches(
 			ICachedSearchDetails theSearchDetails,
 			SearchParameterMap theParamMap,
 			RequestDetails theRequestDetails,
 			RequestPartitionId theRequestPartitionId) {
-		if (theParamMap.size() < 2) {
+		boolean preResolve = (theParamMap.size() >= 2 || myPartitionSettings.isDatabasePartitionMode());
+		if (!preResolve) {
 			return;
 		}
 
 		IInterceptorBroadcaster compositeBroker =
 				CompositeInterceptorBroadcaster.newCompositeBroadcaster(myInterceptorService, theRequestDetails);
 
+		boolean matchNothing = false;
 		for (Map.Entry<String, List<List<IQueryParameterType>>> paramAndList : theParamMap.entrySet()) {
 			String paramName = paramAndList.getKey();
 			for (List<IQueryParameterType> paramOrList : paramAndList.getValue()) {
@@ -115,38 +179,9 @@ public class PreResolveChainedSearchesInterceptor {
 						&& paramOrList.get(0) instanceof ReferenceParam firstParam
 						&& SP_IDENTIFIER.equals(firstParam.getChain())) {
 
-					Set<String> targetResourceTypes = null;
 					Set<TokenParam> tokens = new HashSet<>();
-
-					for (IQueryParameterType param : paramOrList) {
-						if (param instanceof ReferenceParam refParam) {
-							Validate.isTrue("identifier".equals(refParam.getChain()));
-
-							if (targetResourceTypes == null) {
-								String resourceType = refParam.getResourceType();
-								if (isNotBlank(resourceType)) {
-									targetResourceTypes = Set.of(resourceType);
-								} else {
-									RuntimeSearchParam sourceParam = mySearchParamRegistry.getActiveSearchParam(
-											theSearchDetails.getResourceType(),
-											paramName,
-											ISearchParamRegistry.SearchParamLookupContextEnum.SEARCH);
-									if (sourceParam == null) {
-										break;
-									}
-									targetResourceTypes = sourceParam.getTargets();
-									if (targetResourceTypes.isEmpty() || targetResourceTypes.size() > 100) {
-										targetResourceTypes = null;
-										break;
-									}
-								}
-							}
-
-							TokenParam token = new TokenParam();
-							token.setValueAsQueryToken(myContext, refParam.getChain(), null, refParam.getValue());
-							tokens.add(token);
-						}
-					}
+					Set<String> targetResourceTypes =
+							extractTargetResourceTypes(theSearchDetails, paramOrList, paramName, tokens);
 
 					if (targetResourceTypes != null) {
 						if (targetResourceTypes.size() == 1) {
@@ -154,18 +189,24 @@ public class PreResolveChainedSearchesInterceptor {
 							 * If the chained parameter can only resolve to a single target type, try to
 							 * pre-resolve it
 							 */
-							String resourceTypeToTry =
-									targetResourceTypes.iterator().next();
-							preResolveIdentifiersForType(
+							PreResolution resolution = lookupIdentifiers(
 									theRequestDetails,
 									compositeBroker,
 									tokens,
-									paramOrList,
+									targetResourceTypes,
 									paramName,
 									firstParam.getChain(),
-									resourceTypeToTry,
-									theRequestPartitionId);
-						} else if (targetResourceTypes.size() < 20 && targetResourceTypes.contains("Patient")) {
+									theRequestPartitionId,
+									true);
+							switch (resolution.status()) {
+								case RESOLVED -> replaceWithReferences(paramOrList, resolution.referenceIds());
+								case MATCHES_NOTHING -> matchNothing = true;
+								case NOT_RESOLVED -> {
+									// no resolution; search must continue as written
+								}
+							}
+						} else if (targetResourceTypes.size() < SMALL_TARGET_CAP
+								&& targetResourceTypes.contains("Patient")) {
 							/*
 							 * If the list of target resource types is small enough, and includes Patient, we'll check if the identifiers
 							 * can be resolved as Patient identifiers. We do this because in most real-world cases, parameters like
@@ -178,64 +219,199 @@ public class PreResolveChainedSearchesInterceptor {
 							 * is a separate Observation with each one as a subject, we'll only end up pre-resolving the Patient and the Observation
 							 * pointing to the group will be missed. But this is such an incredibly rare scenario that the benefits still
 							 * seem worth it.
+							 *
+							 * Note, search is "non-exhaustive" here as a result.
 							 */
-							String resourceTypeToTry = "Patient";
-							preResolveIdentifiersForType(
+							PreResolution resolution = lookupIdentifiers(
 									theRequestDetails,
 									compositeBroker,
 									tokens,
-									paramOrList,
+									Set.of("Patient"),
 									paramName,
 									firstParam.getChain(),
-									resourceTypeToTry,
-									theRequestPartitionId);
+									theRequestPartitionId,
+									false);
+							switch (resolution.status()) {
+								case RESOLVED -> replaceWithReferences(paramOrList, resolution.referenceIds());
+								case MATCHES_NOTHING -> matchNothing = true;
+								case NOT_RESOLVED -> {
+									// no resolution; search must continue as written
+								}
+							}
+						} else if (targetResourceTypes.size() <= MULTIPLE_TARGET_TYPE_CAP) {
+							/*
+							 * If the chained parameter can resolve to a few types, none of them Patient
+							 * (e.g. Observation?based-on.identifier), try each of them
+							 */
+							PreResolution resolution = lookupIdentifiers(
+									theRequestDetails,
+									compositeBroker,
+									tokens,
+									targetResourceTypes,
+									paramName,
+									firstParam.getChain(),
+									theRequestPartitionId,
+									true);
+							switch (resolution.status()) {
+								case RESOLVED -> replaceWithReferences(paramOrList, resolution.referenceIds());
+								case MATCHES_NOTHING -> matchNothing = true;
+								case NOT_RESOLVED -> {
+									// no resolution; search must continue as written
+								}
+							}
 						}
 					}
 				}
+
+				if (matchNothing) {
+					break;
+				}
 			}
+
+			if (matchNothing) {
+				break;
+			}
+		}
+
+		// we have to set this at the end
+		// otherwise we'll get concurrent map altering errors
+		if (matchNothing) {
+			theParamMap.setReturnNothing();
 		}
 	}
 
-	private void preResolveIdentifiersForType(
+	private Set<String> extractTargetResourceTypes(
+			ICachedSearchDetails theSearchDetails,
+			List<IQueryParameterType> paramOrList,
+			String paramName,
+			Set<TokenParam> tokens) {
+		Set<String> targetResourceTypes = null;
+		for (IQueryParameterType param : paramOrList) {
+			if (param instanceof ReferenceParam refParam) {
+				Validate.isTrue("identifier".equals(refParam.getChain()));
+
+				String resourceType = refParam.getResourceType();
+				if (isNotBlank(resourceType)) {
+					targetResourceTypes = Set.of(resourceType);
+				} else {
+					RuntimeSearchParam sourceParam = mySearchParamRegistry.getActiveSearchParam(
+							theSearchDetails.getResourceType(),
+							paramName,
+							ISearchParamRegistry.SearchParamLookupContextEnum.SEARCH);
+					if (sourceParam == null) {
+						break;
+					}
+					targetResourceTypes = sourceParam.getTargets();
+					if (targetResourceTypes.isEmpty() || targetResourceTypes.size() > 100) {
+						targetResourceTypes = null;
+						break;
+					}
+				}
+
+				TokenParam token = new TokenParam();
+				token.setValueAsQueryToken(myContext, refParam.getChain(), null, refParam.getValue());
+				tokens.add(token);
+			}
+		}
+		return targetResourceTypes;
+	}
+
+	/**
+	 * Resolves the resource references via lookup.
+	 * No mutation of inputs occurs
+	 * @param theRequestDetails request details object
+	 * @param theInterceptorBroadcaster the interceptor broadcaster
+	 * @param theTokensToPreResolve the set of identifiers to resolve
+	 * @param theTargetResourceTypes the resources types identifiers are referencing
+	 * @param theTopLevelParameterName the parameter name
+	 * @param theChainedParameterName the chained parameter name
+	 * @param theRequestPartitionId the partition id
+	 * @param theSearchIsExhaustive whether or not this search will find everything
+	 * @return a PreResolution result specifying the resolution status as well as the
+	 * 				list of resolved ids.
+	 */
+	private PreResolution lookupIdentifiers(
 			RequestDetails theRequestDetails,
 			IInterceptorBroadcaster theInterceptorBroadcaster,
 			Set<TokenParam> theTokensToPreResolve,
-			List<IQueryParameterType> theParameterOrList,
+			Set<String> theTargetResourceTypes,
 			String theTopLevelParameterName,
 			String theChainedParameterName,
-			String theTargetResourceType,
-			RequestPartitionId theRequestPartitionId) {
-		IFhirResourceDao<?> dao = myDaoRegistry.getResourceDao(theTargetResourceType);
-
+			RequestPartitionId theRequestPartitionId,
+			boolean theSearchIsExhaustive) {
 		// There is no guarantee that identifiers are unique to a single patient. In order
 		// to avoid unbounded queries, we put an arbitrary limit on the number that we'll
 		// pre-resolve.
 		int searchResultLimit = theTokensToPreResolve.size() + IDENTIFIER_CAP;
-
-		SearchParameterMap paramMap = new SearchParameterMap();
-		paramMap.setLoadSynchronousUpTo(searchResultLimit);
-		paramMap.add(theChainedParameterName, new TokenOrListParam(theTokensToPreResolve));
 
 		// We want to ensure that the pre-resolution lookup uses the same partition
 		// as the containing search
 		SystemRequestDetails srd = new SystemRequestDetails();
 		srd.setRequestPartitionId(theRequestPartitionId);
 
-		List<IIdType> nextRoundResourceIds = dao.searchForResourceIds(paramMap, srd);
+		List<IIdType> nextRoundResourceIds = new ArrayList<>();
+		for (String targetResourceType : theTargetResourceTypes) {
+			if (theTargetResourceTypes.size() > 1 && !isChainSearchable(targetResourceType, theChainedParameterName)) {
+				// No resource of this type can match the chain
+				continue;
+			}
+			IFhirResourceDao<?> dao = myDaoRegistry.getResourceDao(targetResourceType);
 
+			SearchParameterMap paramMap = new SearchParameterMap();
+			paramMap.setLoadSynchronousUpTo(searchResultLimit - nextRoundResourceIds.size());
+			paramMap.add(theChainedParameterName, new TokenOrListParam(theTokensToPreResolve));
+
+			nextRoundResourceIds.addAll(dao.searchForResourceIds(paramMap, srd));
+			if (nextRoundResourceIds.size() >= searchResultLimit) {
+				break;
+			}
+		}
+
+		boolean tooMany = nextRoundResourceIds.size() >= searchResultLimit;
+
+		PreResolveStatus status;
+		List<String> referenceIds;
+		/*
+		 * Cases:
+		 * 1 too many matches (regardless of resources being looked at) -> we didn't resolve everything
+		 * 2 no matches and we're looking at all resource types -> nothing matches
+		 * 3 no matches and we're only looking at some resource types -> we didn't resolve everything
+		 * 					(there could be other resources linked through the chain; we just don't know)
+		 * 4 not too many matches and looking at all resource types -> everything is resolved
+		 */
+		if (tooMany) {
+			// 1
+			status = PreResolveStatus.NOT_RESOLVED;
+			referenceIds = List.of();
+		} else if (nextRoundResourceIds.isEmpty()) {
+			// 2 & 3
+			status = theSearchIsExhaustive ? PreResolveStatus.MATCHES_NOTHING : PreResolveStatus.NOT_RESOLVED;
+			referenceIds = List.of();
+		} else {
+			// 4
+			status = PreResolveStatus.RESOLVED;
+			referenceIds = nextRoundResourceIds.stream()
+					.map(id -> id.toUnqualifiedVersionless().getValue())
+					.distinct()
+					.toList();
+		}
+
+		// logging
+		String targetTypes = String.join(", ", theTargetResourceTypes);
 		if (nextRoundResourceIds.isEmpty()) {
 			firePerformanceLoggingAtInfoLevel(
 					theRequestDetails,
 					theInterceptorBroadcaster,
 					() -> "Unwrapping chained search parameter[" + theTopLevelParameterName + "."
-							+ theChainedParameterName + "] did not find any matching results for Patient targets");
+							+ theChainedParameterName + "] did not find any matching results for " + targetTypes
+							+ " targets");
 		} else if (nextRoundResourceIds.size() >= searchResultLimit) {
 			firePerformanceLoggingAtInfoLevel(
 					theRequestDetails,
 					theInterceptorBroadcaster,
 					() -> "Unwrapping chained search parameter[" + theTopLevelParameterName + "."
-							+ theChainedParameterName + "] found too many matching results for Patient targets (>= "
-							+ searchResultLimit + ")");
+							+ theChainedParameterName + "] found too many matching results for " + targetTypes
+							+ " targets (>= " + searchResultLimit + ")");
 			nextRoundResourceIds.clear();
 		} else {
 			firePerformanceLoggingAtInfoLevel(
@@ -245,16 +421,26 @@ public class PreResolveChainedSearchesInterceptor {
 							+ " resource IDs to unwrap chained search parameter[" + theTopLevelParameterName + "."
 							+ theChainedParameterName + "]");
 		}
+		// end logging
 
-		// Replace the chained references with raw (unchained) equivalent references
-		if (!nextRoundResourceIds.isEmpty()) {
-			theParameterOrList.clear();
-			nextRoundResourceIds.stream()
-					.map(t -> t.toUnqualifiedVersionless().getValue())
-					.distinct()
-					.map(ReferenceParam::new)
-					.forEach(theParameterOrList::add);
-		}
+		return new PreResolution(status, referenceIds);
+	}
+
+	/**
+	 * Replaces chained params with the resource references.
+	 */
+	private void replaceWithReferences(List<IQueryParameterType> theParameterOrList, List<String> theReferenceIds) {
+		theParameterOrList.clear();
+		theReferenceIds.stream().map(ReferenceParam::new).forEach(theParameterOrList::add);
+	}
+
+	private boolean isChainSearchable(String theResourceType, String theChainedParameterName) {
+		return myDaoRegistry.isResourceTypeSupported(theResourceType)
+				&& mySearchParamRegistry.getActiveSearchParam(
+								theResourceType,
+								theChainedParameterName,
+								ISearchParamRegistry.SearchParamLookupContextEnum.SEARCH)
+						!= null;
 	}
 
 	private static void firePerformanceLoggingAtInfoLevel(
