@@ -88,6 +88,7 @@ import ca.uhn.fhir.rest.server.servlet.ServletRequestDetails;
 import ca.uhn.fhir.rest.server.util.CompositeInterceptorBroadcaster;
 import ca.uhn.fhir.util.StopWatch;
 import com.google.common.annotations.VisibleForTesting;
+import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
@@ -178,7 +179,7 @@ public class ExpungeEverythingService implements IExpungeEverythingService {
 	 * request is only allowed with sharded storage, where it empties the database the request is routed to,
 	 * including any other partitions stored there.
 	 */
-	private void validatePartitionForExpungeEverything(RequestPartitionId theRequestPartitionId) {
+	private void validatePartitionForExpungeEverything(@Nonnull RequestPartitionId theRequestPartitionId) {
 		if (myPartitionSettings.isPartitioningEnabled()
 				&& myPartitionSettings.isAllPartitionSearchSupported()
 				&& !theRequestPartitionId.isAllPartitions()) {
