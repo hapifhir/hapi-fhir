@@ -81,6 +81,10 @@ import static org.hl7.fhir.r4.model.Patient.SP_IDENTIFIER;
 /// lookup that finds nothing leaves the chain in place, since another target type may
 /// still match.
 ///
+/// When references may cross partitions, the lookup searches all partitions. Chains are not
+/// pre-resolved when contained resources are indexed, since a contained target has no ID to
+/// resolve to, or when the chain is served by an uplifted refchain, which needs no join.
+///
 /// @since 8.14.0
 @Interceptor
 public class PreResolveChainedSearchesInterceptor {
@@ -166,7 +170,9 @@ public class PreResolveChainedSearchesInterceptor {
 			SearchParameterMap theParamMap,
 			RequestDetails theRequestDetails,
 			RequestPartitionId theRequestPartitionId) {
-		boolean preResolve = (theParamMap.size() >= 2 || myPartitionSettings.isDatabasePartitionMode());
+		// With contained resource indexing, a chain also matches contained resources, which have no ID to resolve to
+		boolean preResolve = !myStorageSettings.isIndexOnContainedResources()
+				&& (theParamMap.size() >= 2 || myPartitionSettings.isDatabasePartitionMode());
 		if (!preResolve) {
 			return;
 		}
@@ -182,6 +188,11 @@ public class PreResolveChainedSearchesInterceptor {
 				if (!paramOrList.isEmpty()
 						&& paramOrList.get(0) instanceof ReferenceParam firstParam
 						&& SP_IDENTIFIER.equals(firstParam.getChain())) {
+
+					if (isUpliftedRefchain(theSearchDetails.getResourceType(), paramName, firstParam.getChain())) {
+						// the chain is already searched on the source resource's own index, without a join
+						continue;
+					}
 
 					Set<TokenParam> tokens = new HashSet<>();
 					Set<String> targetResourceTypes =
@@ -348,10 +359,13 @@ public class PreResolveChainedSearchesInterceptor {
 		// pre-resolve.
 		int searchResultLimit = theTokensToPreResolve.size() + IDENTIFIER_CAP;
 
-		// We want to ensure that the pre-resolution lookup uses the same partition
-		// as the containing search
+		// The lookup uses the containing search's partition, unless references may cross partitions,
+		// in which case a target can be in any partition
 		SystemRequestDetails srd = new SystemRequestDetails();
-		srd.setRequestPartitionId(theRequestPartitionId);
+		srd.setRequestPartitionId(
+				myPartitionSettings.isAllowUnqualifiedCrossPartitionReference()
+						? RequestPartitionId.allPartitions()
+						: theRequestPartitionId);
 
 		List<IIdType> nextRoundResourceIds = new ArrayList<>();
 		for (String targetResourceType : theTargetResourceTypes) {
@@ -389,10 +403,7 @@ public class PreResolveChainedSearchesInterceptor {
 			referenceIds = List.of();
 		} else if (nextRoundResourceIds.isEmpty()) {
 			// 2 & 3
-			// a target may be in another partition, which this lookup doesn't search
-			status = theSearchIsExhaustive && isEmptyLookupConclusive()
-					? PreResolveStatus.MATCHES_NOTHING
-					: PreResolveStatus.NOT_RESOLVED;
+			status = theSearchIsExhaustive ? PreResolveStatus.MATCHES_NOTHING : PreResolveStatus.NOT_RESOLVED;
 			referenceIds = List.of();
 		} else {
 			// 4
@@ -434,14 +445,16 @@ public class PreResolveChainedSearchesInterceptor {
 	}
 
 	/**
-	 * Whether a lookup that finds no target means the chain can match nothing.
-	 * The lookup searches standalone resources in the containing search's partition,
-	 * so it can miss targets in other partitions or contained ones.
+	 * Whether the chain is searched through an uplifted refchain, which indexes the target's value on the source
+	 * resource itself.
 	 */
-	private boolean isEmptyLookupConclusive() {
-		return myPartitionSettings.getAllowReferencesAcrossPartitions()
-						== PartitionSettings.CrossPartitionReferenceMode.NOT_ALLOWED
-				&& !myStorageSettings.isIndexOnContainedResources();
+	private boolean isUpliftedRefchain(String theResourceType, String theParamName, String theChain) {
+		if (!myStorageSettings.isIndexOnUpliftedRefchains()) {
+			return false;
+		}
+		RuntimeSearchParam param = mySearchParamRegistry.getActiveSearchParam(
+				theResourceType, theParamName, ISearchParamRegistry.SearchParamLookupContextEnum.SEARCH);
+		return param != null && param.hasUpliftRefchain(theChain);
 	}
 
 	/**

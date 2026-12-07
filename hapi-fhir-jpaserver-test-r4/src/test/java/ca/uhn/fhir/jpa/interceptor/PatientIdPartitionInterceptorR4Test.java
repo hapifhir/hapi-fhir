@@ -234,6 +234,37 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 		assertThat(toUnqualifiedVersionlessIdValues(result)).containsExactly("Encounter/E");
 	}
 
+	/**
+	 * Two member Observations share an identifier, one in Patient A's partition and one in Patient B's.
+	 * Patient A's Observations reference both.
+	 * A search in Patient A's partition that chains on the member identifier must find both.
+	 * Registering {@link PreResolveChainedSearchesInterceptor} must not change the result.
+	 */
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void testSearch_withChainedIdentifierMatchingTargetsInSeveralPartitions_findsAll(boolean thePreResolveChainedSearches) {
+		// Setup
+		myPartitionSettings.setAllowReferencesAcrossPartitions(PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
+		if (thePreResolveChainedSearches) {
+			registerInterceptor(myPreResolveChainedSearchesInterceptor);
+		}
+		createPatient(withId("A"), withActiveTrue());
+		createPatient(withId("B"), withActiveTrue());
+		createObservation(withId("MEMBER-A"), withSubject("Patient/A"), withIdentifier("http://member", "0"));
+		createObservation(withId("MEMBER-B"), withSubject("Patient/B"), withIdentifier("http://member", "0"));
+		createObservation(withId("O-A"), withSubject("Patient/A"), withReference("hasMember", "Observation/MEMBER-A"));
+		createObservation(withId("O-B"), withSubject("Patient/A"), withReference("hasMember", "Observation/MEMBER-B"));
+
+		// Test
+		SearchParameterMap map = SearchParameterMap.newSynchronous();
+		map.add(Observation.SP_PATIENT, new ReferenceParam("Patient/A"));
+		map.add(Observation.SP_HAS_MEMBER, new ReferenceParam("identifier", "http://member|0"));
+		IBundleProvider result = myObservationDao.search(map, newSrd());
+
+		// Verify
+		assertThat(toUnqualifiedVersionlessIdValues(result)).containsExactlyInAnyOrder("Observation/O-A", "Observation/O-B");
+	}
+
 	@Test
 	public void testDeleteResource_InPatientCompartment() {
 		// Setup

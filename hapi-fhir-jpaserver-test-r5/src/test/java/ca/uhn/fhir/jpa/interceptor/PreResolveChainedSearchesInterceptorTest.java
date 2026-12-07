@@ -1,5 +1,6 @@
 package ca.uhn.fhir.jpa.interceptor;
 
+import ca.uhn.fhir.context.RuntimeSearchParam;
 import ca.uhn.fhir.interceptor.api.Hook;
 import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
@@ -13,11 +14,14 @@ import ca.uhn.fhir.rest.param.ReferenceParam;
 import ca.uhn.fhir.rest.param.TokenParam;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.util.BundleBuilder;
+import ca.uhn.fhir.util.HapiExtensions;
 import ca.uhn.test.util.LogbackTestExtension;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r5.model.AuditEvent;
+import org.hl7.fhir.r5.model.CodeType;
 import org.hl7.fhir.r5.model.Encounter;
 import org.hl7.fhir.r5.model.Enumerations;
+import org.hl7.fhir.r5.model.Extension;
 import org.hl7.fhir.r5.model.Observation;
 import org.hl7.fhir.r5.model.PractitionerRole;
 import org.hl7.fhir.r5.model.Reference;
@@ -58,9 +62,10 @@ class PreResolveChainedSearchesInterceptorTest extends BaseJpaR5Test {
 	}
 
 	@AfterEach
-	void resetContainedResourceIndexing() {
-		myStorageSettings.setIndexOnContainedResources(new JpaStorageSettings()
-			.isIndexOnContainedResources());
+	void resetStorageSettings() {
+		JpaStorageSettings defaults = new JpaStorageSettings();
+		myStorageSettings.setIndexOnContainedResources(defaults.isIndexOnContainedResources());
+		myStorageSettings.setIndexOnUpliftedRefchains(defaults.isIndexOnUpliftedRefchains());
 	}
 
 	@ParameterizedTest
@@ -413,6 +418,33 @@ class PreResolveChainedSearchesInterceptorTest extends BaseJpaR5Test {
 	}
 
 	/**
+	 * With an uplifted refchain on {@code Observation.encounter} for {@code identifier}, the Observation indexes its
+	 * Encounter's identifier itself, so the chain is searched without a join. It is left alone rather than
+	 * pre-resolved.
+	 */
+	@Test
+	void testSearch_withChainServedByUpliftedRefchain_keepsChain() {
+		// Setup
+		myStorageSettings.setIndexOnUpliftedRefchains(true);
+		createSearchParam_ObservationEncounter_WithUpliftOnIdentifier();
+		registerInterceptor(mySvc);
+		createEncounter(withId("E0"), withIdentifier("http://enc", "0"), withStatus("planned"));
+		createObservation(withId("O0"), withReference("encounter", "Encounter/E0"), withObservationCode("http://code", "0"));
+
+		// Test
+		myCaptureQueriesListener.clear();
+		SearchParameterMap map = SearchParameterMap.newSynchronous();
+		map.add(Observation.SP_ENCOUNTER, new ReferenceParam("identifier", "http://enc|0"));
+		map.add(Observation.SP_CODE, new TokenParam("http://code", "0"));
+		IBundleProvider result = myObservationDao.search(map, mySrd);
+
+		// Verify
+		assertThat(toUnqualifiedVersionlessIdValues(result)).containsExactly("Observation/O0");
+		assertThat(myLastSearch.get()).contains("encounter.identifier=");
+		assertThat(chainJoinSql()).isEmpty();
+	}
+
+	/**
 	 * A chain on a reference with several target types, none of them Patient, is pre-resolved with one lookup per
 	 * type, but only below {@link PreResolveChainedSearchesInterceptor#MULTIPLE_TARGET_TYPE_CAP} types. At the cap,
 	 * the chain is left for the database to join.
@@ -566,6 +598,24 @@ class PreResolveChainedSearchesInterceptorTest extends BaseJpaR5Test {
 		// Verify - the chain was left for the database to join
 		assertThat(myLastSearch.get()).isEqualTo("?practitioner.identifier=http%3A//license%7C0");
 		assertThat(chainJoinSql).isNotEmpty();
+	}
+
+	private void createSearchParam_ObservationEncounter_WithUpliftOnIdentifier() {
+		RuntimeSearchParam encounterSp = mySearchParamRegistry.getRuntimeSearchParam("Observation", "encounter", null);
+		SearchParameter sp = new SearchParameter();
+		Extension upliftRefChain = sp.addExtension().setUrl(HapiExtensions.EXTENSION_SEARCHPARAM_UPLIFT_REFCHAIN);
+		upliftRefChain.addExtension(HapiExtensions.EXTENSION_SEARCHPARAM_UPLIFT_REFCHAIN_PARAM_CODE, new CodeType("identifier"));
+
+		sp.setId(encounterSp.getId());
+		sp.setCode(encounterSp.getName());
+		sp.setName(encounterSp.getName());
+		sp.setUrl(encounterSp.getUri());
+		sp.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		sp.setType(Enumerations.SearchParamType.REFERENCE);
+		sp.setExpression(encounterSp.getPath());
+		encounterSp.getBase().forEach(t -> sp.addBase(Enumerations.VersionIndependentResourceTypesAll.fromCode(t)));
+		encounterSp.getTargets().forEach(t -> sp.addTarget(Enumerations.VersionIndependentResourceTypesAll.fromCode(t)));
+		createOrUpdateSearchParameter(sp);
 	}
 
 	public class SearchCaptureInterceptor {
