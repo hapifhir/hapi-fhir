@@ -53,6 +53,20 @@ public interface IResourceExpungeService<R extends IResourcePersistentId<?>, V e
 			@Nullable RequestPartitionId theRequestPartitionId,
 			int theRemainingCount);
 
+	/**
+	 * @deprecated Searches every partition. Use
+	 *     {@link #findHistoricalVersionsOfDeletedResources(String, IResourcePersistentId, RequestPartitionId, int)}.
+	 */
+	@Deprecated(since = "9.2.0", forRemoval = true)
+	List<R> findHistoricalVersionsOfDeletedResources(String theResourceName, R theResourceId, int theRemainingCount);
+
+	/**
+	 * @deprecated Searches every partition. Use
+	 *     {@link #findHistoricalVersionsOfNonDeletedResources(String, IResourcePersistentId, RequestPartitionId, int)}.
+	 */
+	@Deprecated(since = "9.2.0", forRemoval = true)
+	List<V> findHistoricalVersionsOfNonDeletedResources(String theResourceName, R theResourceId, int theRemainingCount);
+
 	void expungeHistoricalVersions(
 			RequestDetails theRequestDetails, List<V> thePartition, AtomicInteger theRemainingCount);
 

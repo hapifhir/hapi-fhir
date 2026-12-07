@@ -169,6 +169,17 @@ public class JpaResourceExpungeService implements IResourceExpungeService<JpaPid
 		}
 	}
 
+	/**
+	 * @deprecated Searches every partition. Use the overload with a {@link RequestPartitionId}.
+	 */
+	@Deprecated(since = "9.2.0", forRemoval = true)
+	@Override
+	@Transactional
+	public List<ResourceHistoryTablePk> findHistoricalVersionsOfNonDeletedResources(
+			String theResourceName, JpaPid theJpaPid, int theRemainingCount) {
+		return findHistoricalVersionsOfNonDeletedResources(theResourceName, theJpaPid, null, theRemainingCount);
+	}
+
 	@Override
 	@Transactional
 	public List<ResourceHistoryTablePk> findHistoricalVersionsOfNonDeletedResources(
@@ -200,6 +211,17 @@ public class JpaResourceExpungeService implements IResourceExpungeService<JpaPid
 		}
 
 		return ids.getContent();
+	}
+
+	/**
+	 * @deprecated Searches every partition. Use the overload with a {@link RequestPartitionId}.
+	 */
+	@Deprecated(since = "9.2.0", forRemoval = true)
+	@Override
+	@Transactional
+	public List<JpaPid> findHistoricalVersionsOfDeletedResources(
+			String theResourceName, JpaPid theResourceId, int theRemainingCount) {
+		return findHistoricalVersionsOfDeletedResources(theResourceName, theResourceId, null, theRemainingCount);
 	}
 
 	@Override
