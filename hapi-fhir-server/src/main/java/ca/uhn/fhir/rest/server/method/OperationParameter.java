@@ -477,6 +477,10 @@ public class OperationParameter implements IParameter {
 			}
 			if (myConverter != null) {
 				nextValue = myConverter.incomingServer(nextValue);
+				if (nextValue == null) {
+					// The converter treats the value as absent (e.g. a whitespace-only $validate mode)
+					continue;
+				}
 			}
 			if (myParameterType.equals(String.class)) {
 				if (nextValue instanceof IPrimitiveType<?> source) {
