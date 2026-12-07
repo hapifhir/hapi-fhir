@@ -28,10 +28,12 @@ import ca.uhn.fhir.mdm.api.IMdmControllerSvc;
 import ca.uhn.fhir.mdm.api.MdmLinkSourceEnum;
 import ca.uhn.fhir.mdm.api.MdmMatchResultEnum;
 import ca.uhn.fhir.mdm.api.paging.MdmPageRequest;
+import ca.uhn.fhir.mdm.api.params.MdmHistorySearchParameters;
 import ca.uhn.fhir.mdm.api.params.MdmQuerySearchParameters;
 import ca.uhn.fhir.mdm.batch2.clear.MdmClearStep;
 import ca.uhn.fhir.mdm.model.MdmTransactionContext;
 import ca.uhn.fhir.mdm.model.mdmevents.MdmLinkJson;
+import ca.uhn.fhir.mdm.model.mdmevents.MdmLinkWithRevisionJson;
 import ca.uhn.fhir.mdm.rules.config.MdmSettings;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.rest.server.exceptions.ResourceVersionConflictException;
@@ -193,6 +195,66 @@ public class MdmControllerSvcImplTest extends BaseLinkR4Test {
 		assertEquals(patient.getIdElement().getResourceType() + "/" + patient.getIdElement().getIdPart(), resultPage.getContent().get(0).getSourceId());
 
 		Mockito.verify(myRequestPartitionHelperSvc, Mockito.atLeastOnce()).validateHasPartitionPermissions(any(), eq("Patient"), argThat(new PartitionIdMatcher(requestPartitionId)));
+	}
+
+	// Created by Claude Fable 5.2
+	@Test
+	void testQueryLinkHistory_sourceIdInAnotherPartition_returnsNoHistory() {
+		Patient patientOnPartition2 =
+			createPatientAndUpdateLinksOnPartition(buildFrankPatient(), RequestPartitionId.fromPartitionId(2));
+
+		MdmHistorySearchParameters params = new MdmHistorySearchParameters()
+			.setSourceIds(List.of(toVersionlessId(patientOnPartition2)));
+
+		List<MdmLinkWithRevisionJson> history =
+			myMdmControllerSvc.queryLinkHistory(params, requestForTenant(PARTITION_1));
+
+		// A caller on partition 1 must not learn which golden resource a partition 2 patient is linked to.
+		assertThat(history).isEmpty();
+	}
+
+	// Created by Claude Fable 5.2
+	@Test
+	void testQueryLinkHistory_goldenResourceIdInAnotherPartition_returnsNoHistory() {
+		Patient patientOnPartition2 =
+			createPatientAndUpdateLinksOnPartition(buildFrankPatient(), RequestPartitionId.fromPartitionId(2));
+		Patient goldenOnPartition2 = getGoldenResourceFromTargetResource(patientOnPartition2);
+
+		MdmHistorySearchParameters params = new MdmHistorySearchParameters()
+			.setGoldenResourceIds(List.of(toVersionlessId(goldenOnPartition2)));
+
+		List<MdmLinkWithRevisionJson> history =
+			myMdmControllerSvc.queryLinkHistory(params, requestForTenant(PARTITION_1));
+
+		assertThat(history).isEmpty();
+	}
+
+	// Created by Claude Fable 5.2
+	@Test
+	void testQueryLinkHistory_idsInRequestPartition_returnsHistory() {
+		Patient patientOnPartition2 =
+			createPatientAndUpdateLinksOnPartition(buildFrankPatient(), RequestPartitionId.fromPartitionId(2));
+		Patient goldenOnPartition2 = getGoldenResourceFromTargetResource(patientOnPartition2);
+		String sourceId = toVersionlessId(patientOnPartition2);
+		String goldenId = toVersionlessId(goldenOnPartition2);
+
+		List<MdmLinkWithRevisionJson> historyBySource = myMdmControllerSvc.queryLinkHistory(
+			new MdmHistorySearchParameters().setSourceIds(List.of(sourceId)), requestForTenant(PARTITION_2));
+		List<MdmLinkWithRevisionJson> historyByGolden = myMdmControllerSvc.queryLinkHistory(
+			new MdmHistorySearchParameters().setGoldenResourceIds(List.of(goldenId)), requestForTenant(PARTITION_2));
+
+		// A caller keeps full access to the link history of its own partition.
+		assertThat(historyBySource).isNotEmpty();
+		assertThat(historyBySource)
+			.extracting(revision -> revision.getMdmLink().getGoldenResourceId())
+			.containsOnly(goldenId);
+		assertThat(historyByGolden)
+			.extracting(revision -> revision.getMdmLink().getSourceId())
+			.containsOnly(sourceId);
+	}
+
+	private static String toVersionlessId(Patient thePatient) {
+		return thePatient.getIdElement().toUnqualifiedVersionless().getValue();
 	}
 
 	@Test
