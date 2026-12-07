@@ -20,11 +20,12 @@ import ca.uhn.fhir.rest.param.ReferenceParam;
 import ca.uhn.fhir.rest.param.StringOrListParam;
 import ca.uhn.fhir.rest.param.StringParam;
 import ca.uhn.fhir.rest.param.TokenParam;
-import ca.uhn.fhir.util.BundleBuilder;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.util.ICachedSearchDetails;
+import ca.uhn.fhir.util.BundleBuilder;
 import org.hl7.fhir.instance.model.api.IAnyResource;
 import org.hl7.fhir.instance.model.api.IBaseResource;
+import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r5.model.Bundle;
 import org.hl7.fhir.r5.model.ClinicalUseDefinition;
 import org.hl7.fhir.r5.model.CodeableConcept;
@@ -506,12 +507,13 @@ public class FhirResourceDaoR5SearchNoFtTest extends BaseJpaR5Test {
 
 		// Setup - a string match URL, because a transaction resolves single token match URLs in one batched query
 		// that does not go through searchForIds()
-		createPatient(withId("A"), withFamily("Original"));
+		IIdType patientId = createPatient(withId("A"), withFamily("Original")).toUnqualifiedVersionless();
 		MyInterceptor interceptor = new MyInterceptor();
 		registerInterceptor(interceptor);
 
 		Patient update = new Patient();
 		update.addName().setFamily("Original");
+		update.setActive(true);
 		String matchUrl = "Patient?family=Original";
 
 		// Test
@@ -523,7 +525,12 @@ public class FhirResourceDaoR5SearchNoFtTest extends BaseJpaR5Test {
 			myPatientDao.update(update, matchUrl, mySrd);
 		}
 
-		// Verify
+		// Verify - the existing Patient was updated in place
+		Patient updated = myPatientDao.read(patientId, mySrd);
+		assertThat(updated.getActive()).isTrue();
+		assertThat(updated.getIdElement().getVersionIdPart()).isEqualTo("2");
+
+		// Verify - the hook
 		assertThat(interceptor.myExecutedResourceTypes).containsExactly("Patient");
 		assertThat(interceptor.myExecutedQueryStrings).containsExactly("?family=Original");
 		assertThat(interceptor.myExecutedInTransaction).containsExactly(true);

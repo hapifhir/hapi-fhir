@@ -2,9 +2,9 @@
 type: perf
 issue: 8872
 title: "
-    PreResolveChainedSearchesInterceptor skipped pre-resolution for single
-    chained search parameters.
-    On sharded databases (e.g. Citus), this causes a serious performance hit.
+    Previously PreResolveChainedSearchesInterceptor skipped pre-resolution
+    for single chained search parameters.
+    On sharded databases (e.g. Citus), this caused a serious performance hit.
     This has been fixed for databases in database partition mode.
 
     Chained identifiers on references that can point to several resource types,
@@ -15,8 +15,4 @@ title: "
     could be found (ie, all resource types checked for the identifier return nothing),
     no query will be conducted and an empty result set will be returned without
     further db queries.
-  
-    Additionally, STORAGE_PRESEARCH_EXECUTED hook will now be fired when
-    conditional match URLs are resolved (this is to make it work the same
-    as during standard searches).
 "

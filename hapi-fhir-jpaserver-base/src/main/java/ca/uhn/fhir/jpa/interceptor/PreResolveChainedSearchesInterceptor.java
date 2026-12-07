@@ -28,6 +28,7 @@ import ca.uhn.fhir.interceptor.api.IInterceptorService;
 import ca.uhn.fhir.interceptor.api.Interceptor;
 import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
+import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.api.dao.IFhirResourceDao;
 import ca.uhn.fhir.jpa.model.config.PartitionSettings;
@@ -85,11 +86,11 @@ import static org.hl7.fhir.r4.model.Patient.SP_IDENTIFIER;
 public class PreResolveChainedSearchesInterceptor {
 
 	/**
-	 * we want a very high order because other listeners on the same pointcut could
-	 * (conceivably) widen the results we're seeing.
-	 * This resolution will (otherwise) opt to skip querying if what it sees returns nothing.
-	 * We don't use max_value in case we need tests to also listen on this hook
-	 * and check the results of *this* interceptor.
+	 * Use a very high order because other listeners on the same pointcut
+	 * could potentially widen the results.
+	 * This resolution will terminate querying if nothing is returned.
+	 * Don't use max_value_ so test can listen on this hook and check the results of
+	 * *this* interceptor.
 	 */
 	private static final int STORAGE_PRESEARCH_EXECUTED_ORDER = Integer.MAX_VALUE - 100;
 
@@ -117,15 +118,14 @@ public class PreResolveChainedSearchesInterceptor {
 
 	public static final int IDENTIFIER_CAP = 100;
 	/**
-	 * this is the number of targets we will assume to be
-	 * "a small number" for various performance reasons.
+	 * The number of targets assumed to be "small" for performance reasons
 	 */
-	private static final int SMALL_TARGET_CAP = 20;
+	public static final int SMALL_TARGET_CAP = 20;
 	/**
-	 * The most target types, none of them Patient, that a chain is pre-resolved against.
-	 * Each type is one lookup, so above this the chain is left for the database to join.
+	 * Chains on references with fewer target (resource) types than this, none of them Patient, are pre-resolved.
+	 * Each type is one lookup, so at or above this the chain is left for the database to join.
 	 */
-	private static final int MULTIPLE_TARGET_TYPE_CAP = 10;
+	public static final int MULTIPLE_TARGET_TYPE_CAP = 10;
 
 	private final ISearchParamRegistry mySearchParamRegistry;
 	private final FhirContext myContext;
@@ -133,6 +133,7 @@ public class PreResolveChainedSearchesInterceptor {
 	private final IInterceptorService myInterceptorService;
 
 	private final PartitionSettings myPartitionSettings;
+	private final JpaStorageSettings myStorageSettings;
 
 	/**
 	 * Constructor
@@ -142,18 +143,21 @@ public class PreResolveChainedSearchesInterceptor {
 			@Nonnull IInterceptorService theInterceptorService,
 			@Nonnull ISearchParamRegistry theSearchParamRegistry,
 			@Nonnull DaoRegistry theDaoRegistry,
-			@Nonnull PartitionSettings theSettings) {
+			@Nonnull PartitionSettings thePartitionSettings,
+			@Nonnull JpaStorageSettings theStorageSettings) {
 		Validate.notNull(theContext, "theContext must not be null");
 		Validate.notNull(theSearchParamRegistry, "theSearchParamRegistry must not be null");
 		Validate.notNull(theDaoRegistry, "theDaoRegistry must not be null");
 		Validate.notNull(theInterceptorService, "theInterceptorService must not be null");
-		Validate.notNull(theSettings, "Partition settings must not be null");
+		Validate.notNull(thePartitionSettings, "Partition settings must not be null");
+		Validate.notNull(theStorageSettings, "Storage settings must not be null");
 
 		myContext = theContext;
 		mySearchParamRegistry = theSearchParamRegistry;
 		myDaoRegistry = theDaoRegistry;
 		myInterceptorService = theInterceptorService;
-		myPartitionSettings = theSettings;
+		myPartitionSettings = thePartitionSettings;
+		myStorageSettings = theStorageSettings;
 	}
 
 	@Hook(value = Pointcut.STORAGE_PRESEARCH_EXECUTED, order = STORAGE_PRESEARCH_EXECUTED_ORDER)
@@ -170,7 +174,7 @@ public class PreResolveChainedSearchesInterceptor {
 		IInterceptorBroadcaster compositeBroker =
 				CompositeInterceptorBroadcaster.newCompositeBroadcaster(myInterceptorService, theRequestDetails);
 
-		boolean matchNothing = false;
+		boolean intermediateQueryMatchedNothing = false;
 		for (Map.Entry<String, List<List<IQueryParameterType>>> paramAndList : theParamMap.entrySet()) {
 			String paramName = paramAndList.getKey();
 			for (List<IQueryParameterType> paramOrList : paramAndList.getValue()) {
@@ -200,7 +204,7 @@ public class PreResolveChainedSearchesInterceptor {
 									true);
 							switch (resolution.status()) {
 								case RESOLVED -> replaceWithReferences(paramOrList, resolution.referenceIds());
-								case MATCHES_NOTHING -> matchNothing = true;
+								case MATCHES_NOTHING -> intermediateQueryMatchedNothing = true;
 								case NOT_RESOLVED -> {
 									// no resolution; search must continue as written
 								}
@@ -233,12 +237,12 @@ public class PreResolveChainedSearchesInterceptor {
 									false);
 							switch (resolution.status()) {
 								case RESOLVED -> replaceWithReferences(paramOrList, resolution.referenceIds());
-								case MATCHES_NOTHING -> matchNothing = true;
+								case MATCHES_NOTHING -> intermediateQueryMatchedNothing = true;
 								case NOT_RESOLVED -> {
 									// no resolution; search must continue as written
 								}
 							}
-						} else if (targetResourceTypes.size() <= MULTIPLE_TARGET_TYPE_CAP) {
+						} else if (targetResourceTypes.size() < MULTIPLE_TARGET_TYPE_CAP) {
 							/*
 							 * If the chained parameter can resolve to a few types, none of them Patient
 							 * (e.g. Observation?based-on.identifier), try each of them
@@ -254,7 +258,7 @@ public class PreResolveChainedSearchesInterceptor {
 									true);
 							switch (resolution.status()) {
 								case RESOLVED -> replaceWithReferences(paramOrList, resolution.referenceIds());
-								case MATCHES_NOTHING -> matchNothing = true;
+								case MATCHES_NOTHING -> intermediateQueryMatchedNothing = true;
 								case NOT_RESOLVED -> {
 									// no resolution; search must continue as written
 								}
@@ -263,19 +267,19 @@ public class PreResolveChainedSearchesInterceptor {
 					}
 				}
 
-				if (matchNothing) {
+				if (intermediateQueryMatchedNothing) {
 					break;
 				}
 			}
 
-			if (matchNothing) {
+			if (intermediateQueryMatchedNothing) {
 				break;
 			}
 		}
 
-		// we have to set this at the end
-		// otherwise we'll get concurrent map altering errors
-		if (matchNothing) {
+		// Set the result at the end
+		// to avoid concurrent map altering errors
+		if (intermediateQueryMatchedNothing) {
 			theParamMap.setReturnNothing();
 		}
 	}
@@ -385,7 +389,10 @@ public class PreResolveChainedSearchesInterceptor {
 			referenceIds = List.of();
 		} else if (nextRoundResourceIds.isEmpty()) {
 			// 2 & 3
-			status = theSearchIsExhaustive ? PreResolveStatus.MATCHES_NOTHING : PreResolveStatus.NOT_RESOLVED;
+			// a target may be in another partition, which this lookup doesn't search
+			status = theSearchIsExhaustive && isEmptyLookupConclusive()
+				? PreResolveStatus.MATCHES_NOTHING
+				: PreResolveStatus.NOT_RESOLVED;
 			referenceIds = List.of();
 		} else {
 			// 4
@@ -424,6 +431,16 @@ public class PreResolveChainedSearchesInterceptor {
 		// end logging
 
 		return new PreResolution(status, referenceIds);
+	}
+
+	/**
+	 * Whether a lookup that finds no target means the chain can match nothing.
+	 * The lookup searches standalone resources in the containing search's partition,
+	 * so it can miss targets in other partitions or contained ones.
+	 */
+	private boolean isEmptyLookupConclusive() {
+		return myPartitionSettings.getAllowReferencesAcrossPartitions() == PartitionSettings.CrossPartitionReferenceMode.NOT_ALLOWED
+			&& !myStorageSettings.isIndexOnContainedResources();
 	}
 
 	/**

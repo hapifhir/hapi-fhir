@@ -2,6 +2,7 @@ package ca.uhn.fhir.jpa.interceptor;
 
 import ca.uhn.fhir.interceptor.api.Hook;
 import ca.uhn.fhir.interceptor.api.Pointcut;
+import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.api.model.DaoMethodOutcome;
 import ca.uhn.fhir.jpa.dao.r5.BaseJpaR5Test;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
@@ -15,10 +16,13 @@ import ca.uhn.fhir.util.BundleBuilder;
 import ca.uhn.test.util.LogbackTestExtension;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r5.model.AuditEvent;
+import org.hl7.fhir.r5.model.Encounter;
 import org.hl7.fhir.r5.model.Enumerations;
 import org.hl7.fhir.r5.model.Observation;
 import org.hl7.fhir.r5.model.PractitionerRole;
 import org.hl7.fhir.r5.model.Reference;
+import org.hl7.fhir.r5.model.SearchParameter;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -51,6 +55,12 @@ class PreResolveChainedSearchesInterceptorTest extends BaseJpaR5Test {
 		super.before();
 		registerInterceptor(new SearchCaptureInterceptor());
 		registerInterceptor(new PerformanceTracingLoggingInterceptor());
+	}
+
+	@AfterEach
+	void resetContainedResourceIndexing() {
+		myStorageSettings.setIndexOnContainedResources(new JpaStorageSettings()
+			.isIndexOnContainedResources());
 	}
 
 	@ParameterizedTest
@@ -366,6 +376,87 @@ class PreResolveChainedSearchesInterceptorTest extends BaseJpaR5Test {
 		// Verify
 		assertThat(toUnqualifiedVersionlessIdValues(result)).containsExactlyInAnyOrderElementsOf(expectedIds);
 		assertThat(myLastSearch.get()).contains("encounter.identifier=");
+	}
+
+	/**
+	 * With contained resource indexing on, a chained search also matches contained resources.
+	 * Here the Encounter with the identifier exists only as a contained resource of the Observation.
+	 * The search must still find the Observation.
+	 * Registering {@link PreResolveChainedSearchesInterceptor} must not change the result.
+	 */
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void testSearch_withChainMatchingContainedResourceOnly_findsMatch(boolean theRegisterInterceptor) {
+		// Setup
+		myStorageSettings.setIndexOnContainedResources(true);
+		if (theRegisterInterceptor) {
+			registerInterceptor(mySvc);
+		}
+		Encounter encounter = new Encounter();
+		encounter.setId("enc");
+		encounter.addIdentifier().setSystem("http://enc").setValue("0");
+		Observation observation = new Observation();
+		observation.setId("O0");
+		observation.getContained().add(encounter);
+		observation.setEncounter(new Reference("#enc"));
+		observation.getCode().addCoding().setSystem("http://code").setCode("0");
+		myObservationDao.update(observation, mySrd);
+
+		// Test
+		SearchParameterMap map = SearchParameterMap.newSynchronous();
+		map.add(Observation.SP_ENCOUNTER, new ReferenceParam("identifier", "http://enc|0"));
+		map.add(Observation.SP_CODE, new TokenParam("http://code", "0"));
+		IBundleProvider result = myObservationDao.search(map, mySrd);
+
+		// Verify
+		assertThat(toUnqualifiedVersionlessIdValues(result)).containsExactly("Observation/O0");
+	}
+
+	/**
+	 * A chain on a reference with several target types, none of them Patient, is pre-resolved with one lookup per
+	 * type, but only below {@link PreResolveChainedSearchesInterceptor#MULTIPLE_TARGET_TYPE_CAP} types. At the cap,
+	 * the chain is left for the database to join.
+	 */
+	@ParameterizedTest
+	@ValueSource(booleans = {true, false})
+	void testSearch_withChainOnReferenceWithTargetTypesAroundCap_preResolvesOnlyBelowCap(boolean theBelowCap) {
+		// Setup
+		int targetTypeCount = theBelowCap
+			? PreResolveChainedSearchesInterceptor.MULTIPLE_TARGET_TYPE_CAP - 1
+			: PreResolveChainedSearchesInterceptor.MULTIPLE_TARGET_TYPE_CAP;
+		List<String> targetTypes = List.of("ServiceRequest", "CarePlan", "MedicationRequest", "DeviceRequest", "NutritionOrder",
+				"ImmunizationRecommendation", "Appointment", "Practitioner", "Organization", "Location")
+			.subList(0, targetTypeCount);
+		SearchParameter sp = new SearchParameter();
+		sp.addBase(Enumerations.VersionIndependentResourceTypesAll.OBSERVATION);
+		sp.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		sp.setCode("based-on-many");
+		sp.setType(Enumerations.SearchParamType.REFERENCE);
+		sp.setExpression("Observation.basedOn");
+		targetTypes.forEach(t -> sp.addTarget(Enumerations.VersionIndependentResourceTypesAll.fromCode(t)));
+		mySearchParameterDao.create(sp, mySrd);
+		mySearchParamRegistry.forceRefresh();
+
+		registerInterceptor(mySvc);
+		createResource("ServiceRequest", withId("SR0"), withIdentifier("http://order", "0"));
+		createObservation(withId("O0"), withReference("basedOn", "ServiceRequest/SR0"), withObservationCode("http://code", "0"));
+
+		// Test
+		myCaptureQueriesListener.clear();
+		SearchParameterMap map = SearchParameterMap.newSynchronous();
+		map.add("based-on-many", new ReferenceParam("identifier", "http://order|0"));
+		map.add(Observation.SP_CODE, new TokenParam("http://code", "0"));
+		IBundleProvider result = myObservationDao.search(map, mySrd);
+
+		// Verify
+		assertThat(toUnqualifiedVersionlessIdValues(result)).containsExactly("Observation/O0");
+		if (theBelowCap) {
+			assertThat(myLastSearch.get()).doesNotContain("based-on-many.identifier=");
+			assertThat(chainJoinSql()).isEmpty();
+		} else {
+			assertThat(myLastSearch.get()).contains("based-on-many.identifier=");
+			assertThat(chainJoinSql()).isNotEmpty();
+		}
 	}
 
 	/**
