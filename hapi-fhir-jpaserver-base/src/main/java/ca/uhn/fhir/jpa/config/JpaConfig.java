@@ -362,8 +362,12 @@ public class JpaConfig {
 			PartitionSettings thePartitionSettings,
 			JpaStorageSettings theStorageSettings) {
 		return new PreResolveChainedSearchesInterceptor(
-			theContext, theInterceptorService, theSearchParamRegistry, theDaoRegistry,
-			thePartitionSettings, theStorageSettings);
+				theContext,
+				theInterceptorService,
+				theSearchParamRegistry,
+				theDaoRegistry,
+				thePartitionSettings,
+				theStorageSettings);
 	}
 
 	@Lazy

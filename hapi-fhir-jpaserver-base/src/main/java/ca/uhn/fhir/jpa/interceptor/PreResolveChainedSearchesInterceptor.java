@@ -391,8 +391,8 @@ public class PreResolveChainedSearchesInterceptor {
 			// 2 & 3
 			// a target may be in another partition, which this lookup doesn't search
 			status = theSearchIsExhaustive && isEmptyLookupConclusive()
-				? PreResolveStatus.MATCHES_NOTHING
-				: PreResolveStatus.NOT_RESOLVED;
+					? PreResolveStatus.MATCHES_NOTHING
+					: PreResolveStatus.NOT_RESOLVED;
 			referenceIds = List.of();
 		} else {
 			// 4
@@ -439,8 +439,9 @@ public class PreResolveChainedSearchesInterceptor {
 	 * so it can miss targets in other partitions or contained ones.
 	 */
 	private boolean isEmptyLookupConclusive() {
-		return myPartitionSettings.getAllowReferencesAcrossPartitions() == PartitionSettings.CrossPartitionReferenceMode.NOT_ALLOWED
-			&& !myStorageSettings.isIndexOnContainedResources();
+		return myPartitionSettings.getAllowReferencesAcrossPartitions()
+						== PartitionSettings.CrossPartitionReferenceMode.NOT_ALLOWED
+				&& !myStorageSettings.isIndexOnContainedResources();
 	}
 
 	/**

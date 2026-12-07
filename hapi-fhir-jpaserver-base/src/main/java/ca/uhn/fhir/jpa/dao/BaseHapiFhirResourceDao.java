@@ -2516,10 +2516,12 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 					 * the actual search
 					 */
 					SearchParameterMap searchParamMapClone = theParams.clone();
-					myStorageInterceptorHooks.callStoragePresearchExecuted(search, searchParamMapClone, theRequest, partition);
+					myStorageInterceptorHooks.callStoragePresearchExecuted(
+							search, searchParamMapClone, theRequest, partition);
 
 					if (isNull(searchParamMapClone.getLoadSynchronousUpTo())) {
-						searchParamMapClone.setLoadSynchronousUpTo(myStorageSettings.getInternalSynchronousSearchSize());
+						searchParamMapClone.setLoadSynchronousUpTo(
+								myStorageSettings.getInternalSynchronousSearchSize());
 					}
 
 					ISearchBuilder<JpaPid> builder =
