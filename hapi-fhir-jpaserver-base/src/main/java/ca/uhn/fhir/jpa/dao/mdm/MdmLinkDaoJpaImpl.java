@@ -74,6 +74,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
@@ -331,8 +332,18 @@ public class MdmLinkDaoJpaImpl implements IMdmLinkDao<JpaPid, MdmLink> {
 		}
 		if (!CollectionUtils.isEmpty(theParams.getPartitionIds())) {
 			Expression<Integer> exp = from.get(PARTITION_ID_NAME).get(PARTITION_ID_NAME);
-			Predicate linkSourcePredicate = exp.in(theParams.getPartitionIds());
-			andPredicates.add(linkSourcePredicate);
+			List<Integer> partitionIds = theParams.getPartitionIds();
+			boolean includesDefaultPartition = partitionIds.stream().anyMatch(Objects::isNull);
+			List<Integer> nonNullPartitionIds =
+					partitionIds.stream().filter(Objects::nonNull).toList();
+			List<Predicate> partitionPredicates = new ArrayList<>();
+			if (!nonNullPartitionIds.isEmpty()) {
+				partitionPredicates.add(exp.in(nonNullPartitionIds));
+			}
+			if (includesDefaultPartition) {
+				partitionPredicates.add(exp.isNull());
+			}
+			andPredicates.add(criteriaBuilder.or(partitionPredicates.toArray(new Predicate[0])));
 		}
 
 		if (theParams.getResourceType() != null) {
@@ -394,12 +405,15 @@ public class MdmLinkDaoJpaImpl implements IMdmLinkDao<JpaPid, MdmLink> {
 			MdmHistorySearchParameters theMdmHistorySearchParameters) {
 		final AuditQueryCreator auditQueryCreator = myAuditReader.createQuery();
 
+		final RequestPartitionId requestPartitionId = Objects.requireNonNullElseGet(
+				theMdmHistorySearchParameters.getRequestPartitionId(), RequestPartitionId::allPartitions);
+
 		try {
 			final AuditCriterion goldenResourceIdCriterion = buildAuditCriterionOrNull(
-					theMdmHistorySearchParameters.getGoldenResourceIds(), GOLDEN_RESOURCE_PID_NAME);
+					requestPartitionId, theMdmHistorySearchParameters.getGoldenResourceIds(), GOLDEN_RESOURCE_PID_NAME);
 
-			final AuditCriterion resourceIdCriterion =
-					buildAuditCriterionOrNull(theMdmHistorySearchParameters.getSourceIds(), SOURCE_PID_NAME);
+			final AuditCriterion resourceIdCriterion = buildAuditCriterionOrNull(
+					requestPartitionId, theMdmHistorySearchParameters.getSourceIds(), SOURCE_PID_NAME);
 
 			final AuditCriterion goldenResourceAndOrResourceIdCriterion;
 
@@ -454,10 +468,11 @@ public class MdmLinkDaoJpaImpl implements IMdmLinkDao<JpaPid, MdmLink> {
 	}
 
 	@Nonnull
-	private List<Long> convertToLongIds(List<IIdType> theMdmHistorySearchParameters) {
+	private List<Long> convertToLongIds(
+			RequestPartitionId theRequestPartitionId, List<IIdType> theMdmHistorySearchParameters) {
 		return myIdHelperService
 				.resolveResourceIdentities(
-						RequestPartitionId.allPartitions(),
+						theRequestPartitionId,
 						theMdmHistorySearchParameters,
 						ResolveIdentityMode.includeDeleted().cacheOk())
 				.values()
@@ -467,8 +482,10 @@ public class MdmLinkDaoJpaImpl implements IMdmLinkDao<JpaPid, MdmLink> {
 	}
 
 	private AuditCriterion buildAuditCriterionOrNull(
-			List<IIdType> theMdmHistorySearchParameterIds, String theProperty) {
-		List<Long> longIds = convertToLongIds(theMdmHistorySearchParameterIds);
+			RequestPartitionId theRequestPartitionId,
+			List<IIdType> theMdmHistorySearchParameterIds,
+			String theProperty) {
+		List<Long> longIds = convertToLongIds(theRequestPartitionId, theMdmHistorySearchParameterIds);
 		return longIds.isEmpty() ? null : AuditEntity.property(theProperty).in(longIds);
 	}
 
