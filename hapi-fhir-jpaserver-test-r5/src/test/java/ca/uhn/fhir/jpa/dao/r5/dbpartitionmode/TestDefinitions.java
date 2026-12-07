@@ -2274,7 +2274,7 @@ abstract class TestDefinitions implements ITestDataBuilder {
 		// Test
 		int started;
 		try {
-			started = myTermValueSetPreExpansionScheduler.startPreExpansionJobsForNotExpandedValueSets();
+			started = myTermValueSetPreExpansionScheduler.startPreExpansionJobs();
 			myBatch2JobHelper.awaitAllJobsOfJobDefinitionIdToComplete(JOB_ID_PRE_EXPAND_VALUESET);
 		} finally {
 			myInterceptorService.unregisterAllAnonymousInterceptors();

@@ -69,7 +69,7 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 		JpaStorageSettings defaults = new JpaStorageSettings();
 		myStorageSettings.setPreExpandValueSets(defaults.isPreExpandValueSets());
 		myStorageSettings.setEnableTaskPreExpandValueSets(true);
-		myScheduler.setMaxJobsNotEndedForUnitTest(TermValueSetPreExpansionScheduler.MAX_JOBS_NOT_ENDED);
+		myScheduler.setMaxRunningJobsForUnitTest(TermValueSetPreExpansionScheduler.MAX_RUNNING_JOBS);
 		myBatch2JobHelper.enableMaintenanceRunner(true);
 	}
 
@@ -92,9 +92,9 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 		int jobCountBefore = preExpansionJobs().size();
 
 		// When a pass runs, and runs again once its job has ended
-		int started = myScheduler.startPreExpansionJobsForNotExpandedValueSets();
+		int started = myScheduler.startPreExpansionJobs();
 		myBatch2JobHelper.awaitNoJobsRunning();
-		int startedBySecondPass = myScheduler.startPreExpansionJobsForNotExpandedValueSets();
+		int startedBySecondPass = myScheduler.startPreExpansionJobs();
 
 		// Then the first pass starts one job, which stores B, and the second starts none
 		assertThat(started).isEqualTo(1);
@@ -119,7 +119,7 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 			.isEqualTo(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED);
 
 		// When a pass runs
-		int started = myScheduler.startPreExpansionJobsForNotExpandedValueSets();
+		int started = myScheduler.startPreExpansionJobs();
 		myBatch2JobHelper.awaitNoJobsRunning();
 
 		// Then the ValueSet is expanded with A and its error is cleared
@@ -144,7 +144,7 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 		int jobCountBefore = preExpansionJobs().size();
 
 		// When a pass runs
-		int started = myScheduler.startPreExpansionJobsForNotExpandedValueSets();
+		int started = myScheduler.startPreExpansionJobs();
 
 		// Then it starts no job and the ValueSet stays failed
 		assertThat(started).isZero();
@@ -157,7 +157,7 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 	 * Two versions of one ValueSet URL, so that a job for one version is not taken for a job for the other.
 	 */
 	@Test
-	void startPreExpansionJobs_oneVersionHasAJobNotEnded_startsAJobOnlyForTheOtherVersion() {
+	void startPreExpansionJobs_oneVersionHasAJobRunning_startsAJobOnlyForTheOtherVersion() {
 		myStorageSettings.setPreExpandValueSets(true);
 		myCodeSystemDao.create(newCodeSystemHolding(CS_URL, "A"), mySrd);
 		myBatch2JobHelper.awaitNoJobsRunning();
@@ -171,7 +171,7 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 		assertThat(preExpansionJobs()).hasSize(1);
 
 		// When a pass runs
-		int started = myScheduler.startPreExpansionJobsForNotExpandedValueSets();
+		int started = myScheduler.startPreExpansionJobs();
 
 		// Then it starts a job for version 1 only
 		assertThat(started).isEqualTo(1);
@@ -189,7 +189,7 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 	@Test
 	void startPreExpansionJobs_moreValueSetsThanTheMaximum_startsTheMaximumOldestFirst() {
 		myStorageSettings.setPreExpandValueSets(true);
-		myScheduler.setMaxJobsNotEndedForUnitTest(2);
+		myScheduler.setMaxRunningJobsForUnitTest(2);
 		myCodeSystemDao.create(newCodeSystemHolding(CS_URL, "A"), mySrd);
 		myBatch2JobHelper.awaitNoJobsRunning();
 
@@ -202,12 +202,12 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 		myStorageSettings.setEnableTaskPreExpandValueSets(true);
 
 		// When a pass runs, and runs again once its jobs have ended
-		int started = myScheduler.startPreExpansionJobsForNotExpandedValueSets();
+		int started = myScheduler.startPreExpansionJobs();
 		List<String> urlsStartedFirst = preExpansionJobs().stream()
 			.map(job -> job.getParameters(PreExpandValueSetParameters.class).getUrl())
 			.toList();
 		myBatch2JobHelper.awaitNoJobsRunning();
-		int startedBySecondPass = myScheduler.startPreExpansionJobsForNotExpandedValueSets();
+		int startedBySecondPass = myScheduler.startPreExpansionJobs();
 		myBatch2JobHelper.awaitNoJobsRunning();
 
 		// Then the first pass starts jobs for the two oldest, and the second for the last
@@ -225,9 +225,9 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 	 * the jobs end, so that pass starts none beyond the maximum.
 	 */
 	@Test
-	void startPreExpansionJobs_jobsOfAnEarlierPassNotEnded_startsOnlyUpToTheMaximumNotEnded() {
+	void startPreExpansionJobs_jobsOfAnEarlierPassStillRunning_startsOnlyUpToTheMaximumRunning() {
 		myStorageSettings.setPreExpandValueSets(true);
-		myScheduler.setMaxJobsNotEndedForUnitTest(2);
+		myScheduler.setMaxRunningJobsForUnitTest(2);
 		myCodeSystemDao.create(newCodeSystemHolding(CS_URL, "A"), mySrd);
 		myBatch2JobHelper.awaitNoJobsRunning();
 
@@ -241,11 +241,11 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 
 		// When a pass runs, runs again while its jobs have not ended, and runs a third time once they have
 		myBatch2JobHelper.enableMaintenanceRunner(false);
-		int startedByFirstPass = myScheduler.startPreExpansionJobsForNotExpandedValueSets();
-		int startedBySecondPass = myScheduler.startPreExpansionJobsForNotExpandedValueSets();
+		int startedByFirstPass = myScheduler.startPreExpansionJobs();
+		int startedBySecondPass = myScheduler.startPreExpansionJobs();
 		myBatch2JobHelper.enableMaintenanceRunner(true);
 		myBatch2JobHelper.awaitNoJobsRunning();
-		int startedByThirdPass = myScheduler.startPreExpansionJobsForNotExpandedValueSets();
+		int startedByThirdPass = myScheduler.startPreExpansionJobs();
 		myBatch2JobHelper.awaitNoJobsRunning();
 
 		// Then the second pass starts none, and the third starts the last
@@ -289,7 +289,7 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 		assertThat(findTermValueSet(VS_URL, stagingVersion).isStagingVersion()).isTrue();
 
 		// When a pass runs
-		int started = myScheduler.startPreExpansionJobsForNotExpandedValueSets();
+		int started = myScheduler.startPreExpansionJobs();
 
 		// Then it starts one job, for the live ValueSet
 		assertThat(started).isEqualTo(1);
@@ -314,7 +314,7 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 
 		// When a pass runs
 		try {
-			myScheduler.startPreExpansionJobsForNotExpandedValueSets();
+			myScheduler.startPreExpansionJobs();
 		} finally {
 			myInterceptorRegistry.unregisterAllAnonymousInterceptors();
 		}
@@ -336,7 +336,7 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL, null), mySrd);
 
 		// When a pass runs
-		int started = myScheduler.startPreExpansionJobsForNotExpandedValueSets();
+		int started = myScheduler.startPreExpansionJobs();
 
 		// Then it starts no job
 		assertThat(started).isZero();
@@ -353,7 +353,7 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 		givenValueSetResetByACodeSystemUpdate();
 
 		// When a pass runs
-		int started = myScheduler.startPreExpansionJobsForNotExpandedValueSets();
+		int started = myScheduler.startPreExpansionJobs();
 
 		// Then it starts a job
 		assertThat(started).isEqualTo(1);
@@ -366,18 +366,18 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 				ImportCustomTerminologyJobAppCtx.JOB_ID_IMPORT_CUSTOM_TERMINOLOGY,
 				Batch2JobDefinitionConstants.INSTALL_PACKAGE
 			})
-	void startPreExpansionJobs_terminologyImportOrPackageInstallJobNotEnded_startsNoJob(String theJobDefinitionId) {
+	void startPreExpansionJobs_terminologyImportOrPackageInstallJobRunning_startsNoJob(String theJobDefinitionId) {
 		myStorageSettings.setPreExpandValueSets(true);
 
 		// Given a ValueSet that needs a job, and a terminology import or package install job not ended
 		givenValueSetStoredWithoutAJob();
 		myBatch2JobHelper.enableMaintenanceRunner(false);
-		String jobId = storeJobNotEnded(theJobDefinitionId);
+		String jobId = storeQueuedJob(theJobDefinitionId);
 
 		// When a pass runs
 		int started;
 		try {
-			started = myScheduler.startPreExpansionJobsForNotExpandedValueSets();
+			started = myScheduler.startPreExpansionJobs();
 		} finally {
 			runInTransaction(() -> myJobPersistence.deleteInstanceAndChunks(jobId));
 		}
@@ -405,7 +405,7 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 		myStorageSettings.setEnableTaskPreExpandValueSets(true);
 	}
 
-	private String storeJobNotEnded(String theJobDefinitionId) {
+	private String storeQueuedJob(String theJobDefinitionId) {
 		JobInstance instance = new JobInstance();
 		instance.setJobDefinitionId(theJobDefinitionId);
 		instance.setJobDefinitionVersion(1);

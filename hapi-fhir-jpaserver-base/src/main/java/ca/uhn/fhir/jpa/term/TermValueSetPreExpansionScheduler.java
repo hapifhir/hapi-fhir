@@ -66,12 +66,12 @@ import static org.apache.commons.lang3.StringUtils.defaultIfBlank;
  */
 // Created by Claude Opus 5.5
 public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
-	public static final int MAX_JOBS_NOT_ENDED = 50;
+	public static final int MAX_RUNNING_JOBS = 50;
 
 	private static final Logger ourLog = LoggerFactory.getLogger(TermValueSetPreExpansionScheduler.class);
 	private static final long PASS_INTERVAL_MILLIS = 10 * DateUtils.MILLIS_PER_SECOND;
 	private static final int PAGE_SIZE = 100;
-	private static final List<String> TERMINOLOGY_CHANGING_JOB_IDS = List.of(
+	private static final List<String> TERMINOLOGY_JOB_IDS = List.of(
 			ImportCustomTerminologyJobAppCtx.JOB_ID_IMPORT_CUSTOM_TERMINOLOGY,
 			ImportLoincJobAppCtx.JOB_ID_IMPORT_TERM_LOINC,
 			ImportSnomedCtJobAppCtx.JOB_ID_IMPORT_TERM_SNOMED_CT,
@@ -84,7 +84,7 @@ public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
 	private final ITermValueSetDao myTermValueSetDao;
 	private final IJobCoordinator myJobCoordinator;
 	private final IHapiTransactionService myTxService;
-	private int myMaxJobsNotEnded = MAX_JOBS_NOT_ENDED;
+	private int myMaxRunningJobs = MAX_RUNNING_JOBS;
 
 	public TermValueSetPreExpansionScheduler(
 			@Nonnull JpaStorageSettings theStorageSettings,
@@ -101,36 +101,38 @@ public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
 
 	/**
 	 * Starts a pre-expansion job, on the ValueSet's partition, for each
-	 * {@link TermValueSetPreExpansionStatusEnum#NOT_EXPANDED NOT_EXPANDED} ValueSet that has no job that has not
-	 * ended, oldest first, until {@link #MAX_JOBS_NOT_ENDED} pre-expansion jobs, however started, have not ended.
-	 * Starts none unless pre-expansion and its task are enabled, nor while a terminology upload or asynchronous
-	 * package install job is running. A job that cannot be started is logged and left for the next pass.
+	 * {@link TermValueSetPreExpansionStatusEnum#NOT_EXPANDED NOT_EXPANDED} ValueSet that has no pre-expansion job
+	 * queued or running, oldest first, until {@link #MAX_RUNNING_JOBS} pre-expansion jobs, however started, are
+	 * queued or running. Starts none unless pre-expansion and its task are enabled, nor while a terminology upload or
+	 * asynchronous package install job is queued or running. A job that cannot be started is logged and left for the
+	 * next pass.
 	 *
 	 * @return the number of jobs started
 	 */
-	public int startPreExpansionJobsForNotExpandedValueSets() {
+	public int startPreExpansionJobs() {
 		if (!myStorageSettings.isPreExpandValueSets() || !myStorageSettings.isEnableTaskPreExpandValueSets()) {
 			return 0;
 		}
 		if (!hasNotExpandedValueSet()) {
 			return 0;
 		}
-		String terminologyChangingJob = findTerminologyChangingJobNotEnded();
-		if (terminologyChangingJob != null) {
-			ourLog.debug("Not starting pre-expansion jobs yet, because a {} job has not ended", terminologyChangingJob);
+		if (isTerminologyJobRunning()) {
 			return 0;
 		}
 
-		List<UrlAndVersion> jobsNotEnded = findValueSetsOfPreExpansionJobsNotEnded();
-		int jobsToStart = myMaxJobsNotEnded - jobsNotEnded.size();
+		List<UrlAndVersion> runningPreExpansionJobs = findRunningPreExpansionJobs();
+		int jobsToStart = myMaxRunningJobs - runningPreExpansionJobs.size();
 		if (jobsToStart <= 0) {
-			ourLog.debug("Not starting pre-expansion jobs yet, because {} have not ended", jobsNotEnded.size());
+			ourLog.debug(
+					"Not starting pre-expansion jobs yet, because {} are queued or running",
+					runningPreExpansionJobs.size());
 			return 0;
 		}
 
 		int started = 0;
-		for (PreExpansionTarget target : findValueSetsToPreExpand(new HashSet<>(jobsNotEnded), jobsToStart)) {
-			if (startPreExpansionJob(target)) {
+		for (ValueSetToPreExpand valueSet :
+				findValueSetsToPreExpand(new HashSet<>(runningPreExpansionJobs), jobsToStart)) {
+			if (startPreExpansionJob(valueSet)) {
 				started++;
 			}
 		}
@@ -148,25 +150,26 @@ public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
 	}
 
 	/**
-	 * @return the definition ID of a terminology upload or asynchronous package install job that has not ended, or
-	 * {@literal null} if there is none, so that no job is started for a ValueSet that the job is still resetting
+	 * @return whether a terminology upload or asynchronous package install job is queued or running, so that no job is
+	 * started for a ValueSet that the upload or install is still resetting
 	 */
-	@Nullable
-	private String findTerminologyChangingJobNotEnded() {
-		for (String jobDefinitionId : TERMINOLOGY_CHANGING_JOB_IDS) {
+	private boolean isTerminologyJobRunning() {
+		for (String jobDefinitionId : TERMINOLOGY_JOB_IDS) {
 			if (!myJobCoordinator
 					.getInstancesbyJobDefinitionIdAndEndedStatus(jobDefinitionId, false, 1, 0)
 					.isEmpty()) {
-				return jobDefinitionId;
+				ourLog.debug(
+						"Not starting pre-expansion jobs yet, because a {} job is queued or running", jobDefinitionId);
+				return true;
 			}
 		}
-		return null;
+		return false;
 	}
 
 	/**
-	 * @return the ValueSet of each pre-expansion job that has not ended, once per job
+	 * @return the ValueSet of each pre-expansion job that is queued or running, once per job
 	 */
-	private List<UrlAndVersion> findValueSetsOfPreExpansionJobsNotEnded() {
+	private List<UrlAndVersion> findRunningPreExpansionJobs() {
 		List<UrlAndVersion> retVal = new ArrayList<>();
 		for (int pageIndex = 0; ; pageIndex++) {
 			List<JobInstance> instances = myJobCoordinator.getInstancesbyJobDefinitionIdAndEndedStatus(
@@ -182,9 +185,9 @@ public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
 		}
 	}
 
-	private List<PreExpansionTarget> findValueSetsToPreExpand(Set<UrlAndVersion> theValueSetsToSkip, int theLimit) {
+	private List<ValueSetToPreExpand> findValueSetsToPreExpand(Set<UrlAndVersion> theValueSetsToSkip, int theLimit) {
 		return myTxService.withSystemRequestOnDefaultPartition().readOnly().execute(() -> {
-			List<PreExpansionTarget> retVal = new ArrayList<>();
+			List<ValueSetToPreExpand> retVal = new ArrayList<>();
 			Slice<TermValueSet> page;
 			int pageIndex = 0;
 			do {
@@ -195,7 +198,7 @@ public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
 						return retVal;
 					}
 					if (!theValueSetsToSkip.contains(UrlAndVersion.of(valueSet.getUrl(), valueSet.getVersion()))) {
-						retVal.add(new PreExpansionTarget(
+						retVal.add(new ValueSetToPreExpand(
 								valueSet.getResource()
 										.getIdDt()
 										.toUnqualifiedVersionless()
@@ -214,9 +217,9 @@ public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
 	/**
 	 * Starts the job the way storing the ValueSet does, by ID and with a system request on the ValueSet's partition.
 	 */
-	private boolean startPreExpansionJob(PreExpansionTarget theTarget) {
+	private boolean startPreExpansionJob(ValueSetToPreExpand theValueSet) {
 		PreExpandValueSetParameters parameters = new PreExpandValueSetParameters();
-		parameters.setId(theTarget.resourceId());
+		parameters.setId(theValueSet.resourceId());
 
 		JobInstanceStartRequest startRequest = new JobInstanceStartRequest();
 		startRequest.setJobDefinitionId(PreExpandValueSetJobAppCtx.JOB_ID_PRE_EXPAND_VALUESET);
@@ -224,43 +227,43 @@ public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
 
 		ourLog.info(
 				"Submitting pre-expansion job for ValueSet[url={}, version={}], which is not pre-expanded",
-				theTarget.url(),
-				theTarget.version());
+				theValueSet.url(),
+				theValueSet.version());
 		try {
 			myJobCoordinator.startInstance(
-					SystemRequestDetails.forRequestPartitionId(theTarget.partitionId()), startRequest);
+					SystemRequestDetails.forRequestPartitionId(theValueSet.partitionId()), startRequest);
 			return true;
 		} catch (RuntimeException e) {
 			// One ValueSet must not keep the others from being pre-expanded. The next pass tries it again.
 			ourLog.atWarn()
 					.setMessage("Failed to start the pre-expansion job for ValueSet[url={}, version={}]")
-					.addArgument(theTarget.url())
-					.addArgument(theTarget.version())
+					.addArgument(theValueSet.url())
+					.addArgument(theValueSet.version())
 					.setCause(e)
 					.log();
 			return false;
 		}
 	}
 
-	void setMaxJobsNotEndedForUnitTest(int theMaxJobsNotEnded) {
-		myMaxJobsNotEnded = theMaxJobsNotEnded;
+	void setMaxRunningJobsForUnitTest(int theMaxRunningJobs) {
+		myMaxRunningJobs = theMaxRunningJobs;
 	}
 
 	@Override
 	public void scheduleJobs(ISchedulerService theSchedulerService) {
 		ScheduledJobDefinition jobDefinition = new ScheduledJobDefinition();
-		jobDefinition.setId(PreExpandNotExpandedValueSetsJob.class.getName());
-		jobDefinition.setJobClass(PreExpandNotExpandedValueSetsJob.class);
+		jobDefinition.setId(Job.class.getName());
+		jobDefinition.setJobClass(Job.class);
 		theSchedulerService.scheduleClusteredJob(PASS_INTERVAL_MILLIS, jobDefinition);
 	}
 
-	public static class PreExpandNotExpandedValueSetsJob implements HapiJob {
+	public static class Job implements HapiJob {
 		@Autowired
 		private TermValueSetPreExpansionScheduler myScheduler;
 
 		@Override
 		public void execute(@Nullable JobExecutionContext theContext) {
-			myScheduler.startPreExpansionJobsForNotExpandedValueSets();
+			myScheduler.startPreExpansionJobs();
 		}
 	}
 
@@ -270,6 +273,6 @@ public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
 		}
 	}
 
-	private record PreExpansionTarget(
+	private record ValueSetToPreExpand(
 			String resourceId, String url, @Nullable String version, RequestPartitionId partitionId) {}
 }
