@@ -850,9 +850,9 @@ public class TermValueSetStorageSvcImplTest extends BaseJpaR5Test {
 	}
 
 	/**
-	 * A CodeSystem store can load a staging version to clear it just before the activation of that staging version
-	 * renames it to the live version, then wait for the activation to commit. Clearing it must not write the staging
-	 * version back over the live one.
+	 * Storing a CodeSystem can load a staging version to reset it, then wait while activateStagingVersion makes that
+	 * staging version the active version and commits. The reset must not then write the staging version back over the
+	 * active version.
 	 */
 	// Created by Claude Opus 5.5
 	@Test
@@ -889,9 +889,9 @@ public class TermValueSetStorageSvcImplTest extends BaseJpaR5Test {
 	}
 
 	/**
-	 * A CodeSystem store can load a staging version to clear it just before another transaction deletes it, such as
-	 * the error handler of a failed pre-expansion or the second transaction of an activation, then wait for that
-	 * transaction to commit. The store must then skip the row instead of failing.
+	 * Storing a CodeSystem can load a staging version to reset it, then wait while another transaction deletes it and
+	 * commits, such as the error handler of a failed pre-expansion or the second transaction of
+	 * activateStagingVersion. The reset must then skip the row instead of failing.
 	 */
 	// Created by Claude Opus 5.5
 	@Test
@@ -925,8 +925,8 @@ public class TermValueSetStorageSvcImplTest extends BaseJpaR5Test {
 	}
 
 	/**
-	 * A pre-expansion can load its staging version to add concepts just before a CodeSystem store clears it, then
-	 * wait for the store to commit. Updating its statistics must not mark it in progress again.
+	 * A pre-expansion can load its staging version to add concepts, then wait while storing a CodeSystem resets it
+	 * and commits. Updating its statistics must not mark it in progress again.
 	 */
 	// Created by Claude Opus 5.5
 	@Test
@@ -961,9 +961,9 @@ public class TermValueSetStorageSvcImplTest extends BaseJpaR5Test {
 	}
 
 	/**
-	 * A pre-expansion can activate its staging version while a CodeSystem store that has cleared it is still to
-	 * commit. The activation must see that it was cleared, and drop it instead of activating an expansion whose
-	 * concepts were deleted.
+	 * A pre-expansion can activate its staging version while the transaction storing a CodeSystem has reset it but
+	 * not yet committed. activateStagingVersion must wait for that commit, see the reset, and delete the staging
+	 * version instead of activating an expansion whose concepts were deleted.
 	 */
 	// Created by Claude Opus 5.5
 	@Test
@@ -999,8 +999,8 @@ public class TermValueSetStorageSvcImplTest extends BaseJpaR5Test {
 	}
 
 	/**
-	 * Activation locks the staging version and then the live one. Storing the ValueSet deletes both, and must take them
-	 * in the same order, or each waits for the other.
+	 * activateStagingVersion locks the staging version and then the active version. Storing the ValueSet deletes both,
+	 * and must lock them in the same order, or each waits for the other.
 	 */
 	// Created by Claude Opus 5.5
 	@Test
