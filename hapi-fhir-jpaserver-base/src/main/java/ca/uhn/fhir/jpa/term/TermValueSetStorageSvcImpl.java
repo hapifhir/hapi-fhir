@@ -853,7 +853,7 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 			return false;
 		}
 
-		// Locked, so that an activation cannot rename the row between this read and the write
+		// Locked, so that activateStagingVersion cannot change the row's version between this read and the write
 		Optional<TermValueSet> valueSetOpt = fetchAndLockTermValueSetOpt(theUrl, theVersion);
 		if (valueSetOpt.isEmpty()) {
 			return false;

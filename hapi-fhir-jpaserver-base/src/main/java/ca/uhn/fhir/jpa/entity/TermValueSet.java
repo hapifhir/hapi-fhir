@@ -207,7 +207,8 @@ public class TermValueSet extends BasePartitionable implements Serializable {
 	 * @since 9.2.0
 	 */
 	public boolean isStagingVersion() {
-		// Activation keeps the intended version, so the live row has one too; only a staging row's version differs
+		// The active version keeps its intended version after activateStagingVersion, so only a staging version has a
+		// version that differs from it
 		return myIntendedVersionId != null && myVersion != null && !myVersion.equals(myIntendedVersionId);
 	}
 
