@@ -23,31 +23,36 @@ import org.hl7.fhir.common.hapi.validation.support.SnapshotGeneratingValidationS
 import org.hl7.fhir.common.hapi.validation.support.ValidationSupportUtils;
 import org.hl7.fhir.exceptions.FHIRException;
 import org.hl7.fhir.instance.model.api.IBaseResource;
-import org.hl7.fhir.r5.context.ExpansionOptions;
-import org.hl7.fhir.r5.context.IContextResourceLoader;
-import org.hl7.fhir.r5.context.IOIDServices;
-import org.hl7.fhir.r5.context.IWorkerContext;
-import org.hl7.fhir.r5.context.IWorkerContextManager;
-import org.hl7.fhir.r5.fhirpath.FHIRPathEngine;
-import org.hl7.fhir.r5.model.CodeSystem;
-import org.hl7.fhir.r5.model.CodeableConcept;
-import org.hl7.fhir.r5.model.Coding;
-import org.hl7.fhir.r5.model.ElementDefinition;
-import org.hl7.fhir.r5.model.OperationOutcome;
-import org.hl7.fhir.r5.model.PackageInformation;
-import org.hl7.fhir.r5.model.Parameters;
-import org.hl7.fhir.r5.model.Resource;
-import org.hl7.fhir.r5.model.StringType;
-import org.hl7.fhir.r5.model.StructureDefinition;
-import org.hl7.fhir.r5.model.ValueSet;
-import org.hl7.fhir.r5.profilemodel.PEBuilder;
-import org.hl7.fhir.r5.terminologies.client.TerminologyClientManager;
-import org.hl7.fhir.r5.terminologies.expansion.ValueSetExpansionOutcome;
-import org.hl7.fhir.r5.terminologies.utilities.CodingValidationRequest;
-import org.hl7.fhir.r5.terminologies.utilities.TerminologyServiceErrorClass;
-import org.hl7.fhir.r5.terminologies.utilities.ValidationResult;
-import org.hl7.fhir.r5.utils.validation.IResourceValidator;
-import org.hl7.fhir.r5.utils.validation.ValidationContextCarrier;
+import org.hl7.fhir.model.IModelContext;
+import org.hl7.fhir.model.ModelContext;
+import org.hl7.fhir.model.core.CodeSystem;
+import org.hl7.fhir.model.core.CodeableConcept;
+import org.hl7.fhir.model.core.Coding;
+import org.hl7.fhir.model.core.ConceptMap;
+import org.hl7.fhir.model.core.ElementDefinition;
+import org.hl7.fhir.model.core.OperationOutcome;
+import org.hl7.fhir.model.core.PackageInformation;
+import org.hl7.fhir.model.core.Parameters;
+import org.hl7.fhir.model.core.Resource;
+import org.hl7.fhir.model.core.StringType;
+import org.hl7.fhir.model.core.StructureDefinition;
+import org.hl7.fhir.model.core.ValueSet;
+import org.hl7.fhir.model.core.VersionResolutionRules;
+import org.hl7.fhir.model.utilities.TerminologyServiceErrorClass;
+import org.hl7.fhir.services.context.IContextResourceLoaderN;
+import org.hl7.fhir.services.context.IOIDServices;
+import org.hl7.fhir.services.context.IWorkerContext;
+import org.hl7.fhir.services.context.IWorkerContextManager;
+import org.hl7.fhir.services.fhirpath.FHIRPathEngine;
+import org.hl7.fhir.services.profilemodel.PEBuilder;
+import org.hl7.fhir.services.terminology.CodingValidationRequest;
+import org.hl7.fhir.services.terminology.ExpansionOptions;
+import org.hl7.fhir.services.terminology.ITerminologyClientManager;
+import org.hl7.fhir.services.terminology.SystemSupportInformation;
+import org.hl7.fhir.services.terminology.ValidationContextCarrier;
+import org.hl7.fhir.services.terminology.ValidationResult;
+import org.hl7.fhir.services.terminology.ValueSetExpansionOutcome;
+import org.hl7.fhir.services.validation.IResourceValidator;
 import org.hl7.fhir.utilities.TimeTracker;
 import org.hl7.fhir.utilities.i18n.I18nBase;
 import org.hl7.fhir.utilities.i18n.I18nConstants;
@@ -80,7 +85,7 @@ import static org.apache.commons.lang3.StringUtils.isNotBlank;
  * HAPI uses a bunch of utility classes from corelib (org.hl7.fhir.core). These include the
  * {@link org.hl7.fhir.validation.instance.InstanceValidator} (FHIR resource validator),
  * {@link FHIRPathEngine} (FHIRPath engine), and
- * {@link org.hl7.fhir.r5.conformance.profile.ProfileUtilities} (used for snapshot generation).
+ * {@link org.hl7.fhir.services.conformance.profile.ProfileUtilities} (used for snapshot generation).
  * These tools use the {@link IWorkerContext} interface as their way of requesting
  * StructureDefinitions, concept lookups/validations, and other infrastructural things that
  * get supplied by the runtime environment.
@@ -299,7 +304,7 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 			 * generate useful error messages for the user.
 			 */
 			retVal = allStructureDefinitions.stream()
-					.map(myVersionCanonicalizer::structureDefinitionToCanonical)
+					.map(t -> (StructureDefinition) myVersionCanonicalizer.resourceToValidatorModel(t))
 					.collect(Collectors.toList());
 			myAllStructures = retVal;
 
@@ -427,7 +432,7 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 	public ValueSetExpansionOutcome expandVS(ValueSet source, boolean cacheOk, boolean Hierarchical) {
 		IBaseResource convertedSource;
 		try {
-			convertedSource = myVersionCanonicalizer.valueSetFromValidatorCanonical(source);
+			convertedSource = myVersionCanonicalizer.resourceFromValidatorModel(source);
 		} catch (FHIRException e) {
 			throw new InternalErrorException(Msg.code(661) + e);
 		}
@@ -437,7 +442,7 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 		ValueSet convertedResult = null;
 		if (expanded.getValueSet() != null) {
 			try {
-				convertedResult = myVersionCanonicalizer.valueSetToValidatorCanonical(expanded.getValueSet());
+				convertedResult = (ValueSet) myVersionCanonicalizer.resourceToValidatorModel(expanded.getValueSet());
 			} catch (FHIRException e) {
 				throw new InternalErrorException(Msg.code(662) + e);
 			}
@@ -470,8 +475,8 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 			ElementDefinition.ElementDefinitionBindingComponent binding,
 			boolean cacheOk,
 			boolean Hierarchical) {
-		ValueSet valueSet = fetchResource(
-				ValueSet.class, binding.getValueSet(), IWorkerContext.VersionResolutionRules.defaultRule(), null, src);
+		ValueSet valueSet =
+				fetchResource(ValueSet.class, binding.getValueSet(), VersionResolutionRules.defaultRule(), null, src);
 		return expandVS(valueSet, cacheOk, Hierarchical);
 	}
 
@@ -486,13 +491,13 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 	}
 
 	@Override
-	public CodeSystem fetchCodeSystem(String system, IWorkerContext.VersionResolutionRules rules) {
+	public CodeSystem fetchCodeSystem(String system, VersionResolutionRules rules) {
 		IBaseResource fetched = myValidationSupport.fetchCodeSystem(system);
 		if (fetched == null) {
 			return null;
 		}
 		try {
-			return myVersionCanonicalizer.codeSystemToValidatorCanonical(fetched);
+			return (CodeSystem) myVersionCanonicalizer.resourceToValidatorModel(fetched);
 		} catch (FHIRException e) {
 			throw new InternalErrorException(Msg.code(665) + e);
 		}
@@ -500,14 +505,14 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 
 	@Override
 	public CodeSystem fetchCodeSystem(
-			String system, IWorkerContext.VersionResolutionRules rules, String version, Resource sourceOfReference) {
+			String system, VersionResolutionRules rules, String version, Resource sourceOfReference) {
 		return fetchCodeSystem(system, rules, version, sourceOfReference, true);
 	}
 
 	@Override
 	public CodeSystem fetchCodeSystem(
 			String system,
-			IWorkerContext.VersionResolutionRules rules,
+			VersionResolutionRules rules,
 			String version,
 			Resource sourceOfReference,
 			boolean checkForImplicits) {
@@ -518,21 +523,21 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 			return null;
 		}
 		try {
-			return myVersionCanonicalizer.codeSystemToValidatorCanonical(fetched);
+			return (CodeSystem) myVersionCanonicalizer.resourceToValidatorModel(fetched);
 		} catch (FHIRException e) {
 			throw new InternalErrorException(Msg.code(1992) + e);
 		}
 	}
 
 	@Override
-	public CodeSystem fetchSupplementedCodeSystem(String system, IWorkerContext.VersionResolutionRules rules) {
+	public CodeSystem fetchSupplementedCodeSystem(String system, VersionResolutionRules rules) {
 		return null;
 	}
 
 	@Override
 	public CodeSystem fetchSupplementedCodeSystem(
 			String system,
-			IWorkerContext.VersionResolutionRules rules,
+			VersionResolutionRules rules,
 			String version,
 			List<String> specifiedSupplements,
 			Resource sourceOfReference) {
@@ -540,14 +545,12 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 	}
 
 	@Override
-	public <T extends Resource> T fetchResourceRaw(
-			Class<T> class_, String uri, IWorkerContext.VersionResolutionRules rules) {
+	public <T extends Resource> T fetchResourceRaw(Class<T> class_, String uri, VersionResolutionRules rules) {
 		return fetchResource(class_, uri, rules);
 	}
 
 	@Override
-	public <T extends Resource> T fetchResource(
-			Class<T> class_, String theUri, IWorkerContext.VersionResolutionRules rules) {
+	public <T extends Resource> T fetchResource(Class<T> class_, String theUri, VersionResolutionRules rules) {
 		if (isBlank(theUri)) {
 			return null;
 		}
@@ -569,8 +572,8 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 	}
 
 	@Override
-	public <T extends Resource> T fetchResourceWithException(
-			Class<T> class_, String uri, IWorkerContext.VersionResolutionRules rules) throws FHIRException {
+	public <T extends Resource> T fetchResourceWithException(Class<T> class_, String uri, VersionResolutionRules rules)
+			throws FHIRException {
 		T retVal = fetchResource(class_, uri, rules);
 		if (retVal == null) {
 			throw new FHIRException(
@@ -581,11 +584,7 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 
 	@Override
 	public <T extends Resource> T fetchResource(
-			Class<T> class_,
-			String uri,
-			IWorkerContext.VersionResolutionRules rules,
-			String version,
-			Resource sourceOfReference) {
+			Class<T> class_, String uri, VersionResolutionRules rules, String version, Resource sourceOfReference) {
 		if (version == null) {
 			return fetchResource(class_, uri, rules);
 		}
@@ -594,11 +593,7 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 
 	@Override
 	public <T extends Resource> T fetchResourceWithException(
-			Class<T> class_,
-			String uri,
-			IWorkerContext.VersionResolutionRules rules,
-			String version,
-			Resource sourceOfReference)
+			Class<T> class_, String uri, VersionResolutionRules rules, String version, Resource sourceOfReference)
 			throws FHIRException {
 		throw new UnsupportedOperationException(Msg.code(2214));
 	}
@@ -693,7 +688,7 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 			public void cachePackage(PackageInformation packageInfo) {}
 
 			@Override
-			public int loadFromPackage(NpmPackage pi, IContextResourceLoader loader, boolean isMaster)
+			public int loadFromPackage(NpmPackage pi, IContextResourceLoaderN loader, boolean isMaster)
 					throws FHIRException {
 				return 0;
 			}
@@ -710,7 +705,7 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 
 			@Override
 			public int loadFromPackageAndDependencies(
-					NpmPackage pi, IContextResourceLoader loader, BasePackageCacheManager pcm) throws FHIRException {
+					NpmPackage pi, IContextResourceLoaderN loader, BasePackageCacheManager pcm) throws FHIRException {
 				return 0;
 			}
 
@@ -727,16 +722,21 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 	}
 
 	@Override
-	public String getVersion() {
+	public IModelContext getModelContext() {
+		return ModelContext.fullCoreContext();
+	}
+
+	@Override
+	public String getFHIRVersion() {
 		return myFhirContext.getVersion().getVersion().getFhirVersionString();
 	}
 
 	@Override
 	public long getDefinitionsVersion() {
-		/* 	This is not called in 6.8.2 of org.hl7.fhir.core except within implementations of
-			storeAnalysis/retrieveAnalysis, which we do not implement in HAPI -dotasek
+		/* org.hl7.fhir.core reads this before building an analysis and hands it back to storeAnalysis, which HAPI
+		does not implement. A constant is therefore safe: nothing is cached against it.
 		*/
-		throw new UnsupportedOperationException(Msg.code(2862));
+		return 0;
 	}
 
 	@Override
@@ -785,7 +785,7 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 	}
 
 	@Override
-	public org.hl7.fhir.r5.context.ILoggingService getLogger() {
+	public org.hl7.fhir.utilities.logging.ILoggingService getLogger() {
 		return null;
 	}
 
@@ -888,7 +888,7 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 					.log();
 			return convertedValueSet;
 		}
-		convertedValueSet = myVersionCanonicalizer.valueSetFromValidatorCanonical(theValueSet);
+		convertedValueSet = myVersionCanonicalizer.resourceFromValidatorModel(theValueSet);
 		cacheConvertedValueSet(theValueSet, convertedValueSet);
 
 		return convertedValueSet;
@@ -990,7 +990,7 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 		List<ValidationResult> validationResultsOk = new ArrayList<>();
 		List<OperationOutcome.OperationOutcomeIssueComponent> issues = new ArrayList<>();
 		Set<String> unknownSystems = new LinkedHashSet<>();
-		for (Coding next : code.getCoding()) {
+		for (Coding next : code.getCodingList()) {
 			if (!next.hasSystem()) {
 				String message =
 						"Coding has no system. A code with no system has no defined meaning, and it cannot be validated. A system should be provided";
@@ -1014,9 +1014,9 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 			}
 		}
 
-		if (!code.getCoding().isEmpty()) {
+		if (!code.getCodingList().isEmpty()) {
 			if (!myValidationSupport.isCodeableConceptValidationSuccessfulIfNotAllCodingsAreValid()) {
-				if (validationResultsOk.size() == code.getCoding().size()) {
+				if (validationResultsOk.size() == code.getCodingList().size()) {
 					return validationResultsOk.get(0);
 				}
 			} else {
@@ -1041,7 +1041,22 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 		if (theClass.equals(StructureDefinition.class)) {
 			return (List<T>) allStructureDefinitions();
 		}
+		if (theClass.equals(ConceptMap.class)) {
+			// Used by the validator to check translations between the codings of a CodeableConcept
+			return (List<T>) allConformanceResourcesOfType(getResourceType(theClass));
+		}
 		throw new UnsupportedOperationException(Msg.code(650) + "Unable to fetch resources of type: " + theClass);
+	}
+
+	private List<Resource> allConformanceResourcesOfType(String theResourceType) {
+		List<IBaseResource> allConformanceResources = myValidationSupport.fetchAllConformanceResources();
+		if (allConformanceResources == null) {
+			return List.of();
+		}
+		return allConformanceResources.stream()
+				.filter(t -> theResourceType.equals(myFhirContext.getResourceType(t)))
+				.map(t -> convertToCanonicalVersionAndGenerateSnapshot(t, false))
+				.collect(Collectors.toList());
 	}
 
 	@SuppressWarnings("unchecked")
@@ -1065,8 +1080,7 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 	}
 
 	@Override
-	public <T extends Resource> T findTxResource(
-			Class<T> class_, String canonical, IWorkerContext.VersionResolutionRules rules) {
+	public <T extends Resource> T findTxResource(Class<T> class_, String canonical, VersionResolutionRules rules) {
 		if (canonical == null) {
 			return null;
 		}
@@ -1078,7 +1092,7 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 	public <T extends Resource> T findTxResource(
 			Class<T> class_,
 			String canonical,
-			IWorkerContext.VersionResolutionRules rules,
+			VersionResolutionRules rules,
 			String version,
 			Resource sourceOfReference) {
 		if (canonical == null) {
@@ -1126,7 +1140,7 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 			canonical = (Resource) theResource.getUserData(TO_CANONICAL_USERDATA_KEY);
 			if (canonical == null) {
 				boolean storeCanonical = true;
-				canonical = myVersionCanonicalizer.resourceToValidatorCanonical(theResource);
+				canonical = myVersionCanonicalizer.resourceToValidatorModel(theResource);
 
 				if (canonical instanceof StructureDefinition canonicalSd) {
 					if (canonicalSd.getSnapshot().isEmpty()) {
@@ -1158,7 +1172,7 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 							storeCanonical = false;
 						}
 
-						canonical = myVersionCanonicalizer.resourceToValidatorCanonical(resource);
+						canonical = myVersionCanonicalizer.resourceToValidatorModel(resource);
 					}
 				}
 
@@ -1186,10 +1200,8 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 	}
 
 	private static <T extends Resource> String getResourceType(Class<T> theClass) {
-		if (theClass.getSimpleName().equals("Resource")) {
-			return "Resource";
-		}
-		return FHIR_CONTEXT_R5.getResourceType(theClass);
+		// org.hl7.fhir.model.core resource classes are named after their resource type
+		return theClass.getSimpleName();
 	}
 
 	private static boolean hasInvalidDisplayDetailCode(IValidationSupport.CodeValidationIssue theIssue) {
@@ -1216,7 +1228,7 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 	}
 
 	@Override
-	public TerminologyClientManager getTerminologyClientManager() {
+	public ITerminologyClientManager getTerminologyClientManager() {
 		return null;
 	}
 }
