@@ -35,6 +35,7 @@ import java.sql.SQLException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -192,6 +193,22 @@ class HapiTransactionServiceTest {
 		assertEquals(3, numberOfCalls.get());
 		verify(mySleepUtilMock, times(2))
 			.sleepAtLeast(anyLong(), anyBoolean());
+	}
+
+	@Test
+	void testDoExecute_nestedCallWithoutPartition_keepsCallerPartitionAssociatedWithThread() {
+		RequestPartitionId callerPartition = RequestPartitionId.fromPartitionId(1);
+
+		RequestPartitionId partitionAfterNestedCall = myHapiTransactionService
+			.withSystemRequest()
+			.withRequestPartitionId(callerPartition)
+			.execute(() -> {
+				myHapiTransactionService.withSystemRequest().execute(() -> {});
+				return HapiTransactionService.getRequestPartitionAssociatedWithThread();
+			});
+
+		assertThat(partitionAfterNestedCall).isEqualTo(callerPartition);
+		assertThat(HapiTransactionService.getRequestPartitionAssociatedWithThread()).isNull();
 	}
 
 	/**
