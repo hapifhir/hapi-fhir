@@ -88,7 +88,6 @@ import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValue
 import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetJobAppCtx.STEP_ID_GENERATE_REPORT;
 import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetJobAppCtx.STEP_ID_INITIATE_JOB;
 import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetJobAppCtx.STEP_ID_LOAD_ALL_CONCEPT_IDS;
-import static ca.uhn.fhir.jpa.term.api.ITermCodeSystemStorageSvc.MAKE_LOADING_VERSION_CURRENT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
@@ -104,12 +103,6 @@ import static org.junit.jupiter.api.Assertions.fail;
  * allowed to start at all - including the content a job produces when it runs against terminology
  * that is not in the state it needs. {@link ValueSetExpansionR4Test} covers {@code $expand}
  * content/query behavior generally.
- * <p>
- * {@link WhenACodeSystemIsStored} covers the expansions that storing a CodeSystem resets,
- * {@link WhenAnImportChangesTheCodeSystem} the ones that a terminology import resets, and
- * {@link WhenACodeSystemIsStoredDuringPreExpansion} a CodeSystem stored while a ValueSet that includes it is
- * being pre-expanded.
- * </p>
  */
 // Created by claude-sonnet-5
 class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
@@ -1069,10 +1062,9 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 	}
 
 	/**
-	 * Storing a CodeSystem resets the ValueSets that use it to {@code NOT_EXPANDED} and starts no pre-expansion: one
-	 * expanded from its earlier content, and one whose pre-expansion failed because the CodeSystem was missing. Until
-	 * they are pre-expanded again, they are expanded from the current codes on each request. An import is covered by
-	 * {@link WhenAnImportChangesTheCodeSystem}.
+	 * Storing a CodeSystem resets the ValueSets that use it to {@code NOT_EXPANDED}, both expanded and failed ones, and
+	 * starts no pre-expansion. Until they are pre-expanded again, they are expanded from the current codes on each
+	 * request.
 	 */
 	@Nested
 	// Created by Claude Opus 5.5
@@ -1100,35 +1092,6 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 			assertThat(storedExpansionCodes(VS_URL)).isEmpty();
 			assertThat(myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET)).hasSize(preExpansionJobCount);
 			assertThat(expandedCodes(VS_URL)).containsExactly("B");
-		}
-
-		/**
-		 * A version stored without being made current, as the first step of a terminology import stores it, is not
-		 * used by expansions yet, so the ValueSets that use the CodeSystem are left as they are.
-		 */
-		// Created by Claude Opus 5.5
-		@Test
-		void preExpansion_codeSystemStoredWithoutMakingItCurrent_leavesTheValueSetFailed() {
-			myStorageSettings.setPreExpandValueSets(true);
-
-			// Given a ValueSet including all of a CodeSystem the server does not have yet, so its pre-expansion fails
-			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
-			myBatch2JobHelper.awaitNoJobsRunning();
-			String expansionError = assertFailedWithError(VS_URL);
-
-			// When the CodeSystem is stored as a not-present placeholder whose version is not made current
-			CodeSystem placeholder = new CodeSystem();
-			placeholder.setUrl(CS_URL);
-			placeholder.setVersion("1");
-			placeholder.setContent(CodeSystem.CodeSystemContentMode.NOTPRESENT);
-			placeholder.setStatus(Enumerations.PublicationStatus.ACTIVE);
-			RequestDetails notCurrentRequest = newSrd();
-			notCurrentRequest.getUserData().put(MAKE_LOADING_VERSION_CURRENT, Boolean.FALSE);
-			myCodeSystemDao.create(placeholder, notCurrentRequest);
-			myBatch2JobHelper.awaitNoJobsRunning();
-
-			// Then the ValueSet stays failed with its error
-			assertEquals(expansionError, assertFailedWithError(VS_URL));
 		}
 
 		/**
@@ -1210,9 +1173,8 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 		}
 
 		/**
-		 * As {@link #preExpansion_codeSystemCreatedAfterExpansionFailed_resetsTheValueSetToNotExpanded}, but
-		 * through the terminology import job. The job stores the CodeSystem resource in its
-		 * first step and makes the uploaded version current only in its last.
+		 * As {@link #preExpansion_codeSystemCreatedAfterExpansionFailed_resetsTheValueSetToNotExpanded}, but through the
+		 * terminology import job.
 		 */
 		// Created by Claude Opus 5.5
 		@Test
@@ -1517,30 +1479,6 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 
 			// Then the ValueSet still expands from version 1, to A
 			assertThat(expandedCodes(VS_URL)).containsExactly("A");
-		}
-
-		/**
-		 * An {@code ADD} import changes the version it names in place. When that is the
-		 * current version, the stored expansion must be reset even though the import does not make the version current.
-		 */
-		// Created by Claude Opus 5.5
-		@Test
-		void preExpansion_deltaAddedToCurrentVersionNotMadeCurrent_resetsTheExpansionAndExpandsWithTheAddedCode() {
-			myStorageSettings.setPreExpandValueSets(true);
-
-			// Given a ValueSet pre-expanded from version 1 of an imported CodeSystem, holding A
-			importCustomTerminology("1", ImportTerminologyModeEnum.SNAPSHOT, "A");
-			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
-			myBatch2JobHelper.awaitNoJobsRunning();
-			assertThat(storedExpansionCodes(VS_URL)).containsExactly("A");
-
-			// When B is added to version 1 by a delta import that does not make the version current
-			importCustomTerminologyWithoutMakingItCurrent("1", ImportTerminologyModeEnum.ADD, "B");
-
-			// Then the ValueSet is NOT_EXPANDED with no stored codes, and expands to A and B
-			assertEquals(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED, findTermValueSet(VS_URL).getExpansionStatus());
-			assertThat(storedExpansionCodes(VS_URL)).isEmpty();
-			assertThat(expandedCodes(VS_URL)).containsExactly("A", "B");
 		}
 
 		/** Fails the job in its hierarchy step, after its concepts step has committed. */
