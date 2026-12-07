@@ -1,0 +1,7 @@
+---
+type: fix
+issue: XXXX
+title: "Previously, storing a resource with a reference to itself could fail with a `StackOverflowError` or an
+  `OutOfMemoryError`, for example a Patient created in a transaction whose `Patient.link.other` points to the Patient's
+  own id. Automatic containment added the resource to its own `contained` list, and later processing of the resource
+  never ended. A resource is now never contained in itself."
