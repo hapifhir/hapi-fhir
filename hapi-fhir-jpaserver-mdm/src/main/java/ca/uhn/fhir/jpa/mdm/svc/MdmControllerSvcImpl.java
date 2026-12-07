@@ -203,6 +203,11 @@ public class MdmControllerSvcImpl implements IMdmControllerSvc {
 	@Override
 	public List<MdmLinkWithRevisionJson> queryLinkHistory(
 			MdmHistorySearchParameters theMdmHistorySearchParameters, RequestDetails theRequestDetails) {
+		RequestPartitionId readPartitionId =
+				myRequestPartitionHelperSvc.determineReadPartitionForRequestForServerOperation(
+						theRequestDetails, ProviderConstants.MDM_LINK_HISTORY);
+		theMdmHistorySearchParameters.setRequestPartitionId(readPartitionId);
+
 		return myTxService
 				.withRequest(theRequestDetails)
 				.execute(() -> myMdmLinkQuerySvc.queryLinkHistory(theMdmHistorySearchParameters));
