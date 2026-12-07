@@ -1064,6 +1064,7 @@
 		<activation_api_version>1.2.0</activation_api_version>
 		<apache_karaf_version>4.2.5</apache_karaf_version>
 		<aries_spifly_version>1.2</aries_spifly_version>
+		<asm_version>9.11.1</asm_version>
 		<caffeine_version>3.1.8</caffeine_version>
 		<checkstyle_version>10.21.1</checkstyle_version>
 		<maven_changes_version>2.12.1</maven_changes_version>
@@ -1646,6 +1647,11 @@
 				<groupId>com.tngtech.archunit</groupId>
 				<artifactId>archunit</artifactId>
 				<version>${archunit_version}</version>
+			</dependency>
+			<dependency>
+				<groupId>org.ow2.asm</groupId>
+				<artifactId>asm-tree</artifactId>
+				<version>${asm_version}</version>
 			</dependency>
 			<dependency>
 				<groupId>com.vladsch.flexmark</groupId>
