@@ -268,11 +268,11 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 	}
 
 	/**
-	 * A staging version is the copy a running job writes to. A CodeSystem store can reset it to
+	 * A staging version is the row a running job writes its codes to. Storing a CodeSystem can reset it to
 	 * {@link TermValueSetPreExpansionStatusEnum#NOT_EXPANDED} too, but it is never pre-expanded itself.
 	 */
 	@Test
-	void startPreExpansionJobs_stagingVersionNotExpanded_startsAJobOnlyForTheLiveValueSet() {
+	void startPreExpansionJobs_stagingVersionNotExpanded_startsAJobOnlyForTheActiveVersion() {
 		myStorageSettings.setPreExpandValueSets(true);
 		myCodeSystemDao.create(newCodeSystemHolding(CS_URL, "A"), mySrd);
 		myBatch2JobHelper.awaitNoJobsRunning();
@@ -291,7 +291,7 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 		// When a pass runs
 		int started = myScheduler.startPreExpansionJobs();
 
-		// Then it starts one job, for the live ValueSet
+		// Then it starts one job, for the active version
 		assertThat(started).isEqualTo(1);
 		assertThat(preExpansionJobs())
 			.singleElement()

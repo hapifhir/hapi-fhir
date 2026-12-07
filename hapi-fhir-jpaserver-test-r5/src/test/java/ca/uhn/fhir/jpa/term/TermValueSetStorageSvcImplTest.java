@@ -696,10 +696,10 @@ public class TermValueSetStorageSvcImplTest extends BaseJpaR5Test {
 	}
 
 	/**
-	 * A CodeSystem store reset the expansion while the job ran, setting the live row, its staging version or both to
-	 * NOT_EXPANDED: it finds each row that holds codes of the CodeSystem. The live row still holds the codes of its
-	 * earlier expansion while the job runs. The ValueSet needs a new expansion whatever the job's outcome, so it is
-	 * left NOT_EXPANDED for the next scheduled pass to pre-expand, not marked as failed.
+	 * A CodeSystem was stored while the job ran and reset the active version, its staging version or both to
+	 * NOT_EXPANDED: storing it resets each row that holds codes of the CodeSystem, and the active version still holds
+	 * the codes of its earlier expansion while the job runs. The ValueSet needs a new expansion whatever the job's
+	 * outcome, so it is left NOT_EXPANDED for the scheduled pre-expansion, not marked as failed.
 	 */
 	// Created by Claude Opus 5.5
 	@ParameterizedTest
@@ -708,8 +708,8 @@ public class TermValueSetStorageSvcImplTest extends BaseJpaR5Test {
 		"EXPANSION_IN_PROGRESS, NOT_EXPANDED",
 		"NOT_EXPANDED,          EXPANSION_IN_PROGRESS"
 	})
-	void markValueSetAsFailedToExpandIfStaged_resetByACodeSystemStore_leavesTheValueSetNotExpanded(
-			TermValueSetPreExpansionStatusEnum theLiveStatus, TermValueSetPreExpansionStatusEnum theStagingStatus) {
+	void markValueSetAsFailedToExpandIfStaged_resetByStoringACodeSystem_leavesTheValueSetNotExpanded(
+			TermValueSetPreExpansionStatusEnum theActiveStatus, TermValueSetPreExpansionStatusEnum theStagingStatus) {
 		// Setup
 		createValueSetResource("1.0");
 		String stagingVersion = mySvc.startStagingVersion(VS_URI, "1.0", "job-instance-1");
@@ -718,7 +718,7 @@ public class TermValueSetStorageSvcImplTest extends BaseJpaR5Test {
 			stagingValueSet.setExpansionStatus(theStagingStatus);
 			myTermValueSetDao.save(stagingValueSet);
 			TermValueSet valueSet = myTermValueSetDao.findTermValueSetByUrlAndVersion(VS_URI, "1.0").orElseThrow();
-			valueSet.setExpansionStatus(theLiveStatus);
+			valueSet.setExpansionStatus(theActiveStatus);
 			myTermValueSetDao.save(valueSet);
 		});
 

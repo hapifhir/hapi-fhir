@@ -61,8 +61,8 @@ import static org.apache.commons.lang3.StringUtils.defaultIfBlank;
 
 /**
  * Starts pre-expansion jobs for the {@link TermValueSetPreExpansionStatusEnum#NOT_EXPANDED} ValueSets, such as those
- * a CodeSystem store has reset, since that store does not start them, or those stored while pre-expansion was
- * disabled. A clustered scheduled job runs it every 10 seconds.
+ * reset when a CodeSystem they include was stored, since storing it does not start them, or those stored while
+ * pre-expansion was disabled. A clustered scheduled job runs it every 10 seconds.
  */
 // Created by Claude Opus 5.5
 public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {

@@ -174,8 +174,8 @@ public interface ITermValueSetStorageSvc {
 	 * the given staging version. Nothing is written when that staging version no longer exists, or when the
 	 * ValueSet is already {@link TermValueSetPreExpansionStatusEnum#EXPANDED} or
 	 * {@link TermValueSetPreExpansionStatusEnum#FAILED_TO_EXPAND}, so a pre-expansion that was superseded
-	 * does not overwrite the outcome of another one. When a CodeSystem store has reset the ValueSet or
-	 * its staging version meanwhile, the ValueSet is set to
+	 * does not overwrite the outcome of another one. When a CodeSystem was stored meanwhile and reset the ValueSet
+	 * or its staging version, the ValueSet is set to
 	 * {@link TermValueSetPreExpansionStatusEnum#NOT_EXPANDED} instead, so that it is pre-expanded again.
 	 * <p>
 	 * The default implementation delegates to {@link #markValueSetAsFailedToExpand(String, String, String)}.

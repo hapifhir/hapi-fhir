@@ -99,9 +99,9 @@ A job that fails unexpectedly or is cancelled before its last step also ends wit
 `FAILED_TO_EXPAND`, and `EXPANSION_ERROR` then holds the error message of the batch job. The concepts
 the job had written so far are removed by a separate batch job, `PRE_EXPAND_VALUESET_CLEANUP`. A job
 that was superseded, for example because the `ValueSet` was updated while it ran, does not change the
-status set by the job that replaced it. A job that fails after a `CodeSystem` store reset the
-`ValueSet`, or the expansion the job was writing, leaves the `ValueSet` `NOT_EXPANDED`, so that the
-scheduled pre-expansion queues it again.
+status set by the job that replaced it. If a `CodeSystem` the `ValueSet` includes is stored while the job
+runs and the job then fails, the job leaves the `ValueSet` `NOT_EXPANDED`, so that the scheduled
+pre-expansion queues it again.
 
 While a terminology reindex is running, the job waits and retries until the reindex has finished.
 
