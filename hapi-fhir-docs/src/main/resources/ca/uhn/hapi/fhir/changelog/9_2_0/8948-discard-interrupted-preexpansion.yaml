@@ -1,8 +1,8 @@
 ---
 type: security
 issue: 8948
-title: "From 8.12.0, storing a `CodeSystem` while a `ValueSet` that includes it was being pre-expanded could leave codes
-  missing from the `ValueSet`'s expansion. `$expand`, `$validate-code` and `:in` searches then treated those codes as
-  not in the `ValueSet`, and `AuthorizationInterceptor` rules using `withCodeInValueSet` or `withCodeNotInValueSet`
-  could allow reads they should have denied, or deny reads they should have allowed. Such a pre-expansion is now
-  discarded when it finishes. To repair existing expansions, see the upgrade notes."
+title: "From 8.12.0, if a `CodeSystem` was stored or uploaded while a pre-expansion job was running for a `ValueSet`
+  that includes it, the job could mark the `ValueSet` `EXPANDED` with some or all of its codes missing. Validation then
+  rejected those codes, and `AuthorizationInterceptor` ValueSet rules could allow or deny the wrong reads. The job now
+  discards its result and leaves the `ValueSet` `NOT_EXPANDED`. To repair expansions saved before the upgrade, see the
+  upgrade notes."
