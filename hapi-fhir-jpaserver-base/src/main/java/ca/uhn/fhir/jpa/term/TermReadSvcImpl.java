@@ -951,8 +951,7 @@ public class TermReadSvcImpl implements ITermReadSvc {
 						theValueSetCodeAccumulator, theAdd, system, c.getCode(), c.getDisplay(), c.getSystemVersion());
 
 				try {
-					ConversionContext40_50.INSTANCE.init(
-							new VersionConvertor_40_50(new BaseAdvisor_40_50()), "ValueSet");
+					ConversionContext40_50.INSTANCE.init(new VersionConvertor_40_50(new BaseAdvisor_40_50()));
 					org.hl7.fhir.r5.model.ValueSet.ConceptSetComponent includeOrExclude =
 							ValueSet40_50.convertConceptSetComponent(theIncludeOrExclude);
 					myInMemoryTerminologyServerValidationSupport.expandValueSetIncludeOrExclude(
@@ -970,7 +969,7 @@ public class TermReadSvcImpl implements ITermReadSvc {
 					}
 					throw new InvalidRequestException(Msg.code(888) + e.getMessage(), e);
 				} finally {
-					ConversionContext40_50.INSTANCE.close("ValueSet");
+					ConversionContext40_50.INSTANCE.close();
 				}
 			}
 

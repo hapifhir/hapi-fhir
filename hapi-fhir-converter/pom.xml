@@ -45,10 +45,6 @@
 				</exclusion>
 				<exclusion>
 					<groupId>ca.uhn.hapi.fhir</groupId>
-					<artifactId>org.hl7.fhir.model</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>ca.uhn.hapi.fhir</groupId>
 					<artifactId>org.hl7.fhir.support</artifactId>
 				</exclusion>
 			</exclusions>
