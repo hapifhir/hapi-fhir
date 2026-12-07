@@ -82,8 +82,8 @@ import org.hl7.fhir.r4.model.StringType;
 import org.hl7.fhir.r4.model.StructureDefinition;
 import org.hl7.fhir.r4.model.UriType;
 import org.hl7.fhir.r4.model.ValueSet;
-import org.hl7.fhir.r5.utils.validation.constants.BestPracticeWarningLevel;
-import org.hl7.fhir.r5.utils.validation.constants.ReferenceValidationPolicy;
+import org.hl7.fhir.services.validation.constants.BestPracticeWarningLevel;
+import org.hl7.fhir.services.validation.constants.ReferenceValidationPolicy;
 import org.hl7.fhir.utilities.i18n.I18nConstants;
 import org.hl7.fhir.utilities.xhtml.XhtmlNode;
 import org.intellij.lang.annotations.Language;
@@ -1728,9 +1728,9 @@ public class FhirResourceDaoR4ValidateTest extends BaseJpaR4Test {
 		ourLog.debug(myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(oo));
 
 		// It would be ok for this to produce 0 issues, or just an information message too
-		assertEquals(1, OperationOutcomeUtil.getIssueCount(myFhirContext, oo));
+		assertThat(OperationOutcomeUtil.getIssueCount(myFhirContext, oo)).isEqualTo(1);
 		assertThat(OperationOutcomeUtil.getFirstIssueDiagnostics(myFhirContext, oo)).contains("None of the codings provided are in the value set 'IdentifierType'");
-		assertThat(OperationOutcomeUtil.getFirstIssueDiagnostics(myFhirContext, oo)).contains("a coding should come from this value set unless it has no suitable code (note that the validator cannot judge what is suitable) (codes = http://foo#bar)");
+		assertThat(OperationOutcomeUtil.getFirstIssueDiagnostics(myFhirContext, oo)).contains("a coding SHALL come from this value set unless it has no suitable code (note that the validator cannot judge what is suitable) (codes = http://foo#bar)");
 
 	}
 
@@ -1764,12 +1764,12 @@ public class FhirResourceDaoR4ValidateTest extends BaseJpaR4Test {
 		ourLog.debug(myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(oo));
 
 		// It would be ok for this to produce 0 issues, or just an information message too
-		assertEquals(2, OperationOutcomeUtil.getIssueCount(myFhirContext, oo));
+		assertThat(OperationOutcomeUtil.getIssueCount(myFhirContext, oo)).isEqualTo(2);
 		OperationOutcome.OperationOutcomeIssueComponent notInValueSetIssue = oo.getIssue().get(1);
 		assertThat(notInValueSetIssue.getDiagnostics()).contains("None of the codings provided are in the value set 'IdentifierType'");
-		assertThat(notInValueSetIssue.getDiagnostics()).contains("a coding should come from this value set unless it has no suitable code (note that the validator cannot judge what is suitable) (codes = http://foo#bar)");
-		assertEquals(OperationOutcome.IssueSeverity.WARNING, notInValueSetIssue.getSeverity());
-		assertEquals("Concept Display \"not bar code\" does not match expected \"Bar Code\" for 'http://foo#bar'", oo.getIssue().get(0).getDiagnostics());
+		assertThat(notInValueSetIssue.getDiagnostics()).contains("a coding SHALL come from this value set unless it has no suitable code (note that the validator cannot judge what is suitable) (codes = http://foo#bar)");
+		assertThat(notInValueSetIssue.getSeverity()).isEqualTo(OperationOutcome.IssueSeverity.WARNING);
+		assertThat(oo.getIssue().get(0).getDiagnostics()).isEqualTo("Concept Display \"not bar code\" does not match expected \"Bar Code\" for 'http://foo#bar'");
 	}
 
 	private OperationOutcome doTestValidateResourceContainingProfileDeclaration(String methodName, EncodingEnum enc) throws IOException {
