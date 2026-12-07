@@ -28,10 +28,13 @@ import ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetPara
 import ca.uhn.fhir.jpa.entity.TermValueSet;
 import ca.uhn.fhir.jpa.entity.TermValueSetConcept;
 import ca.uhn.fhir.jpa.entity.TermValueSetPreExpansionStatusEnum;
+import ca.uhn.fhir.jpa.model.sched.ISchedulerService;
+import ca.uhn.fhir.jpa.model.sched.ScheduledJobDefinition;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.util.Batch2JobDefinitionConstants;
 import jakarta.annotation.Nullable;
+import org.apache.commons.lang3.time.DateUtils;
 import org.hl7.fhir.r4.model.CodeSystem;
 import org.hl7.fhir.r4.model.Enumerations;
 import org.hl7.fhir.r4.model.ValueSet;
@@ -46,6 +49,10 @@ import java.util.List;
 
 import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetJobAppCtx.JOB_ID_PRE_EXPAND_VALUESET;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 /**
  * Tests which ValueSets a pass of {@link TermValueSetPreExpansionScheduler} starts a pre-expansion job for. The
@@ -62,7 +69,7 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 		JpaStorageSettings defaults = new JpaStorageSettings();
 		myStorageSettings.setPreExpandValueSets(defaults.isPreExpandValueSets());
 		myStorageSettings.setEnableTaskPreExpandValueSets(true);
-		myScheduler.setMaxJobsStartedPerPassForUnitTest(TermValueSetPreExpansionScheduler.MAX_JOBS_STARTED_PER_PASS);
+		myScheduler.setMaxJobsNotEndedForUnitTest(TermValueSetPreExpansionScheduler.MAX_JOBS_NOT_ENDED);
 		myBatch2JobHelper.enableMaintenanceRunner(true);
 	}
 
@@ -182,7 +189,7 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 	@Test
 	void startPreExpansionJobs_moreValueSetsThanTheMaximum_startsTheMaximumOldestFirst() {
 		myStorageSettings.setPreExpandValueSets(true);
-		myScheduler.setMaxJobsStartedPerPassForUnitTest(2);
+		myScheduler.setMaxJobsNotEndedForUnitTest(2);
 		myCodeSystemDao.create(newCodeSystemHolding(CS_URL, "A"), mySrd);
 		myBatch2JobHelper.awaitNoJobsRunning();
 
@@ -211,6 +218,53 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 			assertThat(findTermValueSet(url, null).getExpansionStatus())
 				.isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED);
 		}
+	}
+
+	/**
+	 * Jobs a pass started are still queued or running when the next pass runs, as when the passes come faster than
+	 * the jobs end, so that pass starts none beyond the maximum.
+	 */
+	@Test
+	void startPreExpansionJobs_jobsOfAnEarlierPassNotEnded_startsOnlyUpToTheMaximumNotEnded() {
+		myStorageSettings.setPreExpandValueSets(true);
+		myScheduler.setMaxJobsNotEndedForUnitTest(2);
+		myCodeSystemDao.create(newCodeSystemHolding(CS_URL, "A"), mySrd);
+		myBatch2JobHelper.awaitNoJobsRunning();
+
+		// Given three ValueSets stored while no job was started for them
+		myStorageSettings.setEnableTaskPreExpandValueSets(false);
+		List<String> urls = List.of(VS_URL, VS_URL_2, VS_URL + "3");
+		for (String url : urls) {
+			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(url, null), mySrd);
+		}
+		myStorageSettings.setEnableTaskPreExpandValueSets(true);
+
+		// When a pass runs, runs again while its jobs have not ended, and runs a third time once they have
+		myBatch2JobHelper.enableMaintenanceRunner(false);
+		int startedByFirstPass = myScheduler.startPreExpansionJobsForNotExpandedValueSets();
+		int startedBySecondPass = myScheduler.startPreExpansionJobsForNotExpandedValueSets();
+		myBatch2JobHelper.enableMaintenanceRunner(true);
+		myBatch2JobHelper.awaitNoJobsRunning();
+		int startedByThirdPass = myScheduler.startPreExpansionJobsForNotExpandedValueSets();
+		myBatch2JobHelper.awaitNoJobsRunning();
+
+		// Then the second pass starts none, and the third starts the last
+		assertThat(startedByFirstPass).isEqualTo(2);
+		assertThat(startedBySecondPass).isZero();
+		assertThat(startedByThirdPass).isEqualTo(1);
+		for (String url : urls) {
+			assertThat(findTermValueSet(url, null).getExpansionStatus())
+				.isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED);
+		}
+	}
+
+	@Test
+	void scheduleJobs_schedulesAClusteredPassEveryTenSeconds() {
+		ISchedulerService schedulerService = mock(ISchedulerService.class);
+
+		myScheduler.scheduleJobs(schedulerService);
+
+		verify(schedulerService).scheduleClusteredJob(eq(10 * DateUtils.MILLIS_PER_SECOND), any(ScheduledJobDefinition.class));
 	}
 
 	/**

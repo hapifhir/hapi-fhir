@@ -67,12 +67,12 @@ job depends on which resource changed:
   failed and expanded ValueSets that hold none of the `CodeSystem`'s codes.
 - **Calling [`$invalidate-expansion`](#invalidate-expansion)** on a `ValueSet` explicitly queues a
   pre-expansion job for it, regardless of its current status.
-- <a id="scheduled-pre-expansion"></a>**The scheduled pre-expansion** runs every minute, on one server of a cluster
+- <a id="scheduled-pre-expansion"></a>**The scheduled pre-expansion** runs every 10 seconds, on one server of a cluster
   at a time. It queues a pre-expansion job for each `NOT_EXPANDED` `ValueSet` that has none queued or running, such
-  as one reset by a `CodeSystem` change or stored while pre-expansion was disabled. It queues at most 50 each minute,
-  oldest first. It does not retry a `FAILED_TO_EXPAND` `ValueSet`. Storing a `CodeSystem` it includes resets it to
-  `NOT_EXPANDED`, so a later pass queues it; updating the `ValueSet` or calling `$invalidate-expansion` on it queues a
-  job directly.
+  as one reset by a `CodeSystem` change or stored while pre-expansion was disabled, oldest first. It queues jobs only
+  while fewer than 50 pre-expansion jobs, however queued, are queued or running. It does not retry a
+  `FAILED_TO_EXPAND` `ValueSet`. Storing a `CodeSystem` it includes resets it to `NOT_EXPANDED`, so a later pass
+  queues it; updating the `ValueSet` or calling `$invalidate-expansion` on it queues a job directly.
 
   It queues nothing while a terminology upload job or an asynchronous package install job is queued or running, so
   that it does not queue jobs for ValueSets the upload or install is still resetting.

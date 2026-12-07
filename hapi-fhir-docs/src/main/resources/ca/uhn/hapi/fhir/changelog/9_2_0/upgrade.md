@@ -64,10 +64,10 @@ described in
 
 ## Scheduled Pre-Expansion of `NOT_EXPANDED` ValueSets
 
-A new scheduled task queues a pre-expansion job for each `NOT_EXPANDED` ValueSet that has none, at most 50 a
-minute. See [the scheduled pre-expansion](/hapi-fhir/docs/server_jpa/valueset_expansion.html#scheduled-pre-expansion).
+A new scheduled task queues a pre-expansion job for each `NOT_EXPANDED` ValueSet that has none, while fewer than
+50 pre-expansion jobs are queued or running. See [the scheduled pre-expansion](/hapi-fhir/docs/server_jpa/valueset_expansion.html#scheduled-pre-expansion).
 
 After the upgrade it also picks up the ValueSets already `NOT_EXPANDED`, such as those whose pre-expansion
 `CodeSystem` changes reset since HAPI FHIR 8.12.0, so a server with many of them runs pre-expansion jobs for a while.
-After a terminology upload or an asynchronous package install, re-expansion starts within a minute of the job
-finishing; after any other `CodeSystem` change, within a minute of the change.
+After a terminology upload or an asynchronous package install, re-expansion starts within 10 seconds of the job
+finishing; after any other `CodeSystem` change, within 10 seconds of the change.
