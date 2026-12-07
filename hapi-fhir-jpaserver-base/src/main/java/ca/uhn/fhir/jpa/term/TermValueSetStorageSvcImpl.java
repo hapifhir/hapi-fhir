@@ -102,7 +102,8 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 
 	/**
 	 * The order in which every path that writes several TermValueSet rows locks them, so that two such paths cannot
-	 * deadlock. Staging versions come first, as activateStagingVersion locks its staging version before the live one.
+	 * deadlock. Staging versions come first, as activateStagingVersion locks the staging version before the active
+	 * version.
 	 */
 	private static final Comparator<TermValueSet> LOCK_ORDER =
 			Comparator.comparing(TermValueSet::isStagingVersion).reversed().thenComparing(TermValueSet::getId);
@@ -405,15 +406,12 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 								+ "] Version[" + theStagingVersionId + "] is not a staging version");
 					}
 
-					/*
-					 * A CodeSystem update while this pre-expansion ran invalidated the staging copy and deleted
-					 * its concepts. Activating it would replace the expansion of any newer pre-expansion, so it is
-					 * deleted instead.
-					 */
+					// A CodeSystem was stored while the job ran and reset this staging version, so delete it and keep
+					// the active version
 					if (stagingValueSet.getExpansionStatus()
 							!= TermValueSetPreExpansionStatusEnum.EXPANSION_IN_PROGRESS) {
 						ourLog.info(
-								"Not activating staging version {} of ValueSet[url={}] because it was invalidated while it was expanded",
+								"Not activating staging version {} of ValueSet[url={}] because a CodeSystem it uses was stored while it was being expanded",
 								theStagingVersionId,
 								theValueSetUrl);
 						return theStagingVersionId;
@@ -806,11 +804,6 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 	@Override
 	public int invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(@Nonnull String theCodeSystemUrl) {
 		return myTxService.withSystemRequestOnDefaultPartition().execute(() -> {
-			/*
-			 * One query, so that a pre-expansion committing the CodeSystem's codes meanwhile cannot be missed: the
-			 * rows that include the CodeSystem directly are found whatever codes they hold. Failed ones are reset
-			 * too, as they may have failed because the CodeSystem was missing.
-			 */
 			List<TermValueSetPreExpansionStatusEnum> statuses = List.of(
 					TermValueSetPreExpansionStatusEnum.EXPANDED,
 					TermValueSetPreExpansionStatusEnum.EXPANSION_IN_PROGRESS,
@@ -828,7 +821,8 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 
 			int invalidated = 0;
 			for (TermValueSet loadedValueSet : affectedValueSets) {
-				// By primary key, so a row an activation renamed meanwhile keeps its new name
+				// Reloaded under the lock, so that resetting it does not undo a version change that
+				// activateStagingVersion made after it was loaded
 				Optional<TermValueSet> lockedValueSet = lockByPrimaryKey(loadedValueSet);
 				if (lockedValueSet.isEmpty()) {
 					continue;
@@ -898,7 +892,7 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 			return false;
 		}
 
-		// Locked, so that an activation cannot rename the row between this read and the write
+		// Locked, so that activateStagingVersion cannot change the row's version between this read and the write
 		Optional<TermValueSet> valueSetOpt = fetchAndLockTermValueSetOpt(theUrl, theVersion);
 		if (valueSetOpt.isEmpty()) {
 			return false;
