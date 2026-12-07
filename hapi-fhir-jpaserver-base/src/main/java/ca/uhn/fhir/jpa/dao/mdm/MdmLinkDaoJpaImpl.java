@@ -405,12 +405,15 @@ public class MdmLinkDaoJpaImpl implements IMdmLinkDao<JpaPid, MdmLink> {
 			MdmHistorySearchParameters theMdmHistorySearchParameters) {
 		final AuditQueryCreator auditQueryCreator = myAuditReader.createQuery();
 
+		final RequestPartitionId requestPartitionId = Objects.requireNonNullElseGet(
+				theMdmHistorySearchParameters.getRequestPartitionId(), RequestPartitionId::allPartitions);
+
 		try {
 			final AuditCriterion goldenResourceIdCriterion = buildAuditCriterionOrNull(
-					theMdmHistorySearchParameters.getGoldenResourceIds(), GOLDEN_RESOURCE_PID_NAME);
+					requestPartitionId, theMdmHistorySearchParameters.getGoldenResourceIds(), GOLDEN_RESOURCE_PID_NAME);
 
-			final AuditCriterion resourceIdCriterion =
-					buildAuditCriterionOrNull(theMdmHistorySearchParameters.getSourceIds(), SOURCE_PID_NAME);
+			final AuditCriterion resourceIdCriterion = buildAuditCriterionOrNull(
+					requestPartitionId, theMdmHistorySearchParameters.getSourceIds(), SOURCE_PID_NAME);
 
 			final AuditCriterion goldenResourceAndOrResourceIdCriterion;
 
@@ -465,10 +468,11 @@ public class MdmLinkDaoJpaImpl implements IMdmLinkDao<JpaPid, MdmLink> {
 	}
 
 	@Nonnull
-	private List<Long> convertToLongIds(List<IIdType> theMdmHistorySearchParameters) {
+	private List<Long> convertToLongIds(
+			RequestPartitionId theRequestPartitionId, List<IIdType> theMdmHistorySearchParameters) {
 		return myIdHelperService
 				.resolveResourceIdentities(
-						RequestPartitionId.allPartitions(),
+						theRequestPartitionId,
 						theMdmHistorySearchParameters,
 						ResolveIdentityMode.includeDeleted().cacheOk())
 				.values()
@@ -478,8 +482,10 @@ public class MdmLinkDaoJpaImpl implements IMdmLinkDao<JpaPid, MdmLink> {
 	}
 
 	private AuditCriterion buildAuditCriterionOrNull(
-			List<IIdType> theMdmHistorySearchParameterIds, String theProperty) {
-		List<Long> longIds = convertToLongIds(theMdmHistorySearchParameterIds);
+			RequestPartitionId theRequestPartitionId,
+			List<IIdType> theMdmHistorySearchParameterIds,
+			String theProperty) {
+		List<Long> longIds = convertToLongIds(theRequestPartitionId, theMdmHistorySearchParameterIds);
 		return longIds.isEmpty() ? null : AuditEntity.property(theProperty).in(longIds);
 	}
 
