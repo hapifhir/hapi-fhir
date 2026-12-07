@@ -171,6 +171,71 @@ public abstract class BaseDatabasePartitionModeIT extends BaseJpaTest implements
 	}
 
 	/**
+	 * Only expungeOldVersions, on Patients that are not deleted, so the previous-versions query selects the rows.
+	 */
+	@Test
+	void testExpunge_oldVersionsAtTypeLevelInOnePartition_doesNotExpungeOtherPartitions() {
+		// setup
+		boolean expungeEnabled = myStorageSettings.isExpungeEnabled();
+		myStorageSettings.setExpungeEnabled(true);
+		try {
+			createPartitionIfAbsent(OTHER_PARTITION_ID);
+			RequestPartitionId partition = RequestPartitionId.fromPartitionId(PARTITION_ID);
+			RequestPartitionId otherPartition = RequestPartitionId.fromPartitionId(OTHER_PARTITION_ID);
+			RequestPartitionId defaultPartition = RequestPartitionId.defaultPartition(myPartitionSettings);
+			IIdType partitionPatientId = createUpdatedPatient(partition);
+			IIdType otherPartitionPatientId = createUpdatedPatient(otherPartition);
+			IIdType defaultPartitionPatientId = createUpdatedPatient(defaultPartition);
+			ExpungeOptions expungeOptions = new ExpungeOptions().setExpungeOldVersions(true);
+
+			// execute
+			ExpungeOutcome outcome = myPatientDao.expunge(expungeOptions, SystemRequestDetails.forRequestPartitionId(partition));
+
+			// verify
+			// version 1 of the Patient in the requested partition only
+			assertThat(outcome.getDeletedCount()).isEqualTo(1);
+			assertOldVersionExpunged(partitionPatientId, partition);
+			assertOldVersionNotExpunged(otherPartitionPatientId, otherPartition);
+			assertOldVersionNotExpunged(defaultPartitionPatientId, defaultPartition);
+		} finally {
+			myStorageSettings.setExpungeEnabled(expungeEnabled);
+		}
+	}
+
+	/**
+	 * Creates and updates a Patient, so it has one previous version and a current version that isn't deleted.
+	 *
+	 * @return the versionless ID of the Patient
+	 */
+	private IIdType createUpdatedPatient(RequestPartitionId thePartitionId) {
+		SystemRequestDetails requestDetails = SystemRequestDetails.forRequestPartitionId(thePartitionId);
+		Patient patient = new Patient();
+		patient.setActive(true);
+		IIdType id = myPatientDao.create(patient, requestDetails).getId().toUnqualifiedVersionless();
+		patient.setId(id);
+		patient.setActive(false);
+		myPatientDao.update(patient, requestDetails);
+		return id;
+	}
+
+	private void assertOldVersionExpunged(IIdType theId, RequestPartitionId thePartitionId) {
+		SystemRequestDetails requestDetails = SystemRequestDetails.forRequestPartitionId(thePartitionId);
+		assertThatThrownBy(() -> myPatientDao.read(theId.withVersion("1"), requestDetails))
+			.as("version 1 of %s should have been expunged", theId)
+			.isInstanceOf(ResourceNotFoundException.class);
+		assertThat(myPatientDao.read(theId, requestDetails).getIdElement().getVersionIdPart())
+			.as("the current version of %s must not be expunged", theId)
+			.isEqualTo("2");
+	}
+
+	private void assertOldVersionNotExpunged(IIdType theId, RequestPartitionId thePartitionId) {
+		SystemRequestDetails requestDetails = SystemRequestDetails.forRequestPartitionId(thePartitionId);
+		assertThat(myPatientDao.read(theId.withVersion("1"), requestDetails).getIdElement().getVersionIdPart())
+			.as("version 1 of %s must not be expunged", theId)
+			.isEqualTo("1");
+	}
+
+	/**
 	 * Creates, updates and deletes a Patient, so both expungeOldVersions and expungeDeletedResources select it.
 	 *
 	 * @return the versionless ID of the Patient

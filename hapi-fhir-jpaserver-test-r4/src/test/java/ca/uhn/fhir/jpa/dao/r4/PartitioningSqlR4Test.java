@@ -821,6 +821,67 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 	}
 
 	/**
+	 * Only expungeOldVersions, on resources that are not deleted, so the previous-versions query is the one that
+	 * selects the rows. With both options, the deleted-resources step removes every version first.
+	 */
+	@Test
+	void testExpunge_oldVersionsAtTypeLevelInOnePartition_doesNotExpungeOtherPartitions() {
+		// setup
+		myStorageSettings.setExpungeEnabled(true);
+		IIdType partition1Id = createUpdatedObservation(fromPartitionId(myPartitionId));
+		IIdType partition2Id = createUpdatedObservation(fromPartitionId(myPartitionId2));
+		IIdType defaultPartitionId = createUpdatedObservation(defaultPartition(myPartitionSettings));
+		ExpungeOptions expungeOptions = new ExpungeOptions().setExpungeOldVersions(true);
+		SystemRequestDetails partition1Request = SystemRequestDetails.forRequestPartitionId(fromPartitionId(myPartitionId));
+
+		// execute
+		ExpungeOutcome outcome = myObservationDao.expunge(expungeOptions, partition1Request);
+
+		// verify
+		assertOldVersionExpunged(partition1Id);
+		assertOldVersionNotExpunged(partition2Id);
+		assertOldVersionNotExpunged(defaultPartitionId);
+		// version 1 of the partition 1 Observation only
+		assertThat(outcome.getDeletedCount()).isEqualTo(1);
+	}
+
+	@Test
+	void testExpunge_oldVersionsAtSystemLevelInOnePartition_doesNotExpungeOtherPartitions() {
+		// setup
+		myStorageSettings.setExpungeEnabled(true);
+		IIdType partition1Id = createUpdatedObservation(fromPartitionId(myPartitionId));
+		IIdType partition2Id = createUpdatedObservation(fromPartitionId(myPartitionId2));
+		IIdType defaultPartitionId = createUpdatedObservation(defaultPartition(myPartitionSettings));
+		ExpungeOptions expungeOptions = new ExpungeOptions().setExpungeOldVersions(true);
+		SystemRequestDetails partition1Request = SystemRequestDetails.forRequestPartitionId(fromPartitionId(myPartitionId));
+
+		// execute
+		mySystemDao.expunge(expungeOptions, partition1Request);
+
+		// verify
+		assertOldVersionExpunged(partition1Id);
+		assertOldVersionNotExpunged(partition2Id);
+		assertOldVersionNotExpunged(defaultPartitionId);
+	}
+
+	@Test
+	void testExpunge_oldVersionsAtTypeLevelInDefaultPartition_expungesOnlyDefaultPartition() {
+		// setup
+		myStorageSettings.setExpungeEnabled(true);
+		IIdType partition1Id = createUpdatedObservation(fromPartitionId(myPartitionId));
+		IIdType defaultPartitionId = createUpdatedObservation(defaultPartition(myPartitionSettings));
+		ExpungeOptions expungeOptions = new ExpungeOptions().setExpungeOldVersions(true);
+		SystemRequestDetails defaultPartitionRequest = SystemRequestDetails.forRequestPartitionId(defaultPartition(myPartitionSettings));
+
+		// execute
+		myObservationDao.expunge(expungeOptions, defaultPartitionRequest);
+
+		// verify
+		assertOldVersionExpunged(defaultPartitionId);
+		assertOldVersionNotExpunged(partition1Id);
+	}
+
+	/**
 	 * An all-partitions request remains the way to purge every partition at once.
 	 */
 	@Test
@@ -962,6 +1023,23 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 		return id;
 	}
 
+	/**
+	 * Creates an Observation and updates it, so it has one previous version and a current version that isn't deleted.
+	 *
+	 * @return the versionless ID of the Observation
+	 */
+	private IIdType createUpdatedObservation(RequestPartitionId thePartitionId) {
+		SystemRequestDetails requestDetails = SystemRequestDetails.forRequestPartitionId(thePartitionId);
+		IIdType id = myObservationDao.create(newObservation(), requestDetails).getId().toUnqualifiedVersionless();
+
+		Observation update = newObservation();
+		update.setId(id);
+		update.setStatus(Observation.ObservationStatus.AMENDED);
+		myObservationDao.update(update, requestDetails);
+
+		return id;
+	}
+
 	private static Observation newObservation() {
 		Observation observation = new Observation();
 		observation.setStatus(Observation.ObservationStatus.FINAL);
@@ -983,6 +1061,23 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 		assertThatThrownBy(() -> myObservationDao.read(theId, allPartitions))
 			.as("%s must still be deleted, not expunged", theId)
 			.isInstanceOf(ResourceGoneException.class);
+		assertThat(myObservationDao.read(theId.withVersion("1"), allPartitions).getIdElement().getVersionIdPart())
+			.as("version 1 of %s must not be expunged", theId)
+			.isEqualTo("1");
+	}
+
+	private void assertOldVersionExpunged(IIdType theId) {
+		SystemRequestDetails allPartitions = SystemRequestDetails.forAllPartitions();
+		assertThatThrownBy(() -> myObservationDao.read(theId.withVersion("1"), allPartitions))
+			.as("version 1 of %s should have been expunged", theId)
+			.isInstanceOf(ResourceNotFoundException.class);
+		assertThat(myObservationDao.read(theId, allPartitions).getIdElement().getVersionIdPart())
+			.as("the current version of %s must not be expunged", theId)
+			.isEqualTo("2");
+	}
+
+	private void assertOldVersionNotExpunged(IIdType theId) {
+		SystemRequestDetails allPartitions = SystemRequestDetails.forAllPartitions();
 		assertThat(myObservationDao.read(theId.withVersion("1"), allPartitions).getIdElement().getVersionIdPart())
 			.as("version 1 of %s must not be expunged", theId)
 			.isEqualTo("1");
