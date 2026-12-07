@@ -25,6 +25,7 @@ import ca.uhn.fhir.fhirpath.IFhirPath;
 import ca.uhn.fhir.fhirpath.IFhirPathEvaluationContext;
 import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.interceptor.api.Hook;
+import ca.uhn.fhir.interceptor.api.Interceptor;
 import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
@@ -52,6 +53,7 @@ import static org.apache.commons.lang3.StringUtils.isNotBlank;
  * @see <a href="https://hapifhir.io/hapi-fhir/docs/interceptors/built_in_server_interceptors.html#response-customizing-evaluate-fhirpath">Interceptors - Response Customization: Evaluate FHIRPath</a>
  * @since 5.0.0
  */
+@Interceptor(order = InterceptorOrders.FHIRPATH_FILTER_INTERCEPTOR)
 public class FhirPathFilterInterceptor {
 
 	@Hook(Pointcut.SERVER_OUTGOING_RESPONSE)

@@ -242,7 +242,7 @@ class ImportTerminologyStepFinalizeTest extends BaseImportLoincStepTest {
 	}
 
 	/**
-	 * A delta import that does not make the version current still changed that version in place, so the ValueSets
+	 * A delta import that does not make the version current still changes that version in place, so the ValueSets
 	 * that use the CodeSystem are invalidated.
 	 */
 	// Created by Claude Opus 5.5

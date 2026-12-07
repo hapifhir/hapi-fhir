@@ -874,7 +874,7 @@ public class RestfulServerUtils {
 
 				String key;
 				String value;
-				if (eqIndex == -1 || eqIndex >= next.length() - 2) {
+				if (eqIndex == -1 || eqIndex >= next.length() - 1) {
 					key = next;
 					value = "";
 				} else {
@@ -895,6 +895,10 @@ public class RestfulServerUtils {
 				} else if (key.equals(Constants.HEADER_PREFER_RESPOND_ASYNC)) {
 
 					retVal.setRespondAsync(true);
+
+				} else if (key.equals(Constants.HEADER_PREFER_WAIT)) {
+
+					retVal.setWait(cleanUpValue(value));
 				}
 			}
 		}
@@ -902,10 +906,7 @@ public class RestfulServerUtils {
 	}
 
 	private static String cleanUpValue(String value) {
-		if (value.length() < 2) {
-			value = "";
-		}
-		if ('"' == value.charAt(0) && '"' == value.charAt(value.length() - 1)) {
+		if (value.length() >= 2 && '"' == value.charAt(0) && '"' == value.charAt(value.length() - 1)) {
 			value = value.substring(1, value.length() - 1);
 		}
 		return value;

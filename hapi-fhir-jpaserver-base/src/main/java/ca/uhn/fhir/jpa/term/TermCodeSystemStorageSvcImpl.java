@@ -320,13 +320,7 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 		CodeSystem codeSystem = myVersionCanonicalizer.codeSystemToCanonical(theCodeSystem);
 		storeConceptsIfNeeded(codeSystem, theResourceEntity, theRequestDetails);
 
-		/*
-		 * A version stored without being made current, by the first step of a terminology import, changes nothing
-		 * that expansions use yet. The import's last step brings them up to date.
-		 */
-		if (codeSystem != null
-				&& isNotBlank(codeSystem.getUrl())
-				&& ITermCodeSystemStorageSvc.isMakeVersionCurrent(theRequestDetails)) {
+		if (codeSystem != null && isNotBlank(codeSystem.getUrl())) {
 			myTermValueSetStorageSvc.invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(
 					codeSystem.getUrl());
 		}

@@ -1391,7 +1391,7 @@ abstract class TestDefinitions implements ITestDataBuilder {
 
 		assertThat(getSelectSql(3)).contains(" from HFJ_HISTORY_TAG rht1_0 ");
 		if (myIncludePartitionIdsInPks) {
-			assertThat(getSelectSql(3)).contains(" where (rht1_0.PARTITION_ID,rht1_0.RES_VER_PID) in (('1',");
+			assertThat(getSelectSql(3)).contains(" where ((rht1_0.PARTITION_ID='1' and rht1_0.RES_VER_PID in ('");
 		} else {
 			assertThat(getSelectSql(3)).contains(" where (rht1_0.RES_VER_PID) in ('");
 		}
@@ -1434,7 +1434,7 @@ abstract class TestDefinitions implements ITestDataBuilder {
 
 		assertThat(getSelectSql(3)).contains(" from HFJ_RES_TAG rt1_0 ");
 		if (myIncludePartitionIdsInPks) {
-			assertThat(getSelectSql(3)).contains(" where (rt1_0.RES_ID,rt1_0.PARTITION_ID) in (('" + id + "','1'))");
+			assertThat(getSelectSql(3)).contains(" where ((rt1_0.PARTITION_ID='1' and rt1_0.RES_ID in ('" + id + "')))");
 		} else {
 			assertThat(getSelectSql(3)).contains(" where (rt1_0.RES_ID) in ('" + id + "')");
 		}

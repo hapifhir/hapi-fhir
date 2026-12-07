@@ -371,7 +371,7 @@ public class MdmOperationPointcutsIT extends BaseMdmProviderR4Test {
 		myMdmProvider.clearMdmLinks(
 			resourceTypes, // resource type filter
 			null, // batchsize
-			new ServletRequestDetails()
+			myRequestDetails
 		);
 
 		// verify

@@ -59,7 +59,8 @@ job depends on which resource changed:
   request. To find them, call [`$hapi.fhir.expansion-status`](#expansion-status) with
   `expansionStatus=NOT_EXPANDED`. A terminology upload
   (`$hapi.fhir.upload-terminology.create-job`) resets them when it finishes; an `ADD` or `REMOVE` upload also
-  resets them as each part of it is stored.
+  resets them as each part of it is stored. A pre-expansion that was already running is
+  discarded when it finishes, so it cannot store the old codes.
 
   A `ValueSet` that uses the `CodeSystem` only through an included `ValueSet` keeps its status and expansion,
   unless its expansion already holds codes from the `CodeSystem`: invoke `$invalidate-expansion` on it after
@@ -271,6 +272,13 @@ example: `Unable to expand ValueSet because CodeSystem could not be found: http:
   CodeSystem type.
 - **Circular reference** — The CodeSystem contains circular concept hierarchies.
 
+<a id="triggering-re-expansion"></a>
+
+### Triggering re-expansion
+
+After resolving the root cause, use [`$invalidate-expansion`](#invalidate-expansion)
+on each affected `ValueSet` to queue a new pre-expansion job.
+
 <a id="valuesets-left-at-expansion-in-progress"></a>
 
 ### ValueSets left at `EXPANSION_IN_PROGRESS`
@@ -288,10 +296,3 @@ GET [base]/ValueSet/$hapi.fhir.expansion-status?expansionStatus=EXPANSION_IN_PRO
 
 Invoke [`$invalidate-expansion`](#invalidate-expansion) on each such `ValueSet`. The new job expands it
 again and removes what the earlier job left behind.
-
-<a id="triggering-re-expansion"></a>
-
-### Triggering re-expansion
-
-After resolving the root cause, use [`$invalidate-expansion`](#invalidate-expansion)
-on each affected `ValueSet` to queue a new pre-expansion job.
