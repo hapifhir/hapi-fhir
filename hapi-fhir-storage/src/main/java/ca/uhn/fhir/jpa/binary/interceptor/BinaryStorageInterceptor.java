@@ -166,6 +166,7 @@ public class BinaryStorageInterceptor<T extends IPrimitiveType<byte[]>> {
 			IBaseResource theResource,
 			Pointcut thePointcut)
 			throws IOException {
+		blockIllegalExternalExtensions(null, theResource);
 		extractLargeBinaries(theRequestDetails, theTransactionDetails, theResource, null, thePointcut);
 	}
 
