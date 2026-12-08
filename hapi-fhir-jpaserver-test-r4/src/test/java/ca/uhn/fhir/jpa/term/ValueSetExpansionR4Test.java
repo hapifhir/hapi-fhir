@@ -68,6 +68,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static ca.uhn.fhir.batch2.jobs.reindex.ReindexUtils.JOB_REINDEX;
 import static ca.uhn.fhir.jpa.term.TerminologySvcDeltaR4Test.newDeltaCodeSystem;
@@ -83,12 +84,12 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
-
 @SuppressWarnings("LoggingSimilarMessage")
 public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSetExpansionIT {
 	private static final Logger ourLog = LoggerFactory.getLogger(ValueSetExpansionR4Test.class);
 
 	private final ValueSetTestUtil myValueSetTestUtil = new ValueSetTestUtil(FhirVersionEnum.R4);
+
 
 	private final List<String> myCodesInExtensionValueSet = List.of(
 		"8450-9",
@@ -121,6 +122,11 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 	public void afterEach() {
 		SearchBuilder.setMaxPageSizeForTest(null);
 		TermReadSvcImpl.setForceDisableHibernateSearchForUnitTest(false);
+		setUseCurrentVersionForUnknownCodeSystemVersion(new JpaStorageSettings().isUseCurrentVersionForUnknownCodeSystemVersion());
+	}
+
+	private void setUseCurrentVersionForUnknownCodeSystemVersion(boolean theUseCurrentVersion) {
+		myStorageSettings.setUseCurrentVersionForUnknownCodeSystemVersion(theUseCurrentVersion);
 	}
 
 	@Override
@@ -1059,8 +1065,8 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		try {
 			myValueSetDao.expand(vs, new ValueSetExpansionOptions());
 			fail();
-		} catch (InternalErrorException e) {
-			assertEquals(Msg.code(888) + "org.hl7.fhir.common.hapi.validation.support.InMemoryTerminologyServerValidationSupport$ExpansionCouldNotBeCompletedInternallyException: " + Msg.code(702) + "Unable to expand ValueSet because CodeSystem could not be found: http://unknown-system", e.getMessage());
+		} catch (InvalidRequestException e) {
+			assertEquals(Msg.code(888) + Msg.code(702) + "Unable to expand ValueSet because CodeSystem could not be found: http://unknown-system", e.getMessage());
 		}
 
 		// Try validating a code against this VS - This code isn't in a system that's included by the VS, so we know
@@ -1091,8 +1097,8 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		try {
 			myValueSetDao.expand(vs, new ValueSetExpansionOptions());
 			fail();
-		} catch (InternalErrorException e) {
-			assertEquals(Msg.code(888) + "org.hl7.fhir.common.hapi.validation.support.InMemoryTerminologyServerValidationSupport$ExpansionCouldNotBeCompletedInternallyException: " + Msg.code(702) + "Unable to expand ValueSet because CodeSystem could not be found: http://unknown-system", e.getMessage());
+		} catch (InvalidRequestException e) {
+			assertEquals(Msg.code(888) + Msg.code(702) + "Unable to expand ValueSet because CodeSystem could not be found: http://unknown-system", e.getMessage());
 		}
 
 		runInTransaction(()->{
@@ -1709,6 +1715,11 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		});
 	}
 
+	/**
+	 * The include enumerates a code from version 0.17, and only another version is installed. R5
+	 * {@code ValueSet/$expand} requires an error when the server "has the wrong version", so neither the
+	 * expansion, validation nor the pre-expansion takes the enumeration at face value.
+	 */
 	@Test
 	public void testExpandValueSet_VsIsEnumeratedWithVersionedSystem_CsOnlyDifferentVersionPresent() {
 		CodeSystem cs = new CodeSystem();
@@ -1741,95 +1752,32 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 
 		TermReadSvcImpl.setForceDisableHibernateSearchForUnitTest(true);
 
-		// Expand VS
-		expansion = myValueSetDao.expand(vsId, new ValueSetExpansionOptions(), mySrd);
-		assertThat(myValueSetTestUtil.extractExpansionMessage(expansion)).contains("Current status: NOT_EXPANDED");
-		assertThat(myValueSetTestUtil.toCodes(expansion)).containsExactly("28571000087109");
+		// Expand VS - the include names version 0.17, which is not installed
+		assertThatThrownBy(() -> myValueSetDao.expand(vsId, new ValueSetExpansionOptions(), mySrd))
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessageContaining("http://snomed.info/sct|0.17");
 
-		// Validate code - good
+		// Validate code - listed in the ValueSet, but no current version backs it
 		codeSystemUrl = "http://snomed.info/sct";
 		code = "28571000087109";
-		String display;
 		IValidationSupport.CodeValidationResult outcome = myValueSetDao.validateCode(null, vsId, new CodeType(code), new UriType(codeSystemUrl), new StringType(null), null, null, mySrd);
-		assertTrue(outcome.isOk(), outcome.getMessage() + "\n" + myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(outcome.toParameters(myFhirContext)) + "\n" + outcome.getSourceDetails());
-		assertEquals("28571000087109", outcome.getCode());
-		assertEquals("MODERNA COVID-19 mRNA-1273", outcome.getDisplay());
-		assertEquals("0.17", outcome.getCodeSystemVersion());
-		assertThat(outcome.getSourceDetails()).contains("Code was validated against in-memory expansion of ValueSet: http://ehealthontario.ca/fhir/ValueSet/vaccinecode");
-
-		// Validate code - good code, bad display
-		codeSystemUrl = "http://snomed.info/sct";
-		code = "28571000087109";
-		display = "BLAH";
-		outcome = myValueSetDao.validateCode(null, vsId, new CodeType(code), new UriType(codeSystemUrl), new StringType(display), null, null, mySrd);
-		assertTrue(outcome.isOk());
-		assertEquals("28571000087109", outcome.getCode());
-		assertEquals("MODERNA COVID-19 mRNA-1273", outcome.getDisplay());
-		assertThat(outcome.getMessage()).contains("Concept Display \"BLAH\" does not match expected \"MODERNA COVID-19 mRNA-1273\" for 'http://snomed.info/sct#28571000087109' for in-memory expansion of ValueSet 'http://ehealthontario.ca/fhir/ValueSet/vaccinecode'");
-		assertEquals("Code was validated against in-memory expansion of ValueSet: http://ehealthontario.ca/fhir/ValueSet/vaccinecode", outcome.getSourceDetails());
-		assertEquals("0.17", outcome.getCodeSystemVersion());
-
-		// Validate code - good code, good display
-		codeSystemUrl = "http://snomed.info/sct";
-		code = "28571000087109";
-		display = "MODERNA COVID-19 mRNA-1273";
-		outcome = myValueSetDao.validateCode(null, vsId, new CodeType(code), new UriType(codeSystemUrl), new StringType(display), null, null, mySrd);
-		assertTrue(outcome.isOk());
-		assertEquals("28571000087109", outcome.getCode());
-		assertEquals("MODERNA COVID-19 mRNA-1273", outcome.getDisplay());
-		assertEquals("0.17", outcome.getCodeSystemVersion());
+		assertFalse(outcome.isOk());
+		assertThat(outcome.getMessage()).contains("http://snomed.info/sct|0.17");
 
 		// Validate code - bad code
-		codeSystemUrl = "http://snomed.info/sct";
 		code = "BLAH";
-		outcome = myValueSetDao.validateCode(null, vsId, new CodeType(code), new UriType(codeSystemUrl), new StringType(display), null, null, mySrd);
+		outcome = myValueSetDao.validateCode(null, vsId, new CodeType(code), new UriType(codeSystemUrl), new StringType(null), null, null, mySrd);
 		assertFalse(outcome.isOk());
 		assertNull(outcome.getCode());
 		assertNull(outcome.getDisplay());
 		assertNull(outcome.getCodeSystemVersion());
 
-		// Calculate pre-expansions
-		myTerminologyTestHelper.startValueSetExpansionJobAndWaitForCompletion("http://ehealthontario.ca/fhir/ValueSet/vaccinecode", "0.1.17");
-
-		// Validate code - good
-		codeSystemUrl = "http://snomed.info/sct";
+		// Pre-expansion fails too, and stores nothing for later validation to answer from
+		myBatch2JobHelper.awaitNoJobsRunning();
+		runInTransaction(() -> assertEquals(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, myTermValueSetDao.findTermValueSetByUrlAndVersion("http://ehealthontario.ca/fhir/ValueSet/vaccinecode", "0.1.17").orElseThrow().getExpansionStatus()));
 		code = "28571000087109";
 		outcome = myValueSetDao.validateCode(null, vsId, new CodeType(code), new UriType(codeSystemUrl), new StringType(null), null, null, mySrd);
-		assertTrue(outcome.isOk());
-		assertEquals("28571000087109", outcome.getCode());
-		assertEquals("MODERNA COVID-19 mRNA-1273", outcome.getDisplay());
-		assertEquals("0.17", outcome.getCodeSystemVersion());
-		assertThat(outcome.getMessage()).startsWith("Code validation occurred using a ValueSet expansion that was pre-calculated at ");
-
-		// Validate code - good code, bad display
-		codeSystemUrl = "http://snomed.info/sct";
-		code = "28571000087109";
-		display = "BLAH";
-		outcome = myValueSetDao.validateCode(null, vsId, new CodeType(code), new UriType(codeSystemUrl), new StringType(display), null, null, mySrd);
-		assertTrue(outcome.isOk());
-		assertEquals("28571000087109", outcome.getCode());
-		assertEquals("MODERNA COVID-19 mRNA-1273", outcome.getDisplay());
-		assertEquals("0.17", outcome.getCodeSystemVersion());
-		assertEquals("Concept Display \"BLAH\" does not match expected \"MODERNA COVID-19 mRNA-1273\" for 'http://snomed.info/sct#28571000087109'", outcome.getMessage());
-
-		// Validate code - good code, good display
-		codeSystemUrl = "http://snomed.info/sct";
-		code = "28571000087109";
-		display = "MODERNA COVID-19 mRNA-1273";
-		outcome = myValueSetDao.validateCode(null, vsId, new CodeType(code), new UriType(codeSystemUrl), new StringType(display), null, null, mySrd);
-		assertTrue(outcome.isOk());
-		assertEquals("28571000087109", outcome.getCode());
-		assertEquals("MODERNA COVID-19 mRNA-1273", outcome.getDisplay());
-		assertEquals("0.17", outcome.getCodeSystemVersion());
-
-		// Validate code - bad code
-		codeSystemUrl = "http://snomed.info/sct";
-		code = "BLAH";
-		outcome = myValueSetDao.validateCode(null, vsId, new CodeType(code), new UriType(codeSystemUrl), new StringType(display), null, null, mySrd);
 		assertFalse(outcome.isOk());
-		assertNull(outcome.getCode());
-		assertNull(outcome.getDisplay());
-		assertNull(outcome.getCodeSystemVersion());
 	}
 
 
@@ -1876,6 +1824,11 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		assertThat(outcome.getMessage()).contains("Empty compose list for include");
 	}
 
+	/**
+	 * As {@link #testExpandValueSet_VsIsEnumeratedWithVersionedSystem_CsOnlyDifferentVersionPresent}, for a
+	 * fragment CodeSystem: the enumerated code is not taken at face value for a version that is not installed, and
+	 * the pre-expansion fails instead of storing it.
+	 */
 	@Test
 	public void testExpandValueSet_VsIsEnumeratedWithVersionedSystem_CsIsFragmentWithWrongVersion() {
 		CodeSystem cs = new CodeSystem();
@@ -1906,33 +1859,27 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		runInTransaction(() -> assertNull(myTermCodeSystemDao.findByCodeSystemUri("http://snomed.info/sct")));
 		runInTransaction(() -> assertEquals(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED, myTermValueSetDao.findTermValueSetByUrlAndVersion("http://ehealthontario.ca/fhir/ValueSet/vaccinecode", "0.1.17").orElseThrow().getExpansionStatus()));
 
-		// In memory expansion
-		ValueSet expansion = myValueSetDao.expand(vs, new ValueSetExpansionOptions());
-		ourLog.debug(myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(expansion));
-		assertThat(myValueSetTestUtil.extractExpansionMessage(expansion)).contains("has not yet been pre-expanded");
-		assertThat(myValueSetTestUtil.extractExpansionMessage(expansion)).contains("Current status: NOT_EXPANDED");
-		assertThat(myValueSetTestUtil.toCodes(expansion)).containsExactly("28571000087109");
+		// In memory expansion - http://foo-cs is installed, but not at version 0.17
+		assertThatThrownBy(() -> myValueSetDao.expand(vs, new ValueSetExpansionOptions()))
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessageContaining("http://foo-cs|0.17");
 
-		codeSystemUrl = "http://snomed.info/sct";
+		// Validate against the include's own system, so the code is rejected for the missing version alone
+		codeSystemUrl = "http://foo-cs";
 		valueSetUrl = "http://ehealthontario.ca/fhir/ValueSet/vaccinecode";
 		code = "28571000087109";
 		IValidationSupport.CodeValidationResult outcome = myValueSetDao.validateCode(new CodeType(valueSetUrl), null, new CodeType(code), new CodeType(codeSystemUrl), null, null, null, mySrd);
 		assertFalse(outcome.isOk());
-		assertThat(outcome.getMessage()).contains("Unknown code 'http://snomed.info/sct#28571000087109' for in-memory expansion of ValueSet 'http://ehealthontario.ca/fhir/ValueSet/vaccinecode'");
 		assertEquals("error", outcome.getSeverityCode());
+		assertThat(outcome.getUnknownSystems()).containsExactly("http://foo-cs|0.17");
 
-		// Perform Pre-Expansion
+		// Pre-expansion fails, so nothing is stored to serve later expansions from
 		myBatch2JobHelper.awaitNoJobsRunning();
-
-		// Make sure it's done
 		runInTransaction(() -> assertNull(myTermCodeSystemDao.findByCodeSystemUri("http://snomed.info/sct")));
-		runInTransaction(() -> assertEquals(TermValueSetPreExpansionStatusEnum.EXPANDED, myTermValueSetDao.findTermValueSetByUrlAndVersion("http://ehealthontario.ca/fhir/ValueSet/vaccinecode", "0.1.17").orElseThrow().getExpansionStatus()));
-
-		// Try expansion again
-		expansion = myValueSetDao.expand(vs, new ValueSetExpansionOptions());
-		ourLog.debug(myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(expansion));
-		assertThat(myValueSetTestUtil.extractExpansionMessage(expansion)).contains("ValueSet was expanded using an expansion that was pre-calculated");
-		assertThat(myValueSetTestUtil.toCodes(expansion)).containsExactly("28571000087109");
+		runInTransaction(() -> assertEquals(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, myTermValueSetDao.findTermValueSetByUrlAndVersion("http://ehealthontario.ca/fhir/ValueSet/vaccinecode", "0.1.17").orElseThrow().getExpansionStatus()));
+		assertThatThrownBy(() -> myValueSetDao.expand(vs, new ValueSetExpansionOptions()))
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessageContaining("http://foo-cs|0.17");
 	}
 
 	@Test
@@ -1965,19 +1912,19 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		runInTransaction(() -> assertEquals(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED, myTermValueSetDao.findTermValueSetByUrlAndVersion("http://ehealthontario.ca/fhir/ValueSet/vaccinecode", "0.1.17").orElseThrow().getExpansionStatus()));
 
 		// In memory expansion
-		try {
-			myValueSetDao.expand(vs, new ValueSetExpansionOptions());
-		} catch (InternalErrorException e) {
-			assertEquals(Msg.code(888) + "org.hl7.fhir.common.hapi.validation.support.InMemoryTerminologyServerValidationSupport$ExpansionCouldNotBeCompletedInternallyException: " + Msg.code(702) + "Unable to expand ValueSet because CodeSystem could not be found: http://foo-cs|0.17", e.getMessage());
-		}
+		assertThatThrownBy(() -> myValueSetDao.expand(vs, new ValueSetExpansionOptions()))
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessage(Msg.code(888) + Msg.code(702) + "Unable to expand ValueSet because CodeSystem could not be found: http://foo-cs|0.17");
 
-		codeSystemUrl = "http://snomed.info/sct";
+		// Validate against the include's own system, so the code is rejected for the missing version alone
+		codeSystemUrl = "http://foo-cs";
 		valueSetUrl = "http://ehealthontario.ca/fhir/ValueSet/vaccinecode";
 		code = "28571000087109";
 		IValidationSupport.CodeValidationResult outcome = myValueSetDao.validateCode(new CodeType(valueSetUrl), null, new CodeType(code), new CodeType(codeSystemUrl), null, null, null, mySrd);
 		assertFalse(outcome.isOk());
-		assertThat(outcome.getMessage()).contains("Unknown code 'http://snomed.info/sct#28571000087109' for in-memory expansion of ValueSet 'http://ehealthontario.ca/fhir/ValueSet/vaccinecode'");
+		assertThat(outcome.getMessage()).contains("http://foo-cs|0.17");
 		assertEquals("error", outcome.getSeverityCode());
+		assertThat(outcome.getUnknownSystems()).containsExactly("http://foo-cs|0.17");
 
 		// Perform Pre-Expansion
 		myBatch2JobHelper.awaitNoJobsRunning();
@@ -1987,13 +1934,256 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		runInTransaction(() -> assertEquals(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, myTermValueSetDao.findTermValueSetByUrlAndVersion("http://ehealthontario.ca/fhir/ValueSet/vaccinecode", "0.1.17").orElseThrow().getExpansionStatus()));
 
 		// Try expansion again
-		try {
-			myValueSetDao.expand(vs, new ValueSetExpansionOptions());
-		} catch (InternalErrorException e) {
-			assertEquals(Msg.code(888) + "org.hl7.fhir.common.hapi.validation.support.InMemoryTerminologyServerValidationSupport$ExpansionCouldNotBeCompletedInternallyException: " + Msg.code(702) + "Unable to expand ValueSet because CodeSystem could not be found: http://foo-cs|0.17", e.getMessage());
-		}
+		assertThatThrownBy(() -> myValueSetDao.expand(vs, new ValueSetExpansionOptions()))
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessage(Msg.code(888) + Msg.code(702) + "Unable to expand ValueSet because CodeSystem could not be found: http://foo-cs|0.17");
 	}
 
+
+	/**
+	 * With {@code useCurrentVersionForUnknownCodeSystemVersion} on, an include naming a version that is not
+	 * installed is expanded from the current version: listed codes that version lacks drop out, and a
+	 * warning names both versions.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void expandValueSet_useCurrentVersionAndListedCodes_expandsFromCurrentVersion() {
+		// Setup
+		setUseCurrentVersionForUnknownCodeSystemVersion(true);
+		createCodeSystemAndValueSetNamingAnotherVersion(true);
+
+		// Test
+		ValueSet expansion = myValueSetDao.expand(new IdType("ValueSet/unknown-version"), new ValueSetExpansionOptions(), mySrd);
+
+		// Verify
+		assertThat(myValueSetTestUtil.toCodes(expansion)).containsExactly("A");
+		assertThat(expansion.getMeta().getExtensionsByUrl(EXT_VALUESET_EXPANSION_MESSAGE))
+			.extracting(t -> t.getValue().primitiveValue())
+			.contains(VERSION_REPLACED_WARNING);
+	}
+
+	/**
+	 * As {@link #expandValueSet_useCurrentVersionAndListedCodes_expandsFromCurrentVersion} without Hibernate Search,
+	 * whose database expansion takes listed codes as listed.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void expandValueSet_useCurrentVersionAndListedCodesWithoutHibernateSearch_leavesOutCodesTheCurrentVersionLacks() {
+		// Setup
+		TermReadSvcImpl.setForceDisableHibernateSearchForUnitTest(true);
+		setUseCurrentVersionForUnknownCodeSystemVersion(true);
+		createCodeSystemAndValueSetNamingAnotherVersion(true);
+
+		// Test
+		ValueSet expansion = myValueSetDao.expand(new IdType("ValueSet/unknown-version"), new ValueSetExpansionOptions(), mySrd);
+
+		// Verify
+		assertThat(myValueSetTestUtil.toCodes(expansion)).containsExactly("A");
+	}
+
+	/**
+	 * When the current version has none of the listed codes, the include contributes nothing, rather than standing
+	 * for the whole code system.
+	 */
+	// Created by Claude Opus 5.5
+	@ParameterizedTest
+	@ValueSource(booleans = {true, false})
+	void expandValueSet_useCurrentVersionAndNoListedCodeInCurrentVersion_isEmpty(boolean theHibernateSearchDisabled) {
+		// Setup
+		TermReadSvcImpl.setForceDisableHibernateSearchForUnitTest(theHibernateSearchDisabled);
+		setUseCurrentVersionForUnknownCodeSystemVersion(true);
+		createCodeSystemAndValueSetNamingAnotherVersion(true);
+		ValueSet vs = myValueSetDao.read(new IdType("ValueSet/unknown-version"), mySrd);
+		vs.getCompose().getIncludeFirstRep().getConcept().removeIf(t -> t.getCode().equals("A"));
+		myValueSetDao.update(vs, mySrd);
+
+		// Test
+		ValueSet expansion = myValueSetDao.expand(new IdType("ValueSet/unknown-version"), new ValueSetExpansionOptions(), mySrd);
+
+		// Verify
+		assertThat(myValueSetTestUtil.toCodes(expansion)).isEmpty();
+	}
+
+	// Created by Claude Opus 5.5
+	@Test
+	void expandValueSet_useCurrentVersionAndWholeSystemInclude_expandsEveryInstalledCode() {
+		// Setup
+		setUseCurrentVersionForUnknownCodeSystemVersion(true);
+		createCodeSystemAndValueSetNamingAnotherVersion(false);
+
+		// Test
+		ValueSet expansion = myValueSetDao.expand(new IdType("ValueSet/unknown-version"), new ValueSetExpansionOptions(), mySrd);
+
+		// Verify
+		assertThat(myValueSetTestUtil.toCodes(expansion)).containsExactlyInAnyOrder("A", "C");
+	}
+
+	// Created by Claude Opus 5.5
+	@Test
+	void validateCode_useCurrentVersion_acceptsInstalledCodesBeforeAndAfterPreExpansion() {
+		// Setup
+		setUseCurrentVersionForUnknownCodeSystemVersion(true);
+		createCodeSystemAndValueSetNamingAnotherVersion(true);
+
+		// Test
+		IValidationSupport.CodeValidationResult beforePreExpansionA = validateCodeInValueSetNamingUnknownVersion("A");
+		IValidationSupport.CodeValidationResult beforePreExpansionB = validateCodeInValueSetNamingUnknownVersion("B");
+		myBatch2JobHelper.awaitNoJobsRunning();
+		IValidationSupport.CodeValidationResult afterPreExpansionA = validateCodeInValueSetNamingUnknownVersion("A");
+		IValidationSupport.CodeValidationResult afterPreExpansionB = validateCodeInValueSetNamingUnknownVersion("B");
+
+		// Verify
+		assertThat(beforePreExpansionA.isOk()).as(beforePreExpansionA.getMessage()).isTrue();
+		assertThat(beforePreExpansionA.getMessage()).contains(VERSION_REPLACED_WARNING);
+		assertThat(beforePreExpansionA.getUnknownSystems()).isEmpty();
+		assertThat(beforePreExpansionB.isOk()).isFalse();
+		runInTransaction(() -> assertThat(myTermValueSetDao
+				.findTermValueSetByUrlAndNullVersion("http://example.org/ValueSet/unknown-version")
+				.orElseThrow()
+				.getExpansionStatus())
+			.isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED));
+		assertThat(afterPreExpansionA.isOk()).as(afterPreExpansionA.getMessage()).isTrue();
+		assertThat(afterPreExpansionB.isOk()).isFalse();
+	}
+
+	// Created by Claude Opus 5.5
+	@Test
+	void expandValueSet_settingOff_failsNamingTheUnknownVersion() {
+		// Setup
+		createCodeSystemAndValueSetNamingAnotherVersion(true);
+
+		// Test & Verify
+		assertThatThrownBy(() -> myValueSetDao.expand(new IdType("ValueSet/unknown-version"), new ValueSetExpansionOptions(), mySrd))
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessageContaining("http://example.org/CodeSystem/versioned|0.0.1");
+	}
+
+	/**
+	 * A listed code the code system doesn't have is left out of the expansion, with or without Hibernate Search. A
+	 * {@code not-present} code system has none of the listed codes, so the expansion is empty.
+	 */
+	// Created by Claude Opus 5.5
+	@ParameterizedTest
+	@CsvSource(textBlock = """
+		true,  COMPLETE,   A
+		false, COMPLETE,   A
+		true,  NOTPRESENT,
+		false, NOTPRESENT,
+		""")
+	void expandValueSet_listedCodeMissingFromCodeSystem_leavesItOut(
+			boolean theHibernateSearchDisabled, CodeSystem.CodeSystemContentMode theContent, String theExpectedCode) {
+		// Setup
+		TermReadSvcImpl.setForceDisableHibernateSearchForUnitTest(theHibernateSearchDisabled);
+		createCodeSystemAndValueSetListingMissingCode(theContent);
+
+		// Test
+		ValueSet expansion = myValueSetDao.expand(new IdType("ValueSet/listed-missing"), new ValueSetExpansionOptions(), mySrd);
+
+		// Verify
+		assertThat(myValueSetTestUtil.toCodes(expansion))
+			.containsExactlyElementsOf(Stream.ofNullable(theExpectedCode).toList());
+	}
+
+	/**
+	 * The stored pre-expansion leaves out a listed code the code system doesn't have, so {@code $validate-code}
+	 * answered from it rejects that code.
+	 */
+	// Created by Claude Opus 5.5
+	@ParameterizedTest
+	@ValueSource(booleans = {true, false})
+	void validateCode_preExpandedValueSetListsCodeMissingFromCodeSystem_rejectsIt(boolean theHibernateSearchDisabled) {
+		// Setup
+		TermReadSvcImpl.setForceDisableHibernateSearchForUnitTest(theHibernateSearchDisabled);
+		createCodeSystemAndValueSetListingMissingCode(CodeSystem.CodeSystemContentMode.COMPLETE);
+		myBatch2JobHelper.awaitNoJobsRunning();
+
+		// Test
+		IValidationSupport.CodeValidationResult listedAndStored = validateCodeInValueSetListingMissingCode("A");
+		IValidationSupport.CodeValidationResult listedNotStored = validateCodeInValueSetListingMissingCode("NOT-STORED");
+
+		// Verify
+		runInTransaction(() -> assertThat(myTermValueSetDao
+				.findTermValueSetByUrlAndNullVersion("http://example.org/ValueSet/listed-missing")
+				.orElseThrow()
+				.getExpansionStatus())
+			.isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED));
+		assertThat(listedAndStored.isOk()).as(listedAndStored.getMessage()).isTrue();
+		assertThat(listedAndStored.getMessage()).contains("pre-calculated");
+		assertThat(listedNotStored.isOk()).as(listedNotStored.getMessage()).isFalse();
+	}
+
+	private void createCodeSystemAndValueSetListingMissingCode(CodeSystem.CodeSystemContentMode theContent) {
+		CodeSystem cs = new CodeSystem();
+		cs.setId("listed-missing");
+		cs.setUrl("http://example.org/CodeSystem/listed-missing");
+		cs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		cs.setContent(theContent);
+		if (theContent != CodeSystem.CodeSystemContentMode.NOTPRESENT) {
+			cs.addConcept().setCode("A");
+		}
+		myCodeSystemDao.update(cs, mySrd);
+
+		ValueSet vs = new ValueSet();
+		vs.setId("listed-missing");
+		vs.setUrl("http://example.org/ValueSet/listed-missing");
+		vs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		ValueSet.ConceptSetComponent include =
+			vs.getCompose().addInclude().setSystem("http://example.org/CodeSystem/listed-missing");
+		include.addConcept().setCode("A");
+		include.addConcept().setCode("NOT-STORED");
+		myValueSetDao.update(vs, mySrd);
+	}
+
+	private IValidationSupport.CodeValidationResult validateCodeInValueSetListingMissingCode(String theCode) {
+		return myValueSetDao.validateCode(
+			new CodeType("http://example.org/ValueSet/listed-missing"),
+			null,
+			new CodeType(theCode),
+			new CodeType("http://example.org/CodeSystem/listed-missing"),
+			null,
+			null,
+			null,
+			mySrd);
+	}
+
+	private static final String VERSION_REPLACED_WARNING = "CodeSystem 'http://example.org/CodeSystem/versioned' "
+		+ "version '0.0.1' is unknown, so version '1.0.0' was used instead";
+
+	private void createCodeSystemAndValueSetNamingAnotherVersion(boolean theListCodes) {
+		CodeSystem cs = new CodeSystem();
+		cs.setId("versioned");
+		cs.setUrl("http://example.org/CodeSystem/versioned");
+		cs.setVersion("1.0.0");
+		cs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		cs.setContent(CodeSystem.CodeSystemContentMode.COMPLETE);
+		cs.addConcept().setCode("A").setDisplay("Code A");
+		cs.addConcept().setCode("C").setDisplay("Code C");
+		myCodeSystemDao.update(cs, mySrd);
+
+		ValueSet vs = new ValueSet();
+		vs.setId("unknown-version");
+		vs.setUrl("http://example.org/ValueSet/unknown-version");
+		vs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		ValueSet.ConceptSetComponent include =
+			vs.getCompose().addInclude().setSystem("http://example.org/CodeSystem/versioned").setVersion("0.0.1");
+		if (theListCodes) {
+			include.addConcept().setCode("A");
+			include.addConcept().setCode("B");
+		}
+		myValueSetDao.update(vs, mySrd);
+	}
+
+	private IValidationSupport.CodeValidationResult validateCodeInValueSetNamingUnknownVersion(String theCode) {
+		return myValueSetDao.validateCode(
+			new CodeType("http://example.org/ValueSet/unknown-version"),
+			null,
+			new CodeType(theCode),
+			new CodeType("http://example.org/CodeSystem/versioned"),
+			null,
+			null,
+			null,
+			mySrd);
+	}
 
 	@Test
 	public void testExpandValueSet_VsUsesVersionedSystem_CsIsFragmentWithoutCode() {
@@ -2274,19 +2464,9 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 	}
 
 	@Test
-	public void reindexCodeSystems_withDeferredCodeSystems_reindexesAllCodeSystems() {
+	public void reindexCodeSystems_withQueuedCodeSystemVersionDeletion_reindexesAllCodeSystems() {
 		// setup
-		int deferredIndexingDefault = myStorageSettings.getDeferIndexingForCodesystemsOfSize();
-
 		try {
-			/// The deferred count must be less than the number of
-			/// concepts we are going to be uploading.
-			/// That way, when we do the reindex, it will defer
-			/// the additional code systems for a later job run.
-			/// See [TermCodeSystemStorageSvcImpl#addConceptInHierarchy(TermCodeSystemVersion, Collection, TermConcept, UploadStatistics, Map, int)]
-			/// Our CodeSystem below only has 6 Concepts to add.
-			/// So we'll set the deferred count to 3 (so 3 will be deferred)
-			myStorageSettings.setDeferIndexingForCodesystemsOfSize(3);
 			/*
 			 * We're also setting our retry delay to a short timeframe
 			 * so this test doesn't run too long.
@@ -2379,8 +2559,26 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 			// create our ValueSet
 			myValueSetDao.update(vs, rq);
 
+			/*
+			 * Storing the ValueSet starts its pre-expansion. Let it finish before the
+			 * code system exists, so that storing the code system discards it. A
+			 * pre-expansion still running at that point would be kept, with no concepts.
+			 */
+			myBatch2JobHelper.awaitNoJobsRunning();
+
 			// and the code system
 			myCodeSystemDao.update(cs, rq);
+
+			/*
+			 * Storing the code system again queues the version it supersedes
+			 * for deletion. That way, when we do the reindex, there is deferred
+			 * terminology work that it has to wait for.
+			 */
+			cs.setTitle("IDMS Internal Submission Types");
+			myCodeSystemDao.update(cs, rq);
+			assertThat(myTerminologyDeferredStorageSvc.isStorageQueueEmpty(true))
+				.as("Test setup expects the superseded CodeSystem version to be queued for deletion")
+				.isFalse();
 
 			// sanity check to make sure our code system was actually created
 			SearchParameterMap spMap = new SearchParameterMap();
@@ -2431,7 +2629,6 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 			assertEquals(cs.getConcept().size(), expanded.getExpansion().getTotal());
 		} finally {
 			// set back to standard values
-			myStorageSettings.setDeferIndexingForCodesystemsOfSize(deferredIndexingDefault);
 			ReindexUtils.setRetryDelay(null);
 		}
 	}

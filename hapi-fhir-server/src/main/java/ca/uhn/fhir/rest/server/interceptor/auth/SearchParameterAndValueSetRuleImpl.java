@@ -25,6 +25,7 @@ import ca.uhn.fhir.context.RuntimeSearchParam;
 import ca.uhn.fhir.context.support.ConceptValidationOptions;
 import ca.uhn.fhir.context.support.IValidationSupport;
 import ca.uhn.fhir.context.support.ValidationSupportContext;
+import ca.uhn.fhir.context.support.ValueSetCodeSystemFinder;
 import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.rest.api.RestOperationTypeEnum;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
@@ -41,6 +42,8 @@ import org.slf4j.Logger;
 
 import java.util.List;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
 
@@ -48,6 +51,10 @@ class SearchParameterAndValueSetRuleImpl extends RuleImplOp {
 
 	private String mySearchParameterName;
 	private String myValueSetUrl;
+	/**
+	 * Whether this is a {@code withCodeInValueSet} rule.
+	 * false for {@code withCodeNotInValueSet}
+	 */
 	private boolean myWantCode;
 
 	/**
@@ -116,6 +123,43 @@ class SearchParameterAndValueSetRuleImpl extends RuleImplOp {
 		return null;
 	}
 
+	/**
+	 * Always returns <code>false</code>: a value-set rule never applies to every resource of its type.
+	 * <p>
+	 * This rule only applies to resources whose code (in the configured search parameter) is in the value set,
+	 * or not in it when built with <code>withCodeNotInValueSet</code>. That restriction is enforced in
+	 * {@link #applyRuleLogic}, when each resource is checked, and isn't recorded in the fields the base
+	 * implementation inspects: a rule such as
+	 * <code>allow().read().resourcesOfType("Observation").withCodeInValueSet("code", url)</code> applies to a type,
+	 * has no compartment and no testers, so without this override it would be treated as allowing every
+	 * Observation to be read.
+	 * </p>
+	 * <p>
+	 * That matters for <code>_has</code> search parameters. For example, with the rule above,
+	 * <code>Patient?_has:Observation:subject:code=X</code> joins over every Observation, including those
+	 * whose code is outside the value set, which the caller isn't allowed to read. Returning <code>false</code>
+	 * keeps such a search from being allowed on the strength of this rule.
+	 * </p>
+	 *
+	 * @see RuleImplOp#isUnrestrictedWithinType()
+	 */
+	@Override
+	boolean isUnrestrictedWithinType() {
+		return false;
+	}
+
+	/**
+	 * A code whose membership could not be decided only forces DENY when the decided codes do not settle the rule.
+	 * A coding with no system or no code is incomplete: deny rules deny it, and allow rules ignore it. A concept with
+	 * only text has no coding, so it counts as no codes: deny + in has nothing to match against the VS.
+	 * <pre>
+	 * Rule           |  Condition                                       | 1 member + 1 undecided                  | 1 non-member + 1 undecided              | 1 incomplete coding         | No codes
+	 * allow + in     |  any code in the VS = ALLOW     (OR'd)           | ALLOW (1 being in is enough)            | DENY (the undecided one could be in)    | NULL                        | NULL
+	 * deny + in      |  any code in the VS = DENY      (OR'd)           | DENY (1 being in is enough)             | DENY (the undecided one could be in)    | DENY (coding is incomplete) | NULL
+	 * allow + not-in |  no codes must be in VS = ALLOW   (AND'd)        | NULL (1 is in, so rule doesn't hold)    | DENY (the undecided one could be in)    | ALLOW                       | ALLOW
+	 * deny + not-in  |  at least 1 code must not be in VS = DENY (OR'd) | DENY (the undecided one could be out)   | DENY (1 being out is enough)            | DENY (coding is incomplete) | DENY (no code shown in VS)
+	 * </pre>
+	 */
 	private AuthorizationInterceptor.Verdict applyRuleLogic(
 			FhirContext theFhirContext,
 			RequestDetails theRequestDetails,
@@ -134,6 +178,7 @@ class SearchParameterAndValueSetRuleImpl extends RuleImplOp {
 		Logger troubleshootingLog = theRuleApplier.getTroubleshootingLog();
 		boolean wantCode = myWantCode;
 
+		// do code match count
 		ISearchParamRegistry searchParamRegistry = null;
 		CodeMatchCount codeMatchCount = countMatchingCodesInValueSetForSearchParameter(
 				theResource,
@@ -145,42 +190,88 @@ class SearchParameterAndValueSetRuleImpl extends RuleImplOp {
 				troubleshootingLog,
 				operationDescription);
 
-		if (codeMatchCount.isAtLeastOneUnableToValidate()) {
-			troubleshootingLog.warn(
-					"ValueSet {} could not be validated by terminology service - Assuming DENY", myValueSetUrl);
-			return new AuthorizationInterceptor.Verdict(PolicyEnum.DENY, this);
-		}
+		// the overall code count only includes codes whose membership was decided
+		boolean anyIn = codeMatchCount.getMatchingCodeCount() > 0;
+		boolean anyOut = codeMatchCount.getMatchingCodeCount() < codeMatchCount.getOverallCodeCount();
+		boolean anyUndecided = codeMatchCount.isAtLeastOneUnableToValidate();
+		// a coding with no system or no code, which cannot be checked against the VS
+		boolean anyIncompleteCoding = codeMatchCount.getIncompleteCodingCount() > 0;
+		Supplier<AuthorizationInterceptor.Verdict> ruleVerdict = () -> newVerdict(
+				theOperation,
+				theRequestDetails,
+				theInputResource,
+				theInputResourceId,
+				theOutputResource,
+				theRuleApplier);
 
-		if (myWantCode && codeMatchCount.getMatchingCodeCount() > 0) {
-			return newVerdict(
-					theOperation,
-					theRequestDetails,
-					theInputResource,
-					theInputResourceId,
-					theOutputResource,
-					theRuleApplier);
-		} else if (!myWantCode) {
-			boolean notFound = getMode() == PolicyEnum.ALLOW && codeMatchCount.getMatchingCodeCount() == 0;
-			boolean othersFound = getMode() == PolicyEnum.DENY
-					&& codeMatchCount.getMatchingCodeCount() < codeMatchCount.getOverallCodeCount();
-			if (notFound || othersFound) {
-				AuthorizationInterceptor.Verdict verdict = newVerdict(
-						theOperation,
-						theRequestDetails,
-						theInputResource,
-						theInputResourceId,
-						theOutputResource,
-						theRuleApplier);
-				if (notFound) {
-					troubleshootingLog.debug("Code was not found in VS - Verdict: {}", verdict);
-				} else {
-					troubleshootingLog.debug("Code(s) found that are not in VS - Verdict: {}", verdict);
-				}
-				return verdict;
-			}
-		}
+		// builds the verdict of this rule and logs why the rule applied
+		Function<String, AuthorizationInterceptor.Verdict> loggedRuleVerdict = theReason -> {
+			AuthorizationInterceptor.Verdict ruleApplied = ruleVerdict.get();
+			troubleshootingLog.debug("{} - Verdict: {}", theReason, ruleApplied);
+			return ruleApplied;
+		};
 
-		return null;
+		AuthorizationInterceptor.Verdict verdict =
+				switch (getMode()) {
+					case ALLOW -> {
+						if (!myWantCode) {
+							// allow + not-in (if NONE are in we ALLOW)
+							if (anyIn) {
+								// some code in VS
+								// rule doesn't apply (null)
+								yield null;
+							} else {
+								// no codes in VS
+								// any undecided -> DENY
+								// else -> ALLOW
+								if (anyUndecided) {
+									yield undecidedDeny(troubleshootingLog);
+								}
+								AuthorizationInterceptor.Verdict allow = ruleVerdict.get();
+								troubleshootingLog.debug("Code was not found in VS - Verdict: {}", allow);
+								yield allow;
+							}
+						} else {
+							// allow + in (if ANY are in we ALLOW)
+							if (anyIn) {
+								// allow
+								yield ruleVerdict.get();
+							} else {
+								// no codes in VS
+								// any undecided -> DENY
+								// else -> rule doesn't apply (null)
+								yield anyUndecided ? undecidedDeny(troubleshootingLog) : null;
+							}
+						}
+					}
+					case DENY -> {
+						if (myWantCode ? anyIn : anyOut) {
+							yield loggedRuleVerdict.apply(
+									myWantCode ? "Code(s) found that are in VS" : "Code(s) found that are not in VS");
+						}
+						if (anyUndecided) {
+							yield undecidedDeny(troubleshootingLog);
+						}
+						if (anyIncompleteCoding) {
+							yield loggedRuleVerdict.apply("Coding(s) found that cannot be checked against VS");
+						}
+						if (!myWantCode && !anyIn) {
+							yield loggedRuleVerdict.apply("No code was found in VS");
+						}
+						yield null;
+					}
+				};
+
+		return verdict;
+	}
+
+	/**
+	 * A code whose membership could not be decided might change the verdict, so the rule denies
+	 */
+	private AuthorizationInterceptor.Verdict undecidedDeny(Logger theTroubleshootingLog) {
+		theTroubleshootingLog.warn(
+				"ValueSet {} could not be validated by terminology service - Assuming DENY", myValueSetUrl);
+		return new AuthorizationInterceptor.Verdict(PolicyEnum.DENY, this);
 	}
 
 	/**
@@ -193,7 +284,7 @@ class SearchParameterAndValueSetRuleImpl extends RuleImplOp {
 	 * @param theSearchParameterName The search parameter name being searched for
 	 * @param theValueSetUrl         The ValueSet URL to validate against
 	 * @param theTroubleshootingLog     A log to use for writing status updates
-	 * @param theOperationDescription   A description of the operation being peformed (for logging)
+	 * @param theOperationDescription   A description of the operation being performed (for logging)
 	 */
 	@Nonnull
 	static CodeMatchCount countMatchingCodesInValueSetForSearchParameter(
@@ -216,6 +307,7 @@ class SearchParameterAndValueSetRuleImpl extends RuleImplOp {
 		FhirTerser terser = fhirContext.newTerser();
 		ConceptValidationOptions conceptValidationOptions = new ConceptValidationOptions();
 		ValidationSupportContext validationSupportContext = new ValidationSupportContext(theValidationSupport);
+		ValueSetCodeSystemFinder unknownSystemFinder = new ValueSetCodeSystemFinder(validationSupportContext);
 
 		RuntimeResourceDefinition resourceDefinition = fhirContext.getResourceDefinition(theResource);
 		RuntimeSearchParam searchParameter = resourceDefinition.getSearchParam(theSearchParameterName);
@@ -237,7 +329,19 @@ class SearchParameterAndValueSetRuleImpl extends RuleImplOp {
 					if (isNotBlank(system) && isNotBlank(code)) {
 						IValidationSupport.CodeValidationResult validateCodeResult = theValidationSupport.validateCode(
 								validationSupportContext, conceptValidationOptions, system, code, null, theValueSetUrl);
-						if (validateCodeResult != null) {
+						List<String> unknownSystems = validateCodeResult != null
+								? unknownSystemFinder.findUnknownSystems(validateCodeResult, theValueSetUrl, system)
+								: List.of();
+
+						if (!unknownSystems.isEmpty()) {
+							theTroubleshootingLog.debug(
+									"Code {}#{} could not be checked against ValueSet[{}] - CodeSystem not loaded: {}",
+									system,
+									code,
+									theValueSetUrl,
+									unknownSystems);
+							codeMatchCount.addUnableToValidate();
+						} else if (validateCodeResult != null) {
 							if (validateCodeResult.isOk()) {
 								codeMatchCount.addMatchingCode();
 								theTroubleshootingLog.debug(
@@ -249,6 +353,13 @@ class SearchParameterAndValueSetRuleImpl extends RuleImplOp {
 								if (theReturnOnFirstMatch) {
 									return codeMatchCount;
 								}
+							} else if (!validateCodeResult.isCodeDeterminable()) {
+								codeMatchCount.addUnableToValidate();
+								theTroubleshootingLog.debug(
+										"Code {}#{} was not able to be determined: {}",
+										system,
+										code,
+										validateCodeResult.getMessage());
 							} else {
 								codeMatchCount.addNonMatchingCode();
 								theTroubleshootingLog.debug(
@@ -266,6 +377,13 @@ class SearchParameterAndValueSetRuleImpl extends RuleImplOp {
 									theValueSetUrl);
 							codeMatchCount.addUnableToValidate();
 						}
+					} else {
+						theTroubleshootingLog.debug(
+								"Coding {}#{} has no system or no code and cannot be checked against ValueSet[{}]",
+								system,
+								code,
+								theValueSetUrl);
+						codeMatchCount.addIncompleteCoding();
 					}
 				}
 			}
@@ -277,6 +395,7 @@ class SearchParameterAndValueSetRuleImpl extends RuleImplOp {
 
 		private int myMatchingCodeCount;
 		private int myOverallCodeCount;
+		private int myIncompleteCodingCount;
 		private boolean myAtLeastOneUnableToValidate;
 
 		public boolean isAtLeastOneUnableToValidate() {
@@ -302,6 +421,17 @@ class SearchParameterAndValueSetRuleImpl extends RuleImplOp {
 
 		public int getOverallCodeCount() {
 			return myOverallCodeCount;
+		}
+
+		/**
+		 * Records a coding that lacks a system or a code and so cannot be checked against the ValueSet.
+		 */
+		public void addIncompleteCoding() {
+			myIncompleteCodingCount++;
+		}
+
+		public int getIncompleteCodingCount() {
+			return myIncompleteCodingCount;
 		}
 	}
 }

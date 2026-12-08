@@ -104,6 +104,7 @@ import ca.uhn.fhir.jpa.interceptor.CascadingDeleteInterceptor;
 import ca.uhn.fhir.jpa.interceptor.JpaConsentContextServices;
 import ca.uhn.fhir.jpa.interceptor.OverridePathBasedReferentialIntegrityForDeletesInterceptor;
 import ca.uhn.fhir.jpa.interceptor.PatientCompartmentEnforcingInterceptor;
+import ca.uhn.fhir.jpa.interceptor.PreResolveChainedSearchesInterceptor;
 import ca.uhn.fhir.jpa.interceptor.validation.RepositoryValidatingRuleBuilder;
 import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
@@ -166,7 +167,10 @@ import ca.uhn.fhir.jpa.search.cache.DatabaseSearchResultCacheSvcImpl;
 import ca.uhn.fhir.jpa.search.cache.ISearchCacheSvc;
 import ca.uhn.fhir.jpa.search.cache.ISearchResultCacheSvc;
 import ca.uhn.fhir.jpa.search.elastic.IndexNamePrefixLayoutStrategy;
-import ca.uhn.fhir.jpa.search.exec.*;
+import ca.uhn.fhir.jpa.search.exec.CacheAwareJpaSearchSvcImpl;
+import ca.uhn.fhir.jpa.search.exec.ICacheAwareJpaSearchSvc;
+import ca.uhn.fhir.jpa.search.exec.IStatelessJpaSearchSvc;
+import ca.uhn.fhir.jpa.search.exec.StatelessJpaSearchSvcImpl;
 import ca.uhn.fhir.jpa.search.reindex.IInstanceReindexService;
 import ca.uhn.fhir.jpa.search.reindex.IResourceReindexingSvc;
 import ca.uhn.fhir.jpa.search.reindex.InstanceReindexServiceImpl;
@@ -350,6 +354,24 @@ public class JpaConfig {
 
 	@Lazy
 	@Bean
+	public PreResolveChainedSearchesInterceptor preResolveChainedSearchesInterceptor(
+			FhirContext theContext,
+			ISearchParamRegistry theSearchParamRegistry,
+			DaoRegistry theDaoRegistry,
+			IInterceptorService theInterceptorService,
+			PartitionSettings thePartitionSettings,
+			JpaStorageSettings theStorageSettings) {
+		return new PreResolveChainedSearchesInterceptor(
+				theContext,
+				theInterceptorService,
+				theSearchParamRegistry,
+				theDaoRegistry,
+				thePartitionSettings,
+				theStorageSettings);
+	}
+
+	@Lazy
+	@Bean
 	public ResponseTerminologyTranslationInterceptor responseTerminologyTranslationInterceptor(
 			IValidationSupport theValidationSupport,
 			ResponseTerminologyTranslationSvc theResponseTerminologyTranslationSvc) {
@@ -409,9 +431,16 @@ public class JpaConfig {
 			JpaStorageSettings theStorageSettings,
 			IResourceHistoryTagDao theResourceHistoryTagDao,
 			IResourceTagDao theResourceTagDao,
-			IResourceHistoryProvenanceDao theResourceHistoryProvenanceDao) {
+			IResourceHistoryProvenanceDao theResourceHistoryProvenanceDao,
+			PartitionSettings thePartitionSettings,
+			EntityManager theEntityManager) {
 		return new ResourceMetadataExtractorSvcImpl(
-				theStorageSettings, theResourceHistoryTagDao, theResourceTagDao, theResourceHistoryProvenanceDao);
+				theStorageSettings,
+				theResourceHistoryTagDao,
+				theResourceTagDao,
+				theResourceHistoryProvenanceDao,
+				thePartitionSettings,
+				theEntityManager);
 	}
 
 	@Bean
@@ -1036,6 +1065,7 @@ public class JpaConfig {
 			MatchUrlService theMatchUrlService,
 			FhirContext theFhirContext,
 			PartitionSettings thePartitionSettings,
+			JpaStorageSettings theStorageSettings,
 			PlatformTransactionManager theTxManager) {
 		return new ResourceSearchUrlSvc(
 				thePersistenceContextProvider.getEntityManager(),
@@ -1043,6 +1073,7 @@ public class JpaConfig {
 				theMatchUrlService,
 				theFhirContext,
 				thePartitionSettings,
+				theStorageSettings,
 				theTxManager);
 	}
 

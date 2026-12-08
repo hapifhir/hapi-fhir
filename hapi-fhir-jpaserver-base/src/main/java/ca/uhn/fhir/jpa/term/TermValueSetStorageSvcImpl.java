@@ -20,12 +20,16 @@
 package ca.uhn.fhir.jpa.term;
 
 import ca.uhn.fhir.batch2.api.IJobCoordinator;
+import ca.uhn.fhir.batch2.api.IJobPersistence;
+import ca.uhn.fhir.batch2.model.JobInstance;
 import ca.uhn.fhir.batch2.model.JobInstanceStartRequest;
+import ca.uhn.fhir.batch2.model.StatusEnum;
 import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.context.support.IValidationSupport;
 import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.batch2.jobs.term.base.TerminologyConstants;
+import ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetCleanupParameters;
 import ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetJobAppCtx;
 import ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetParameters;
 import ca.uhn.fhir.jpa.dao.data.ITermValueSetConceptDao;
@@ -37,11 +41,15 @@ import ca.uhn.fhir.jpa.entity.TermValueSet;
 import ca.uhn.fhir.jpa.entity.TermValueSetConcept;
 import ca.uhn.fhir.jpa.entity.TermValueSetConceptDesignation;
 import ca.uhn.fhir.jpa.entity.TermValueSetPreExpansionStatusEnum;
+import ca.uhn.fhir.jpa.model.config.PartitionSettings;
+import ca.uhn.fhir.jpa.model.entity.PartitionablePartitionId;
+import ca.uhn.fhir.jpa.model.entity.ResourceIndexedSearchParamUri;
 import ca.uhn.fhir.jpa.model.entity.ResourceTable;
 import ca.uhn.fhir.jpa.term.api.ITermReadSvc;
 import ca.uhn.fhir.jpa.term.api.ITermValueSetStorageSvc;
 import ca.uhn.fhir.jpa.util.QueryChunker;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
+import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
 import ca.uhn.fhir.rest.server.exceptions.UnprocessableEntityException;
@@ -55,6 +63,8 @@ import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
+import org.apache.commons.collections4.ListUtils;
+import org.apache.commons.lang3.Validate;
 import org.hl7.fhir.r4.model.DecimalType;
 import org.hl7.fhir.r4.model.Enumerations;
 import org.hl7.fhir.r4.model.Extension;
@@ -63,9 +73,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationContext;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.annotation.Propagation;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Date;
 import java.util.HashMap;
@@ -80,12 +90,14 @@ import java.util.stream.Collectors;
 
 import static ca.uhn.fhir.jpa.term.TermReadSvcImpl.isPlaceholder;
 import static org.apache.commons.lang3.ObjectUtils.getIfNull;
+import static org.apache.commons.lang3.StringUtils.defaultIfBlank;
 import static org.apache.commons.lang3.StringUtils.isBlank;
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
 
 public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 	public static final String INTENDED_VERSION_ID_NULL = "(null)";
 	private static final Logger ourLog = LoggerFactory.getLogger(TermValueSetStorageSvcImpl.class);
+	private static final int RUNNING_JOBS_PAGE_SIZE = 100;
 
 	@Autowired
 	private JpaStorageSettings myStorageSettings;
@@ -117,25 +129,51 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 	@Autowired
 	private IJobCoordinator myJobCoordinator;
 
+	@Autowired
+	private IJobPersistence myJobPersistence;
+
+	@Autowired
+	private PartitionSettings myPartitionSettings;
+
 	private IValidationSupport myValidationSupport;
 
+	@Deprecated(since = "9.2.0", forRemoval = true)
 	@Nonnull
 	@Override
 	public String startStagingVersion(@Nonnull String theUrl, @Nullable String theVersion) {
+		return startStagingVersion(theUrl, theVersion, UUID.randomUUID().toString());
+	}
+
+	@Nonnull
+	@Override
+	public String startStagingVersion(
+			@Nonnull String theUrl, @Nullable String theVersion, @Nonnull String theStagingVersionId) {
+		Validate.notBlank(theStagingVersionId, "theStagingVersionId must not be blank");
+
 		return myTxService.withSystemRequestOnDefaultPartition().execute(() -> {
+			Optional<TermValueSet> existingStagingValueSet = fetchTermValueSetOpt(theUrl, theStagingVersionId);
+			if (existingStagingValueSet.isPresent()
+					&& existingStagingValueSet.get().isStagingVersion()) {
+				ourLog.atInfo()
+						.setMessage("Reusing staging version for ValueSet Url[{}] Version[{}] with staging version: {}")
+						.addArgument(theUrl)
+						.addArgument(theVersion)
+						.addArgument(theStagingVersionId)
+						.log();
+				return theStagingVersionId;
+			}
+
 			TermValueSet valueSet = fetchTermValueSet(theUrl, theVersion);
 			valueSet.setExpansionStatus(TermValueSetPreExpansionStatusEnum.EXPANSION_IN_PROGRESS);
 			valueSet.setExpansionError(null);
 			valueSet.setExpansionTimestamp(null);
 			myTermValueSetDao.save(valueSet);
 
-			String stagingVersionId = UUID.randomUUID().toString();
-
 			TermValueSet stagingValueSet = new TermValueSet();
 			stagingValueSet.setPartitionId(valueSet.getPartitionId());
 			stagingValueSet.setExpansionStatus(TermValueSetPreExpansionStatusEnum.EXPANSION_IN_PROGRESS);
 			stagingValueSet.setUrl(valueSet.getUrl());
-			stagingValueSet.setVersion(stagingVersionId);
+			stagingValueSet.setVersion(theStagingVersionId);
 			stagingValueSet.setName(valueSet.getName());
 			stagingValueSet.setIntendedVersionId(getIfNull(theVersion, INTENDED_VERSION_ID_NULL));
 			stagingValueSet.setResource(valueSet.getResource());
@@ -145,10 +183,10 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 					.setMessage("Starting staging version for ValueSet Url[{}] Version[{}] with staging version: {}")
 					.addArgument(valueSet.getUrl())
 					.addArgument(valueSet.getVersion())
-					.addArgument(stagingVersionId)
+					.addArgument(theStagingVersionId)
 					.log();
 
-			return stagingVersionId;
+			return theStagingVersionId;
 		});
 	}
 
@@ -270,7 +308,7 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 		}
 
 		if (shouldSave) {
-			myTermValueSetConceptDao.save(storageConcept);
+			storageConcept = myTermValueSetConceptDao.save(storageConcept);
 		}
 
 		SystemAndCode systemAndCode =
@@ -325,8 +363,11 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 
 				Map<String, TermValueSetConcept> codeToExistingConcept =
 						fetchExistingConcepts(system, flattenedValueSet, termValueSet);
+				String excludeVersion = system.versionId().orElse(null);
 				for (TermValueSetConcept next : codeToExistingConcept.values()) {
-					deleteConceptAndChildren(next, statistics);
+					if (TermReadSvcUtil.excludeAppliesToVersion(excludeVersion, next.getSystemVersion())) {
+						deleteConceptAndChildren(next, statistics);
+					}
 				}
 			}
 		});
@@ -388,14 +429,35 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 	@Override
 	public void dropStagingVersion(String theUrl, String theVersion) {
 		myTxService.withSystemRequestOnDefaultPartition().execute(() -> {
-			TermValueSet valueSet = fetchTermValueSet(theUrl, theVersion);
-			if (valueSet.getIntendedVersionId() == null) {
-				throw new InvalidRequestException(Msg.code(2989) + "Cannot drop staging version of ValueSet[url="
-						+ theUrl + ", version=" + theVersion + "] because it is not a staging version");
-			}
-
-			deleteTermValueSet(valueSet);
+			dropStagingVersion(fetchTermValueSet(theUrl, theVersion));
 		});
+	}
+
+	@Override
+	public boolean dropStagingVersionIfExists(@Nonnull String theUrl, @Nonnull String theStagingVersionId) {
+		if (isBlank(theStagingVersionId)) {
+			// A blank version would address the live row of a ValueSet that has no version
+			return false;
+		}
+
+		return myTxService.withSystemRequestOnDefaultPartition().execute(() -> {
+			// Locked, so that the row cannot become the live one while its concepts are being deleted
+			Optional<TermValueSet> valueSet = fetchAndLockTermValueSetOpt(theUrl, theStagingVersionId);
+			valueSet.ifPresent(this::dropStagingVersion);
+			return valueSet.isPresent();
+		});
+	}
+
+	private void dropStagingVersion(TermValueSet theValueSet) {
+		HapiTransactionService.requireTransaction();
+
+		if (!theValueSet.isStagingVersion()) {
+			throw new InvalidRequestException(
+					Msg.code(2989) + "Cannot drop staging version of ValueSet[url=" + theValueSet.getUrl()
+							+ ", version=" + theValueSet.getVersion() + "] because it is not a staging version");
+		}
+
+		deleteTermValueSet(theValueSet);
 	}
 
 	/**
@@ -478,6 +540,19 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 		return valueSetOpt;
 	}
 
+	/**
+	 * Fetches a row and locks it until the transaction ends. The row is locked by its primary key, which names
+	 * the partition of the row: Citus requires that for a {@code FOR UPDATE}. Locking also reloads the row,
+	 * because {@link #activateStagingVersion(String, String)} renames rows: one that no longer has the
+	 * requested version by then is not the row that was asked for, and is not returned.
+	 */
+	private Optional<TermValueSet> fetchAndLockTermValueSetOpt(String theUrl, @Nullable String theVersion) {
+		return fetchTermValueSetOpt(theUrl, theVersion).filter(valueSet -> {
+			myEntityManager.refresh(valueSet, LockModeType.PESSIMISTIC_WRITE);
+			return Objects.equals(defaultIfBlank(theVersion, null), defaultIfBlank(valueSet.getVersion(), null));
+		});
+	}
+
 	private static void flattenValueSetInto(
 			List<ValueSet.ValueSetExpansionContainsComponent> theSourceConcepts,
 			SystemAndCode theSourceParentConcept,
@@ -512,6 +587,18 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 						theTargetSystemToConcepts,
 						theTargetChildCodeToParentCodes);
 			}
+		}
+	}
+
+	/**
+	 * The job coordinator stores the ID of the job it creates on the request it is given. This passes it on to the
+	 * request that stored the ValueSet, where it is available to interceptors as it is for any other job.
+	 */
+	private static void copyJobInstanceId(
+			RequestDetails theJobRequestDetails, @Nullable RequestDetails theCallerRequest) {
+		Object jobInstanceId = theJobRequestDetails.getUserData().get(IJobCoordinator.USER_DATA_KEY_JOB_INSTANCE_ID);
+		if (theCallerRequest != null && jobInstanceId != null) {
+			theCallerRequest.getUserData().put(IJobCoordinator.USER_DATA_KEY_JOB_INSTANCE_ID, jobInstanceId);
 		}
 	}
 
@@ -567,28 +654,28 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 			termValueSet.setExpansionError(null);
 		} else if (myStorageSettings.isPreExpandValueSets() && myStorageSettings.isEnableTaskPreExpandValueSets()) {
 			/*
-			 * If we're saving an active ValueSet, automatically start a batch job
-			 * to precalculate the expansion. We register this after the transaction
-			 * commits so that we don't create a job for a failed ValueSet.
+			 * If we're saving an active ValueSet, automatically create a batch job to precalculate the
+			 * expansion. It is started by ID, because a lookup by URL would cache a ValueSet that may still
+			 * be rolled back, and with a system request, because starting it reads the ValueSet, which the
+			 * caller may not be allowed to read.
 			 */
-			TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-				@Override
-				public void afterCommit() {
-					JobInstanceStartRequest startRequest = new JobInstanceStartRequest();
-					startRequest.setJobDefinitionId(PreExpandValueSetJobAppCtx.JOB_ID_PRE_EXPAND_VALUESET);
+			JobInstanceStartRequest startRequest = new JobInstanceStartRequest();
+			startRequest.setJobDefinitionId(PreExpandValueSetJobAppCtx.JOB_ID_PRE_EXPAND_VALUESET);
 
-					PreExpandValueSetParameters parameters = new PreExpandValueSetParameters();
-					parameters.setUrl(theValueSet.getUrl());
-					parameters.setVersion(theValueSet.getVersion());
-					startRequest.setParameters(parameters);
+			PreExpandValueSetParameters parameters = new PreExpandValueSetParameters();
+			parameters.setId(
+					theValueSet.getIdElement().toUnqualifiedVersionless().getValue());
+			startRequest.setParameters(parameters);
 
-					ourLog.info(
-							"Submitting pre-expansion job for ValueSet[url={}, version={}]",
-							parameters.getUrl(),
-							parameters.getVersion());
-					myJobCoordinator.startInstance(theRequestDetails, startRequest);
-				}
-			});
+			ourLog.info(
+					"Submitting pre-expansion job for ValueSet[url={}, version={}]",
+					theValueSet.getUrl(),
+					theValueSet.getVersion());
+			SystemRequestDetails jobRequestDetails =
+					SystemRequestDetails.forRequestPartitionId(PartitionablePartitionId.toRequestPartitionId(
+							theResourceTable.getPartitionId(), myPartitionSettings));
+			myJobCoordinator.startInstanceInCurrentTransaction(jobRequestDetails, startRequest);
+			copyJobInstanceId(jobRequestDetails, theRequestDetails);
 		}
 
 		// Delete version being replaced
@@ -679,14 +766,9 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 
 	// Generated by claude-sonnet-4-6
 	@Override
-	public int invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(String theCodeSystemUrl) {
+	public int invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(@Nonnull String theCodeSystemUrl) {
 		return myTxService.withSystemRequestOnDefaultPartition().execute(() -> {
-			List<TermValueSet> affectedValueSets = myTermValueSetDao.findExpandedByCodeSystemUrl(
-					theCodeSystemUrl,
-					List.of(
-							TermValueSetPreExpansionStatusEnum.EXPANDED,
-							TermValueSetPreExpansionStatusEnum.EXPANSION_IN_PROGRESS));
-
+			List<TermValueSet> affectedValueSets = findValueSetsToInvalidateForCodeSystem(theCodeSystemUrl);
 			if (affectedValueSets.isEmpty()) {
 				return 0;
 			}
@@ -708,6 +790,35 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 		});
 	}
 
+	// Created by Claude Opus 5.5
+	private List<TermValueSet> findValueSetsToInvalidateForCodeSystem(String theCodeSystemUrl) {
+		List<TermValueSet> expandedOrFailedValueSets = myTermValueSetDao.findByExpansionStatusInAndUsingCodeSystem(
+				List.of(
+						TermValueSetPreExpansionStatusEnum.EXPANDED,
+						TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND),
+				theCodeSystemUrl,
+				calculateReferenceHashUri(theCodeSystemUrl));
+
+		// EXPANSION_IN_PROGRESS rows are found by their stored codes only, not by the CodeSystem they include
+		List<TermValueSet> inProgressValueSets = myTermValueSetDao.findExpandedByCodeSystemUrl(
+				theCodeSystemUrl, List.of(TermValueSetPreExpansionStatusEnum.EXPANSION_IN_PROGRESS));
+
+		return ListUtils.union(expandedOrFailedValueSets, inProgressValueSets);
+	}
+
+	/**
+	 * Returns the {@code HASH_URI} under which the ValueSet {@code reference} search parameter indexes a CodeSystem
+	 * URL that a ValueSet includes.
+	 */
+	private long calculateReferenceHashUri(String theCodeSystemUrl) {
+		return ResourceIndexedSearchParamUri.calculateHashUri(
+				myPartitionSettings,
+				myPartitionSettings.getDefaultRequestPartitionId(),
+				"ValueSet",
+				ValueSet.SP_REFERENCE,
+				theCodeSystemUrl);
+	}
+
 	public void markValueSetAsFailedToExpand(String theUrl, String theVersion, String theFailureMessage) {
 		myTxService.withSystemRequestOnDefaultPartition().execute(() -> fetchTermValueSetOpt(theUrl, theVersion)
 				.ifPresent(theValueSet -> {
@@ -715,6 +826,196 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 					theValueSet.setExpansionError(theFailureMessage);
 					myEntityManager.merge(theValueSet);
 				}));
+	}
+
+	@Override
+	public boolean markValueSetAsFailedToExpandIfStaged(
+			@Nonnull String theUrl,
+			@Nullable String theVersion,
+			@Nonnull String theStagingVersionId,
+			@Nonnull String theFailureMessage) {
+		if (isBlank(theStagingVersionId)) {
+			return false;
+		}
+
+		// A new transaction, because this is also called after the commit of the one that ended the job
+		return myTxService
+				.withSystemRequestOnDefaultPartition()
+				.withPropagation(Propagation.REQUIRES_NEW)
+				.execute(() -> doMarkValueSetAsFailedToExpandIfStaged(
+						theUrl, theVersion, theStagingVersionId, theFailureMessage));
+	}
+
+	private boolean doMarkValueSetAsFailedToExpandIfStaged(
+			String theUrl, @Nullable String theVersion, String theStagingVersionId, String theFailureMessage) {
+		Optional<TermValueSet> stagingValueSet = fetchTermValueSetOpt(theUrl, theStagingVersionId);
+		if (stagingValueSet.isEmpty() || !stagingValueSet.get().isStagingVersion()) {
+			return false;
+		}
+
+		// Locked, so that activateStagingVersion cannot change the row's version between this read and the write
+		Optional<TermValueSet> valueSetOpt = fetchAndLockTermValueSetOpt(theUrl, theVersion);
+		if (valueSetOpt.isEmpty()) {
+			return false;
+		}
+
+		TermValueSet valueSet = valueSetOpt.get();
+		TermValueSetPreExpansionStatusEnum status = valueSet.getExpansionStatus();
+		if (status == TermValueSetPreExpansionStatusEnum.EXPANDED
+				|| status == TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND) {
+			return false;
+		}
+
+		valueSet.setExpansionStatus(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND);
+		valueSet.setExpansionError(theFailureMessage);
+		return true;
+	}
+
+	@Override
+	public boolean handlePreExpansionJobIfEnded(
+			@Nonnull RequestDetails theRequestDetails,
+			@Nonnull String theUrl,
+			@Nullable String theVersion,
+			@Nonnull String theJobInstanceId) {
+		Optional<JobInstance> jobInstance = fetchJobInstance(theJobInstanceId);
+		if (jobInstance.isEmpty()) {
+			return false;
+		}
+
+		StatusEnum jobStatus = jobInstance.get().getStatus();
+		if (jobStatus != StatusEnum.FAILED && jobStatus != StatusEnum.CANCELLED) {
+			return false;
+		}
+
+		String failureMessage = defaultIfBlank(
+				jobInstance.get().getErrorMessage(),
+				"Pre-expansion job " + theJobInstanceId + " ended with status " + jobStatus);
+		boolean marked = markValueSetAsFailedToExpandIfStaged(theUrl, theVersion, theJobInstanceId, failureMessage);
+		ourLog.atInfo()
+				.setMessage(
+						"Pre-expansion job {} for ValueSet[url={}, version={}] ended with status {}. Marked as failed to expand: {}")
+				.addArgument(theJobInstanceId)
+				.addArgument(theUrl)
+				.addArgument(theVersion)
+				.addArgument(jobStatus)
+				.addArgument(marked)
+				.log();
+
+		startCleanupOfAbandonedStagingVersions(theRequestDetails, theUrl, theVersion, null);
+		return true;
+	}
+
+	@Override
+	public void startCleanupOfAbandonedStagingVersions(
+			@Nonnull RequestDetails theRequestDetails,
+			@Nonnull String theUrl,
+			@Nullable String theVersion,
+			@Nullable String theCallingJobInstanceId) {
+		List<String> abandonedStagingVersionIds =
+				findAbandonedStagingVersionIds(theUrl, theVersion, theCallingJobInstanceId);
+		if (abandonedStagingVersionIds.isEmpty()) {
+			return;
+		}
+
+		PreExpandValueSetCleanupParameters parameters = new PreExpandValueSetCleanupParameters();
+		parameters.setUrl(theUrl);
+		parameters.setStagingVersionIds(abandonedStagingVersionIds);
+
+		JobInstanceStartRequest startRequest = new JobInstanceStartRequest();
+		startRequest.setJobDefinitionId(PreExpandValueSetJobAppCtx.JOB_ID_PRE_EXPAND_VALUESET_CLEANUP);
+		startRequest.setParameters(parameters);
+
+		ourLog.atInfo()
+				.setMessage("Submitting cleanup job for abandoned staging versions {} of ValueSet[url={}, version={}]")
+				.addArgument(abandonedStagingVersionIds)
+				.addArgument(theUrl)
+				.addArgument(theVersion)
+				.log();
+		myJobCoordinator.startInstance(theRequestDetails, startRequest);
+	}
+
+	/**
+	 * Returns the staging versions of the given ValueSet that no running pre-expansion job owns. A staging
+	 * version named after a job instance is abandoned once that job has ended. One that matches no job
+	 * instance, such as one staged before staging versions were named after their job, is abandoned only
+	 * when no other pre-expansion job for the ValueSet is running.
+	 */
+	private List<String> findAbandonedStagingVersionIds(
+			String theUrl, @Nullable String theVersion, @Nullable String theCallingJobInstanceId) {
+		String intendedVersionId = getIfNull(theVersion, INTENDED_VERSION_ID_NULL);
+		List<String> stagingVersionIds = myTxService
+				.withSystemRequestOnDefaultPartition()
+				.withPropagation(Propagation.REQUIRES_NEW)
+				.execute(() -> myTermValueSetDao.findStagingVersions(theUrl, intendedVersionId).stream()
+						.map(TermValueSet::getVersion)
+						.toList());
+
+		List<String> retVal = new ArrayList<>();
+		Boolean anotherJobRunning = null;
+		for (String stagingVersionId : stagingVersionIds) {
+			if (stagingVersionId.equals(theCallingJobInstanceId)) {
+				continue;
+			}
+
+			boolean abandoned;
+			Optional<JobInstance> owner = fetchJobInstance(stagingVersionId);
+			if (owner.isPresent()) {
+				abandoned = owner.get().getStatus().isEnded();
+			} else {
+				if (anotherJobRunning == null) {
+					anotherJobRunning = isAnotherPreExpansionJobRunning(theUrl, theVersion, theCallingJobInstanceId);
+				}
+				abandoned = !anotherJobRunning;
+			}
+
+			if (abandoned) {
+				retVal.add(stagingVersionId);
+			}
+		}
+		return retVal;
+	}
+
+	private boolean isAnotherPreExpansionJobRunning(
+			String theUrl, @Nullable String theVersion, @Nullable String theCallingJobInstanceId) {
+		Set<StatusEnum> notEndedStatuses = StatusEnum.getNotEndedStatuses();
+		for (int pageIndex = 0; ; pageIndex++) {
+			int currentPageIndex = pageIndex;
+			List<JobInstance> jobInstances = myTxService
+					.withSystemRequestOnDefaultPartition()
+					.withPropagation(Propagation.REQUIRES_NEW)
+					.execute(() -> myJobPersistence.fetchInstancesByJobDefinitionIdAndStatus(
+							PreExpandValueSetJobAppCtx.JOB_ID_PRE_EXPAND_VALUESET,
+							notEndedStatuses,
+							RUNNING_JOBS_PAGE_SIZE,
+							currentPageIndex));
+
+			for (JobInstance jobInstance : jobInstances) {
+				if (jobInstance.getInstanceId().equals(theCallingJobInstanceId)) {
+					continue;
+				}
+				PreExpandValueSetParameters parameters = jobInstance.getParameters(PreExpandValueSetParameters.class);
+				if (theUrl.equals(parameters.getUrl())
+						&& Objects.equals(
+								defaultIfBlank(theVersion, null), defaultIfBlank(parameters.getVersion(), null))) {
+					return true;
+				}
+			}
+
+			if (jobInstances.size() < RUNNING_JOBS_PAGE_SIZE) {
+				return false;
+			}
+		}
+	}
+
+	/**
+	 * Reads the job instance in a new transaction, because this is also called after the commit of the
+	 * transaction that ended the job, where joining that transaction would not read committed data.
+	 */
+	private Optional<JobInstance> fetchJobInstance(String theJobInstanceId) {
+		return myTxService
+				.withSystemRequestOnDefaultPartition()
+				.withPropagation(Propagation.REQUIRES_NEW)
+				.execute(() -> myJobPersistence.fetchInstance(theJobInstanceId));
 	}
 
 	/*

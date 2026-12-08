@@ -29,7 +29,6 @@ import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.EncodingEnum;
 import ca.uhn.fhir.util.BundleUtil;
 import ca.uhn.fhir.util.ClasspathUtil;
-import ca.uhn.fhir.util.FhirTerser;
 import ca.uhn.fhir.util.UrlUtil;
 import jakarta.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
@@ -187,7 +186,6 @@ class DefaultProfileValidationSupportBundleStrategy implements IValidationSuppor
 			retVal = new ArrayList<>();
 			for (String searchParameterResource : mySearchParameterResources) {
 				try (InputStream inputStream = ClasspathUtil.loadResourceAsStream(searchParameterResource)) {
-					FhirTerser terser = myCtx.newTerser();
 					EncodingEnum encoding =
 							searchParameterResource.endsWith("json") ? EncodingEnum.JSON : EncodingEnum.XML;
 					List<IBaseResource> resources =
@@ -232,13 +230,9 @@ class DefaultProfileValidationSupportBundleStrategy implements IValidationSuppor
 			}
 
 			// System can take the form "http://url|version"
-			String system = theSystem;
-			String version = null;
-			int pipeIdx = system.indexOf('|');
-			if (pipeIdx > 0) {
-				version = system.substring(pipeIdx + 1);
-				system = system.substring(0, pipeIdx);
-			}
+			UrlUtil.CanonicalUrlParts canonical = UrlUtil.parseCanonicalUrl(theSystem);
+			String system = canonical.url();
+			String version = canonical.versionId().orElse(null);
 
 			IBaseResource candidate;
 			if (codeSystem) {

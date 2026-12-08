@@ -974,7 +974,12 @@ public abstract class BaseHapiFhirDao<T extends IBaseResource> extends BaseStora
 
 		ourLog.debug("Starting entity update");
 
-		ResourceTable entity = (ResourceTable) theEntity;
+		ResourceTable entity;
+		if (theEntity instanceof ResourceHistoryTable history) {
+			entity = history.getResourceTable();
+		} else {
+			entity = (ResourceTable) theEntity;
+		}
 
 		/*
 		 * If the entity is already carrying an unflushed version bump from an earlier write in this
@@ -1386,6 +1391,18 @@ public abstract class BaseHapiFhirDao<T extends IBaseResource> extends BaseStora
 							+ "] - Cannot update with [" + resourceType + "]");
 				}
 			}
+
+			/*
+			 * Rewriting a non-current version must pass the same pre-storage checks (including
+			 * authorization of the stored version being replaced) as rewriting the current one.
+			 */
+			IBaseResource oldResource;
+			if (getStorageSettings().isMassIngestionMode() && !isPatientCompartmentEnforcingInterceptorRegistered()) {
+				oldResource = null;
+			} else {
+				oldResource = myJpaStorageResourceParser.toResource(historyEntity, false);
+			}
+			notifyInterceptors(theRequest, theResource, oldResource, theTransactionDetails, true);
 
 			historyEntity.setDeleted(null);
 

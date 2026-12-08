@@ -52,6 +52,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Optional;
 
+import static org.apache.commons.lang3.StringUtils.isNotBlank;
 import static org.apache.commons.lang3.StringUtils.length;
 
 @Table(
@@ -156,7 +157,7 @@ public class TermCodeSystemVersion extends BasePartitionable implements Serializ
 	 * intended to eventually be placed in {@link #myCodeSystemVersionId} once published.
 	 *
 	 * @since 8.12.0
-	 * @see ca.uhn.fhir.jpa.term.api.ITermCodeSystemStorageSvc#startStagingCodeSystemVersion(String, String)
+	 * @see ca.uhn.fhir.jpa.term.api.ITermCodeSystemStorageSvc#startStagingCodeSystemVersion(String, String, String)
 	 */
 	public String getCodeSystemIntendedVersionId() {
 		return myCodeSystemIntendedVersionId;
@@ -168,10 +169,23 @@ public class TermCodeSystemVersion extends BasePartitionable implements Serializ
 	 * intended to eventually be placed in {@link #myCodeSystemVersionId} once published.
 	 *
 	 * @since 8.12.0
-	 * @see ca.uhn.fhir.jpa.term.api.ITermCodeSystemStorageSvc#startStagingCodeSystemVersion(String, String)
+	 * @see ca.uhn.fhir.jpa.term.api.ITermCodeSystemStorageSvc#startStagingCodeSystemVersion(String, String, String)
 	 */
 	public void setCodeSystemIntendedVersionId(String theCodeSystemIntendedVersionId) {
 		myCodeSystemIntendedVersionId = theCodeSystemIntendedVersionId;
+	}
+
+	/**
+	 * Returns whether this is a staging version: one started by
+	 * {@link ca.uhn.fhir.jpa.term.api.ITermCodeSystemStorageSvc#startStagingCodeSystemVersion(String, String, String)}
+	 * and not yet activated by
+	 * {@link ca.uhn.fhir.jpa.term.api.ITermCodeSystemStorageSvc#activateStagingCodeSystemVersion(String, String, boolean)}.
+	 *
+	 * @since 9.2.0
+	 */
+	// Created by Claude Opus 5.5
+	public boolean isStagingVersion() {
+		return isNotBlank(myCodeSystemIntendedVersionId);
 	}
 
 	public TermCodeSystem getCodeSystem() {

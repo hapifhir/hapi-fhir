@@ -532,8 +532,8 @@ public class ResourceProviderR5Test extends BaseResourceProviderR5Test {
 			ourLog.debug("Observation: \n" + myFhirCtx.newJsonParser().setPrettyPrint(true).encodeResourceToString(obs));
 		}
 
-		String output = myServer.fhirRequest("/Observation?_sort=combo-code-value-quantity").get().getBody();
-		Bundle found = myFhirCtx.newXmlParser().parseResource(Bundle.class, output);
+		Bundle found = myServer.fhirRequest("/Observation?_sort=combo-code-value-quantity").get()
+				.getBodyAsResource(Bundle.class);
 
 		ourLog.debug("Bundle: \n" + myFhirCtx.newJsonParser().setPrettyPrint(true).encodeResourceToString(found));
 
@@ -576,6 +576,32 @@ public class ResourceProviderR5Test extends BaseResourceProviderR5Test {
 		assertThat(ids).doesNotContain(o1Id);
 		assertThat(ids).doesNotContain(m1Id);
 	}
+
+	@Test
+	void testSearchWithRangeOrExactDateParam() {
+		// Setup
+
+		createObservation(withId("O0"), withEffectiveInstant("2021-01-01T00:00:00Z")); // Should match
+		createObservation(withId("O1"), withEffectiveInstant("2021-01-02T00:00:00Z")); // Should match
+		createObservation(withId("O2"), withEffectiveInstant("2021-02-01T00:00:00Z")); // No match
+		createObservation(withId("O3"), withEffectiveInstant("2021-10-01T00:00:00Z")); // Should match
+
+		// Test
+		Bundle outcome = myClient
+			.search()
+			.byUrl("Observation?date=lt2021-02-01,2021-10-01T00:00:00Z")
+			.returnBundle(Bundle.class)
+			.execute();
+
+		// Verify
+		List<String> actualIds = toUnqualifiedVersionlessIdValues(outcome);
+		assertThat(actualIds).containsExactlyInAnyOrder(
+			"Observation/O0",
+			"Observation/O1",
+			"Observation/O3"
+		);
+	}
+
 
 	@Test
 	public void testEverythingPatientTypeWithTypeParameter() {

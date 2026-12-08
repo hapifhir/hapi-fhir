@@ -22,7 +22,6 @@ package ca.uhn.fhir.jpa.term;
 import ca.uhn.fhir.batch2.api.IJobCoordinator;
 import ca.uhn.fhir.batch2.model.JobInstance;
 import ca.uhn.fhir.batch2.model.JobInstanceStartRequest;
-import ca.uhn.fhir.jpa.batch.models.Batch2JobStartResponse;
 import ca.uhn.fhir.jpa.dao.data.ITermCodeSystemDao;
 import ca.uhn.fhir.jpa.dao.data.ITermCodeSystemVersionDao;
 import ca.uhn.fhir.jpa.dao.data.ITermConceptDao;
@@ -31,6 +30,7 @@ import ca.uhn.fhir.jpa.entity.TermCodeSystem;
 import ca.uhn.fhir.jpa.entity.TermCodeSystemVersion;
 import ca.uhn.fhir.jpa.entity.TermConcept;
 import ca.uhn.fhir.jpa.entity.TermConceptParentChildLink;
+import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.entity.ResourceTable;
 import ca.uhn.fhir.jpa.model.sched.HapiJob;
 import ca.uhn.fhir.jpa.model.sched.IHasScheduledJobs;
@@ -44,8 +44,14 @@ import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.util.StopWatch;
 import ca.uhn.fhir.util.TimeoutManager;
 import com.google.common.annotations.VisibleForTesting;
+import jakarta.annotation.Nullable;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+import jakarta.persistence.PersistenceContext;
+import jakarta.persistence.PersistenceContextType;
 import org.apache.commons.lang3.Validate;
 import org.apache.commons.lang3.builder.ToStringBuilder;
+import org.apache.commons.lang3.time.DateUtils;
 import org.hl7.fhir.r4.model.ConceptMap;
 import org.hl7.fhir.r4.model.ValueSet;
 import org.quartz.JobExecutionContext;
@@ -63,10 +69,10 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Queue;
+import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import static ca.uhn.fhir.batch2.jobs.termcodesystem.TermCodeSystemJobConfig.TERM_CODE_SYSTEM_DELETE_JOB_NAME;
@@ -80,23 +86,24 @@ public class TermDeferredStorageSvcImpl implements ITermDeferredStorageSvc, IHas
 	private boolean myAllowDeferredTasksTimeout = true;
 	private static final List<String> BATCH_JOBS_TO_CARE_ABOUT =
 			List.of(TERM_CODE_SYSTEM_DELETE_JOB_NAME, TERM_CODE_SYSTEM_VERSION_DELETE_JOB_NAME);
-	private final List<TermCodeSystem> myDeferredCodeSystemsDeletions = Collections.synchronizedList(new ArrayList<>());
-	private final Queue<TermCodeSystemVersion> myDeferredCodeSystemVersionsDeletions = new ConcurrentLinkedQueue<>();
+	/**
+	 * A code system gets a URL with this prefix when its CodeSystem resource is deleted. It is also a legal
+	 * CodeSystem URL, so a code system that has it is only marked for deletion if its resource is deleted.
+	 */
+	private static final String URI_PREFIX_MARKED_FOR_DELETION = "urn:uuid:";
+
+	private static final int DELETE_JOB_PAGE_SIZE = 100;
 	private final List<TermConcept> myDeferredConcepts = Collections.synchronizedList(new ArrayList<>());
 	private final List<ValueSet> myDeferredValueSets = Collections.synchronizedList(new ArrayList<>());
 	private final List<ConceptMap> myDeferredConceptMaps = Collections.synchronizedList(new ArrayList<>());
 	private final List<TermConceptParentChildLink> myConceptLinksToSaveLater =
 			Collections.synchronizedList(new ArrayList<>());
 
-	// TODO - why is this needed? it's cumbersome to maintain; consider removing it
-	/**
-	 * A list of job ids for CodeSydstemDelete and CodeSystemVersionDelete jobs that
-	 * have been scheduled (but not completed)
-	 */
-	private final List<String> myJobExecutions = Collections.synchronizedList(new ArrayList<>());
-
 	@Autowired
 	protected ITermConceptDao myConceptDao;
+
+	@Autowired
+	private PartitionSettings myPartitionSettings;
 
 	@Autowired
 	protected ITermCodeSystemDao myCodeSystemDao;
@@ -106,6 +113,9 @@ public class TermDeferredStorageSvcImpl implements ITermDeferredStorageSvc, IHas
 
 	@Autowired
 	protected PlatformTransactionManager myTransactionMgr;
+
+	@PersistenceContext(type = PersistenceContextType.TRANSACTION)
+	private EntityManager myEntityManager;
 
 	private boolean myProcessDeferred = true;
 
@@ -121,24 +131,28 @@ public class TermDeferredStorageSvcImpl implements ITermDeferredStorageSvc, IHas
 	@Autowired
 	private IJobCoordinator myJobCoordinator;
 
+	@Deprecated(since = "9.2.0", forRemoval = true)
 	@Override
 	public void addConceptToStorageQueue(TermConcept theConcept) {
 		Validate.notNull(theConcept);
 		myDeferredConcepts.add(theConcept);
 	}
 
+	@Deprecated(since = "9.2.0", forRemoval = true)
 	@Override
 	public void addConceptLinkToStorageQueue(TermConceptParentChildLink theConceptLink) {
 		Validate.notNull(theConceptLink);
 		myConceptLinksToSaveLater.add(theConceptLink);
 	}
 
+	@Deprecated(since = "9.2.0", forRemoval = true)
 	@Override
 	public void addConceptMapsToStorageQueue(List<ConceptMap> theConceptMaps) {
 		Validate.notNull(theConceptMaps);
 		myDeferredConceptMaps.addAll(theConceptMaps);
 	}
 
+	@Deprecated(since = "9.2.0", forRemoval = true)
 	@Override
 	public void addValueSetsToStorageQueue(List<ValueSet> theValueSets) {
 		Validate.notNull(theValueSets);
@@ -153,9 +167,9 @@ public class TermDeferredStorageSvcImpl implements ITermDeferredStorageSvc, IHas
 		// versions
 		TermCodeSystem termCodeSystemToDelete = myCodeSystemDao.findByResourcePid(theCodeSystemToDelete.getId());
 		if (termCodeSystemToDelete != null) {
-			termCodeSystemToDelete.setCodeSystemUri("urn:uuid:" + UUID.randomUUID());
+			termCodeSystemToDelete.setCodeSystemUri(URI_PREFIX_MARKED_FOR_DELETION + UUID.randomUUID());
 			myCodeSystemDao.save(termCodeSystemToDelete);
-			myDeferredCodeSystemsDeletions.add(termCodeSystemToDelete);
+			startCodeSystemDeleteJob(termCodeSystemToDelete.getPid());
 			return;
 		}
 
@@ -163,7 +177,7 @@ public class TermDeferredStorageSvcImpl implements ITermDeferredStorageSvc, IHas
 				myCodeSystemVersionDao.findByCodeSystemResourcePid(theCodeSystemToDelete.getId());
 		for (TermCodeSystemVersion codeSystemVersionToDelete : codeSystemVersionsToDelete) {
 			if (codeSystemVersionToDelete != null) {
-				myDeferredCodeSystemVersionsDeletions.add(codeSystemVersionToDelete);
+				startCodeSystemVersionDeleteJob(codeSystemVersionToDelete.getPid());
 			}
 		}
 	}
@@ -283,22 +297,7 @@ public class TermDeferredStorageSvcImpl implements ITermDeferredStorageSvc, IHas
 		myDeferredValueSets.clear();
 		myDeferredConceptMaps.clear();
 		myDeferredConcepts.clear();
-		myDeferredCodeSystemsDeletions.clear();
 		myConceptLinksToSaveLater.clear();
-		myDeferredCodeSystemVersionsDeletions.clear();
-		clearJobExecutions();
-	}
-
-	private void clearJobExecutions() {
-		for (String id : new ArrayList<>(myJobExecutions)) {
-			myJobCoordinator.cancelInstance(id);
-		}
-		myJobExecutions.clear();
-	}
-
-	@Override
-	public void notifyJobEnded(String theId) {
-		myJobExecutions.remove(theId);
 	}
 
 	private <T> T runInTransaction(Supplier<T> theRunnable) {
@@ -343,8 +342,7 @@ public class TermDeferredStorageSvcImpl implements ITermDeferredStorageSvc, IHas
 			if (!isDeferredConcepts()
 					&& !isConceptLinksToSaveLater()
 					&& !isDeferredValueSets()
-					&& !isDeferredConceptMaps()
-					&& !isDeferredCodeSystemDeletions()) {
+					&& !isDeferredConceptMaps()) {
 				return;
 			}
 
@@ -371,39 +369,11 @@ public class TermDeferredStorageSvcImpl implements ITermDeferredStorageSvc, IHas
 					processDeferredConceptMaps();
 					return null;
 				});
-
-				continue;
-			}
-
-			if (isDeferredCodeSystemVersionDeletions()) {
-				processDeferredCodeSystemVersionDeletions();
-			}
-
-			if (isDeferredCodeSystemDeletions()) {
-				processDeferredCodeSystemDeletions();
 			}
 		}
 	}
 
-	private boolean isDeferredCodeSystemVersionDeletions() {
-		return !myDeferredCodeSystemVersionsDeletions.isEmpty();
-	}
-
-	private void processDeferredCodeSystemDeletions() {
-		for (TermCodeSystem next : myDeferredCodeSystemsDeletions) {
-			deleteTermCodeSystemOffline(next.getPid());
-		}
-		myDeferredCodeSystemsDeletions.clear();
-	}
-
-	private void processDeferredCodeSystemVersionDeletions() {
-		for (TermCodeSystemVersion next : myDeferredCodeSystemVersionsDeletions) {
-			deleteTermCodeSystemVersionOffline(next.getPid());
-		}
-		myDeferredCodeSystemVersionsDeletions.clear();
-	}
-
-	private void deleteTermCodeSystemVersionOffline(Long theCodeSystemVersionPid) {
+	private void startCodeSystemVersionDeleteJob(Long theCodeSystemVersionPid) {
 		JobInstanceStartRequest request = new JobInstanceStartRequest();
 		request.setJobDefinitionId(TERM_CODE_SYSTEM_VERSION_DELETE_JOB_NAME);
 
@@ -411,18 +381,20 @@ public class TermDeferredStorageSvcImpl implements ITermDeferredStorageSvc, IHas
 		parameters.setCodeSystemVersionPid(theCodeSystemVersionPid);
 		request.setParameters(parameters);
 
-		Batch2JobStartResponse response = myJobCoordinator.startInstance(new SystemRequestDetails(), request);
-		myJobExecutions.add(response.getInstanceId());
+		SystemRequestDetails requestDetails =
+				SystemRequestDetails.forRequestPartitionId(myPartitionSettings.getDefaultRequestPartitionId());
+		myJobCoordinator.startInstanceInCurrentTransaction(requestDetails, request);
 	}
 
-	private void deleteTermCodeSystemOffline(Long theCodeSystemPid) {
+	private void startCodeSystemDeleteJob(Long theCodeSystemPid) {
 		TermCodeSystemDeleteJobParameters parameters = new TermCodeSystemDeleteJobParameters();
 		parameters.setTermPid(theCodeSystemPid);
 		JobInstanceStartRequest request = new JobInstanceStartRequest();
 		request.setParameters(parameters);
 		request.setJobDefinitionId(TERM_CODE_SYSTEM_DELETE_JOB_NAME);
-		Batch2JobStartResponse response = myJobCoordinator.startInstance(new SystemRequestDetails(), request);
-		myJobExecutions.add(response.getInstanceId());
+		SystemRequestDetails details = new SystemRequestDetails();
+		details.setRequestPartitionId(myPartitionSettings.getDefaultRequestPartitionId());
+		myJobCoordinator.startInstanceInCurrentTransaction(details, request);
 	}
 
 	@Override
@@ -432,41 +404,23 @@ public class TermDeferredStorageSvcImpl implements ITermDeferredStorageSvc, IHas
 		retVal &= !isConceptLinksToSaveLater();
 		retVal &= !isDeferredValueSets();
 		retVal &= !isDeferredConceptMaps();
-		retVal &= !isDeferredCodeSystemDeletions();
-		if (theIncludeExecutingJobs) {
-			retVal &= !isJobsExecuting();
+		if (retVal && theIncludeExecutingJobs) {
+			retVal = !isJobsExecuting();
 		}
 		return retVal;
 	}
 
 	@Override
 	public boolean isJobsExecuting() {
-		cleanseEndedJobs();
-
-		return !myJobExecutions.isEmpty();
-	}
-
-	private void cleanseEndedJobs() {
-		/*
-		 * Cleanse the list of completed jobs.
-		 * This is mostly a fail-safe
-		 * because "cancelled" jobs are never removed.
-		 */
-		List<String> idsToDelete = new ArrayList<>();
-		for (String jobId : BATCH_JOBS_TO_CARE_ABOUT) {
-			List<JobInstance> jobInstanceInEndedState = myJobCoordinator.getInstancesbyJobDefinitionIdAndEndedStatus(
-					jobId,
-					true, // ended = true (COMPLETED, FAILED, CANCELLED jobs only)
-					Math.max(myJobExecutions.size(), 1), // at most this many
-					0);
-			for (JobInstance instance : jobInstanceInEndedState) {
-				idsToDelete.add(instance.getInstanceId());
+		for (String jobDefinitionId : BATCH_JOBS_TO_CARE_ABOUT) {
+			boolean hasJobThatHasNotEnded = !myJobCoordinator
+					.getInstancesbyJobDefinitionIdAndEndedStatus(jobDefinitionId, false, 1, 0)
+					.isEmpty();
+			if (hasJobThatHasNotEnded) {
+				return true;
 			}
 		}
-
-		for (String id : idsToDelete) {
-			myJobExecutions.remove(id);
-		}
+		return false;
 	}
 
 	private void saveConceptLink(TermConceptParentChildLink next) {
@@ -481,10 +435,6 @@ public class TermDeferredStorageSvcImpl implements ITermDeferredStorageSvc, IHas
 
 	private boolean isDeferredConceptsOrConceptLinksToSaveLater() {
 		return isDeferredConcepts() || isConceptLinksToSaveLater();
-	}
-
-	private boolean isDeferredCodeSystemDeletions() {
-		return !myDeferredCodeSystemsDeletions.isEmpty() || !myDeferredCodeSystemVersionsDeletions.isEmpty();
 	}
 
 	private boolean isDeferredConcepts() {
@@ -536,12 +486,140 @@ public class TermDeferredStorageSvcImpl implements ITermDeferredStorageSvc, IHas
 		ourLog.info("isConceptLinksToSaveLater: {}", isConceptLinksToSaveLater());
 		ourLog.info("isDeferredValueSets: {}", isDeferredValueSets());
 		ourLog.info("isDeferredConceptMaps: {}", isDeferredConceptMaps());
-		ourLog.info("isDeferredCodeSystemDeletions: {}", isDeferredCodeSystemDeletions());
 	}
 
 	@Override
 	public void deleteCodeSystemVersion(TermCodeSystemVersion theCodeSystemVersion) {
-		myDeferredCodeSystemVersionsDeletions.add(theCodeSystemVersion);
+		startCodeSystemVersionDeleteJob(theCodeSystemVersion.getPid());
+	}
+
+	@Transactional(propagation = Propagation.NEVER)
+	@Override
+	public void resumeCodeSystemDeletions() {
+		// Code systems go first: the delete job of a code system removes its versions, so a version that such a job
+		// covers needs no job of its own
+		List<Long> codeSystemPids = runInTransaction(() -> myCodeSystemDao.findPidsMarkedForDeletion());
+		for (Long codeSystemPid : codeSystemPids) {
+			resumeDeletion("code system", codeSystemPid, () -> startCodeSystemDeleteJobIfNoneIsRunning(codeSystemPid));
+		}
+
+		List<Long> versionPids = runInTransaction(() -> myCodeSystemVersionDao.findPidsMarkedForDeletion());
+		for (Long versionPid : versionPids) {
+			resumeDeletion(
+					"code system version",
+					versionPid,
+					() -> startCodeSystemVersionDeleteJobIfNoneIsRunning(versionPid));
+		}
+	}
+
+	/**
+	 * @param theJobStarter runs in its own transaction, and returns {@literal true} if it started a delete job
+	 */
+	private void resumeDeletion(String theRowDescription, Long thePid, Supplier<Boolean> theJobStarter) {
+		try {
+			if (Boolean.TRUE.equals(runInTransaction(theJobStarter))) {
+				ourLog.info(
+						"Started a delete job for {} {}, which was marked for deletion and had no delete job in progress",
+						theRowDescription,
+						thePid);
+			}
+		} catch (Exception e) {
+			// The next run tries this row again. It must not stop the rows after it.
+			ourLog.warn(
+					"Failed to start a delete job for {} {}, which is marked for deletion",
+					theRowDescription,
+					thePid,
+					e);
+		}
+	}
+
+	private boolean startCodeSystemDeleteJobIfNoneIsRunning(Long theCodeSystemPid) {
+		Optional<TermCodeSystem> codeSystem = myCodeSystemDao.findByPid(theCodeSystemPid);
+		if (codeSystem.isEmpty()) {
+			return false;
+		}
+		lockRow(codeSystem.get());
+		if (!isMarkedForDeletion(codeSystem.get())) {
+			return false;
+		}
+		if (isCodeSystemDeleteJobRunning(theCodeSystemPid)) {
+			return false;
+		}
+		startCodeSystemDeleteJob(theCodeSystemPid);
+		return true;
+	}
+
+	private boolean startCodeSystemVersionDeleteJobIfNoneIsRunning(Long theVersionPid) {
+		Optional<TermCodeSystemVersion> version = myCodeSystemVersionDao.findByPid(theVersionPid);
+		if (version.isEmpty()) {
+			return false;
+		}
+		lockRow(version.get());
+		if (!isMarkedForDeletion(version.get())) {
+			return false;
+		}
+		if (isCodeSystemVersionDeleteJobRunning(theVersionPid)) {
+			return false;
+		}
+		Long codeSystemPid = version.get().getCodeSystemPid();
+		if (codeSystemPid != null && isCodeSystemDeleteJobRunning(codeSystemPid)) {
+			return false;
+		}
+		startCodeSystemVersionDeleteJob(theVersionPid);
+		return true;
+	}
+
+	/**
+	 * Locks the row by its primary key, and reloads it. The lock makes another node that handles this row wait until
+	 * this transaction has stored its job. Locking by primary key names the partition of the row, which Citus requires
+	 * for a {@code FOR UPDATE}.
+	 */
+	private void lockRow(Object theEntity) {
+		myEntityManager.refresh(theEntity, LockModeType.PESSIMISTIC_WRITE);
+	}
+
+	private static boolean isMarkedForDeletion(TermCodeSystem theCodeSystem) {
+		return theCodeSystem.getCodeSystemUri().startsWith(URI_PREFIX_MARKED_FOR_DELETION)
+				&& theCodeSystem.getResource().getDeleted() != null;
+	}
+
+	private static boolean isMarkedForDeletion(TermCodeSystemVersion theVersion) {
+		boolean renamedForDeletion =
+				TermCodeSystemStorageSvcImpl.isVersionIdMarkedForDeletion(theVersion.getCodeSystemVersionId());
+		return renamedForDeletion || theVersion.getResource().getDeleted() != null;
+	}
+
+	private boolean isCodeSystemDeleteJobRunning(long theCodeSystemPid) {
+		return isDeleteJobRunning(
+				TERM_CODE_SYSTEM_DELETE_JOB_NAME,
+				instance -> instance.getParameters(TermCodeSystemDeleteJobParameters.class)
+								.getTermPid()
+						== theCodeSystemPid);
+	}
+
+	private boolean isCodeSystemVersionDeleteJobRunning(long theVersionPid) {
+		return isDeleteJobRunning(
+				TERM_CODE_SYSTEM_VERSION_DELETE_JOB_NAME,
+				instance -> instance.getParameters(TermCodeSystemDeleteVersionJobParameters.class)
+								.getCodeSystemVersionPid()
+						== theVersionPid);
+	}
+
+	/**
+	 * @return {@literal true} if a job of the given definition that matches the filter has not ended. A job that is
+	 * retrying after an error has not ended either.
+	 */
+	private boolean isDeleteJobRunning(String theJobDefinitionId, Predicate<JobInstance> theFilter) {
+		for (int pageIndex = 0; ; pageIndex++) {
+			List<JobInstance> instances = myJobCoordinator.getInstancesbyJobDefinitionIdAndEndedStatus(
+					theJobDefinitionId, false, DELETE_JOB_PAGE_SIZE, pageIndex);
+			if (instances.stream().anyMatch(theFilter)) {
+				return true;
+			}
+			if (instances.size() < DELETE_JOB_PAGE_SIZE) {
+				return false;
+			}
+		}
 	}
 
 	@Override
@@ -553,6 +631,12 @@ public class TermDeferredStorageSvcImpl implements ITermDeferredStorageSvc, IHas
 		jobDefinition.setId(Job.class.getName());
 		jobDefinition.setJobClass(Job.class);
 		theSchedulerService.scheduleLocalJob(5000, jobDefinition);
+
+		// This job fires when the scheduler starts, and then once a day
+		ScheduledJobDefinition resumeDeletionsJobDefinition = new ScheduledJobDefinition();
+		resumeDeletionsJobDefinition.setId(ResumeCodeSystemDeletionsJob.class.getName());
+		resumeDeletionsJobDefinition.setJobClass(ResumeCodeSystemDeletionsJob.class);
+		theSchedulerService.scheduleClusteredJob(DateUtils.MILLIS_PER_DAY, resumeDeletionsJobDefinition);
 	}
 
 	public static class Job implements HapiJob {
@@ -565,16 +649,26 @@ public class TermDeferredStorageSvcImpl implements ITermDeferredStorageSvc, IHas
 		}
 	}
 
+	/**
+	 * Calls {@link ITermDeferredStorageSvc#resumeCodeSystemDeletions()}.
+	 */
+	public static class ResumeCodeSystemDeletionsJob implements HapiJob {
+		@Autowired
+		private ITermDeferredStorageSvc myTerminologySvc;
+
+		@Override
+		public void execute(@Nullable JobExecutionContext theContext) {
+			myTerminologySvc.resumeCodeSystemDeletions();
+		}
+	}
+
 	@Override
 	public String toString() {
 		return new ToStringBuilder(this)
-				.append("myDeferredCodeSystemsDeletions", myDeferredCodeSystemsDeletions.size())
-				.append("myDeferredCodeSystemVersionsDeletions", myDeferredCodeSystemVersionsDeletions.size())
 				.append("myDeferredConcepts", myDeferredConcepts.size())
 				.append("myDeferredValueSets", myDeferredValueSets.size())
 				.append("myDeferredConceptMaps", myDeferredConceptMaps.size())
 				.append("myConceptLinksToSaveLater", myConceptLinksToSaveLater.size())
-				.append("myJobExecutions", myJobExecutions.size())
 				.append("myProcessDeferred", myProcessDeferred)
 				.toString();
 	}

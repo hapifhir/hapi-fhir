@@ -49,6 +49,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
@@ -646,6 +647,82 @@ public class BinaryStorageInterceptorR4Test extends BaseResourceProviderR4Test {
 				HapiExtensions.EXT_EXTERNALIZED_BINARY_HASH_SHA_256 + "\" and value " +
 				"\"69e464e3be62c4e985ff0c22ab51a4029f49b5b3bec35e7e16a634c613dc70eb\"", e.getMessage());
 		}
+	}
+
+	/**
+	 * Only the server may add the externalized binary ID and hash extensions. A create request whose attachment
+	 * carries one of them, here the value of another resource's externalized attachment, is rejected with
+	 * HAPI-1329, in the same way {@link #testUpdateRejectsIncorrectExtension(String)} rejects it on update.
+	 */
+	@ParameterizedTest
+	@ValueSource(strings = {
+		HapiExtensions.EXT_EXTERNALIZED_BINARY_ID,
+		HapiExtensions.EXT_EXTERNALIZED_BINARY_HASH_SHA_256
+	})
+	void testCreateRejectsExternalizedBinaryExtension(String theExtensionUrl) {
+		// Another resource's externalized attachment
+		String existingValue = createDocumentReferenceWithExternalizedAttachmentAndGetExtension(theExtensionUrl);
+
+		// A client-supplied create naming that attachment
+		DocumentReference docRef = newDocumentReferenceWithExtensionOnly(theExtensionUrl, existingValue);
+
+		assertThatThrownBy(() -> myDocumentReferenceDao.create(docRef, mySrd))
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessage(Msg.code(1329) + "Illegal extension found in request payload - URL \"" +
+				theExtensionUrl + "\" and value \"" + existingValue + "\"");
+	}
+
+	/**
+	 * An update to an ID that does not exist yet stores the resource as a create, with no previous version to
+	 * compare against. Such a request whose attachment carries the externalized binary ID or hash extension is
+	 * rejected with HAPI-1329, like a plain create.
+	 */
+	@ParameterizedTest
+	@ValueSource(strings = {
+		HapiExtensions.EXT_EXTERNALIZED_BINARY_ID,
+		HapiExtensions.EXT_EXTERNALIZED_BINARY_HASH_SHA_256
+	})
+	void testUpdateAsCreateRejectsExternalizedBinaryExtension(String theExtensionUrl) {
+		// Another resource's externalized attachment
+		String existingValue = createDocumentReferenceWithExternalizedAttachmentAndGetExtension(theExtensionUrl);
+
+		// A client-supplied update to an id that does not exist yet, naming that attachment
+		DocumentReference docRef = newDocumentReferenceWithExtensionOnly(theExtensionUrl, existingValue);
+		docRef.setId("DocumentReference/update-as-create");
+
+		assertThatThrownBy(() -> myDocumentReferenceDao.update(docRef, mySrd))
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessage(Msg.code(1329) + "Illegal extension found in request payload - URL \"" +
+				theExtensionUrl + "\" and value \"" + existingValue + "\"");
+	}
+
+	/**
+	 * Creates a DocumentReference whose attachment is large enough to be externalized.
+	 *
+	 * @param theExtensionUrl the URL of the extension to read from the stored attachment
+	 * @return the value of that extension as assigned by the server
+	 */
+	private String createDocumentReferenceWithExternalizedAttachmentAndGetExtension(String theExtensionUrl) {
+		DocumentReference docRef = new DocumentReference();
+		addDocumentAttachmentData(docRef, SOME_BYTES);
+		DaoMethodOutcome outcome = myDocumentReferenceDao.create(docRef, mySrd);
+		validateContentExternalized(outcome);
+		String value = getExtensionByUrl(docRef, theExtensionUrl);
+		assertThat(value).isNotBlank();
+		return value;
+	}
+
+	/**
+	 * Builds an unsaved DocumentReference with one attachment that has no inline data and carries only the given
+	 * extension, as a client would submit it.
+	 */
+	private DocumentReference newDocumentReferenceWithExtensionOnly(String theExtensionUrl, String theValue) {
+		DocumentReference docRef = new DocumentReference();
+		docRef.setStatus(Enumerations.DocumentReferenceStatus.CURRENT);
+		DocumentReference.DocumentReferenceContentComponent content = docRef.addContent();
+		content.getAttachment().setContentType("application/octet-stream");
+		content.getAttachment().getDataElement().addExtension(theExtensionUrl, new StringType(theValue));
+		return docRef;
 	}
 
 	@Test

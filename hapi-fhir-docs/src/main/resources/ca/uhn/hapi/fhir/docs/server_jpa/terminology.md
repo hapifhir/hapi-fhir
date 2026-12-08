@@ -2,7 +2,7 @@
 
 HAPI FHIR JPA Server includes an `IValidationSupport` class, `JpaPersistedResourceValidationSupport`, which can be used to validate terminology using CodeSystem, ValueSet and ConceptMap resources provided by the JPA Server. Terminology can be loaded into the JPA Server using standard FHIR REST APIs (PUT and POST) as well as using the hapi-fhir-cli [upload-terminology](/hapi-fhir/docs/tools/hapi_fhir_cli.html#upload-terminology) command.
 
-For large ValueSets, the JPA Server can pre-expand and persist the expanded concept list so that `$expand`, `$validate`, and `$lookup` calls do not need to resolve the `ValueSet.compose` rules on every request. See [ValueSet Pre-Expansion](/hapi-fhir/docs/server_jpa/valueset_expansion.html) for details on how this works and how to inspect expansion status.
+For large ValueSets, the JPA Server can pre-expand and persist the expanded concept list so that `$expand` and `$validate-code` calls, and validation of codes against a `ValueSet` binding, do not need to resolve the `ValueSet.compose` rules on every request. See [ValueSet Pre-Expansion](/hapi-fhir/docs/server_jpa/valueset_expansion.html) for details on how this works and how to inspect expansion status.
 
 # Versioning of Terminology
 
@@ -11,6 +11,20 @@ Code systems can be versioned as described in the FHIR specification [here](http
 Versions of a given code system, value set or concept map are differentiated from each other by the CodeSystem.version, ValueSet.version and ConceptMap.version properties respectively. Each version of a given code system, value set and concept map will have a separate resource entity. This version should not be confused with the resource version (i.e. Resource.meta.versionId).
 
 When queries or operations are requested with a specific CodeSystem, ValueSet, or ConceptMap url and version specified, the JPA Server will act on the resource(s) specified by or linked to the version. If the same request is submitted with no version specified, the JPA Server will instead act on the current (i.e. most recently updated) version of the resource identified by the URL.
+
+## Reserved CodeSystem Version Values
+
+Do not use a `CodeSystem.version` of the form `DELETED_<uuid>`. The JPA Server reserves this form for CodeSystem versions it is deleting, and rejects a CodeSystem that uses it.
+
+## Specifying a Version in Terminology Operations
+
+A terminology operation accepts the version in its own parameter, as the FHIR specification defines, or packed into the URL as `url|version`:
+
+* `CodeSystem/$lookup` takes the code system version in `version`, packed into `system`, or on `coding`.
+* `CodeSystem/$validate-code` takes the code system version in `version`, packed into `url`, or on `coding` or a `codeableConcept` coding. Called on a CodeSystem instance, it validates against that instance's version.
+* `ValueSet/$validate-code` and `ValueSet/$expand` take the value set version in `valueSetVersion` or packed into `url`. `ValueSet/$validate-code` takes the code system version in `systemVersion` or packed into `system`, and that version also applies to a `coding` or `codeableConcept` coding of the same code system that has no version of its own.
+
+A version may be given in more than one of these places only if the values agree; otherwise the request is rejected with HTTP 400.
 
 Delta Add and Remove modes in the [upload-terminology](/hapi-fhir/docs/tools/hapi_fhir_cli.html#upload-terminology) command will only be applied to the most recently updated version.
 

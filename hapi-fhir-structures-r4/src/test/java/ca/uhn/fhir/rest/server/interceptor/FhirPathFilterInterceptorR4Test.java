@@ -1,11 +1,26 @@
 package ca.uhn.fhir.rest.server.interceptor;
 
 import ca.uhn.fhir.context.FhirContext;
+import ca.uhn.fhir.interceptor.api.Interceptor;
+import ca.uhn.fhir.rest.annotation.IdParam;
+import ca.uhn.fhir.rest.annotation.Read;
 import ca.uhn.fhir.rest.api.Constants;
+import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.client.api.IGenericClient;
+import ca.uhn.fhir.rest.server.IResourceProvider;
+import ca.uhn.fhir.rest.server.interceptor.auth.AuthorizationConstants;
+import ca.uhn.fhir.rest.server.interceptor.auth.AuthorizationInterceptor;
+import ca.uhn.fhir.rest.server.interceptor.auth.IAuthRule;
+import ca.uhn.fhir.rest.server.interceptor.auth.PolicyEnum;
+import ca.uhn.fhir.rest.server.interceptor.auth.RuleBuilder;
+import ca.uhn.fhir.rest.server.interceptor.consent.ConsentInterceptor;
+import ca.uhn.fhir.rest.server.interceptor.consent.ConsentOperationStatusEnum;
+import ca.uhn.fhir.rest.server.interceptor.consent.ConsentOutcome;
+import ca.uhn.fhir.rest.server.interceptor.consent.IConsentContextServices;
+import ca.uhn.fhir.rest.server.interceptor.consent.IConsentService;
+import ca.uhn.fhir.test.utilities.HttpTestResponse;
 import ca.uhn.fhir.test.utilities.server.HashMapResourceProviderExtension;
 import ca.uhn.fhir.test.utilities.server.RestfulServerExtension;
-import ca.uhn.fhir.util.UrlUtil;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.Bundle;
@@ -13,11 +28,14 @@ import org.hl7.fhir.r4.model.CodeableConcept;
 import org.hl7.fhir.r4.model.Coding;
 import org.hl7.fhir.r4.model.Composition;
 import org.hl7.fhir.r4.model.DateTimeType;
+import org.hl7.fhir.r4.model.IdType;
 import org.hl7.fhir.r4.model.MedicationAdministration;
+import org.hl7.fhir.r4.model.Observation;
 import org.hl7.fhir.r4.model.Parameters;
 import org.hl7.fhir.r4.model.Patient;
 import org.hl7.fhir.r4.model.Period;
 import org.hl7.fhir.r4.model.Reference;
+import org.hl7.fhir.r4.model.StringType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -25,8 +43,9 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
-import java.io.IOException;
+import java.util.List;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -59,7 +78,7 @@ public class FhirPathFilterInterceptorR4Test {
 	}
 
 	@Test
-	public void testUnfilteredResponse() throws IOException {
+	public void testUnfilteredResponse() {
 		IIdType patientId = createPatient();
 
 		String responseText = myServerExtension.fhirRequest("/" + patientId.toUnqualified().getValue()).get().getBody();
@@ -69,7 +88,7 @@ public class FhirPathFilterInterceptorR4Test {
 
 
 	@Test
-	public void testUnfilteredResponse_WithResponseHighlightingInterceptor() throws IOException {
+	public void testUnfilteredResponse_WithResponseHighlightingInterceptor() {
 		myServerExtension.getRestfulServer().registerInterceptor(new ResponseHighlighterInterceptor());
 		final IIdType patientId = createPatient();
 
@@ -81,7 +100,7 @@ public class FhirPathFilterInterceptorR4Test {
 	}
 
 	@Test
-	public void testFilteredResponse() throws IOException {
+	public void testFilteredResponse() {
 		final IIdType patientId = createPatient();
 
 		String responseText = myServerExtension.fhirRequest("/" + patientId.toUnqualified().getValue() + "?_fhirpath=Patient.identifier&_pretty=true")
@@ -93,7 +112,7 @@ public class FhirPathFilterInterceptorR4Test {
 	}
 
 	@Test
-	public void testFilteredResponse_ExpressionReturnsExtension() throws IOException {
+	public void testFilteredResponse_ExpressionReturnsExtension() {
 		final IIdType patientId = createPatient();
 
 		String responseText = myServerExtension.fhirRequest("/" + patientId.toUnqualified().getValue() + "?_fhirpath=Patient.extension('http://hl7.org/fhir/us/core/StructureDefinition/us-core-race')&_pretty=true")
@@ -104,7 +123,7 @@ public class FhirPathFilterInterceptorR4Test {
 	}
 
 	@Test
-	public void testFilteredResponse_ExpressionReturnsResource() throws IOException {
+	public void testFilteredResponse_ExpressionReturnsResource() {
 		final IIdType patientId = createPatient();
 
 		String responseText = myServerExtension.fhirRequest("/" + patientId.toUnqualified().getValue() + "?_fhirpath=Patient&_pretty=true")
@@ -117,19 +136,19 @@ public class FhirPathFilterInterceptorR4Test {
 	}
 
 	@Test
-	public void testFilteredResponse_ExpressionIsInvalid() throws IOException {
+	public void testFilteredResponse_ExpressionIsInvalid() {
 		final IIdType patientId = createPatient();
 
-		String responseText = myServerExtension.fhirRequest("/" + patientId.toUnqualified().getValue() + "?_fhirpath=" + UrlUtil.escapeUrlParam("***"))
-			.get()
-			.assertStatus(400)
-			.getBody();
-		assertThat(responseText).contains("left operand to * can only have 1 value, but has 8 values");
+		myServerExtension.fhirRequest("/" + patientId.toUnqualified().getValue())
+				.withQueryParam("_fhirpath", "***")
+				.get()
+				.assertStatus(400)
+				.assertBodyContains("left operand to * can only have 1 value, but has 8 values");
 
 	}
 
 	@Test
-	public void testFilteredResponseBundle() throws IOException {
+	public void testFilteredResponseBundle() {
 		createPatient();
 
 		String responseText = myServerExtension.fhirRequest("/Patient?_fhirpath=Bundle.entry.resource.as(Patient).name&_pretty=true")
@@ -143,7 +162,7 @@ public class FhirPathFilterInterceptorR4Test {
 	}
 
 	@Test
-	public void testFilteredResponse_WithResponseHighlightingInterceptor() throws IOException {
+	public void testFilteredResponse_WithResponseHighlightingInterceptor() {
 		myServerExtension.getRestfulServer().registerInterceptor(new ResponseHighlighterInterceptor());
 		final IIdType patientId = createPatient();
 
@@ -168,22 +187,130 @@ public class FhirPathFilterInterceptorR4Test {
 
 	@ParameterizedTest
 	@MethodSource(value = "getBundleParameters")
-	public void testFilteredResponse_withBundleComposition_returnsResult(final String theFhirPathExpression, final String expectedResult) throws IOException {
+	public void testFilteredResponse_withBundleComposition_returnsResult(final String theFhirPathExpression, final String expectedResult) {
 		IIdType bundle = createBundleDocument();
 
-		String responseText = myServerExtension.fhirRequest("/" + bundle.toUnqualified().getValue() + "?_fhirpath=" + theFhirPathExpression)
-			.get()
-			.getBody();
-		IBaseResource resource = ourCtx.newJsonParser().parseResource(responseText);
-		assertThat(resource instanceof Parameters).isTrue();
-		Parameters parameters = (Parameters)resource;
+		HttpTestResponse response = myServerExtension.fhirRequest("/" + bundle.toUnqualified().getValue() + "?_fhirpath=" + theFhirPathExpression)
+				.get();
+		Parameters parameters = response.getBodyAsResource(Parameters.class);
 		Parameters.ParametersParameterComponent parameterComponent = parameters.getParameter("result");
 		assertThat(parameterComponent).isNotNull();
 		assertThat(parameterComponent.getPart()).hasSize(2);
 		Parameters.ParametersParameterComponent resultComponent = parameterComponent.getPart().get(1);
 		assertThat(resultComponent.getName()).isEqualTo("result");
-		assertThat(responseText).contains(expectedResult);
+		response.assertBodyContains(expectedResult);
 
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {
+		"Observation.value.allTrue()",
+		"iif(Observation.status = 'final', (1|2).single(), true)",
+		"iif(Observation.status != 'final', (1|2).single(), true)",
+		"Observation.value",
+		"***"
+	})
+	void testFilteredResponse_resourceDeniedByAuthorization_returns403WithoutResourceData(String theExpression) {
+		registerObservationProviderWithoutPreShow();
+		registerAuthorization("Patient/other");
+
+		readObservation(theExpression)
+			.assertStatus(403)
+			.assertBodyDoesNotContain("secret-value");
+	}
+
+	@Test
+	void testFilteredResponse_resourceAllowedByAuthorization_returnsResult() {
+		registerObservationProviderWithoutPreShow();
+		registerAuthorization("Patient/owner");
+
+		readObservation("Observation.value")
+			.assertStatus(200)
+			.assertBodyContains("secret-value");
+	}
+
+	@Test
+	void testFilteredResponse_resourceRedactedByConsent_evaluatesRedactedResource() {
+		registerObservationProviderWithoutPreShow();
+		Observation redacted = newObservation();
+		redacted.setValue(null);
+		registerConsent(new ConsentOutcome(ConsentOperationStatusEnum.PROCEED, redacted));
+
+		readObservation("Observation.value | Observation.status")
+			.assertStatus(200)
+			.assertBodyContains("final")
+			.assertBodyDoesNotContain("secret-value");
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {"Observation.value", "Observation.value.allTrue()"})
+	void testFilteredResponse_resourceRejectedByConsent_returnsNoResourceData(String theExpression) {
+		registerObservationProviderWithoutPreShow();
+		registerConsent(ConsentOutcome.REJECT);
+
+		readObservation(theExpression).assertBodyDoesNotContain("secret-value");
+	}
+
+	@Test
+	void testInterceptorOrder_isBetweenAuthorizationAndConverter() {
+		Interceptor annotation = FhirPathFilterInterceptor.class.getAnnotation(Interceptor.class);
+
+		assertThat(annotation).isNotNull();
+		assertThat(annotation.order())
+			.isGreaterThan(AuthorizationConstants.ORDER_AUTH_INTERCEPTOR)
+			.isLessThan(AuthorizationConstants.ORDER_CONVERTER_INTERCEPTOR);
+	}
+
+	private HttpTestResponse readObservation(String theExpression) {
+		return myServerExtension.fhirRequest("/Observation/obs")
+			.withQueryParam("_fhirpath", theExpression)
+			.get();
+	}
+
+	private void registerObservationProviderWithoutPreShow() {
+		myServerExtension.getRestfulServer().registerProvider(new ObservationProviderWithoutPreShow());
+	}
+
+	private void registerAuthorization(String theCompartmentOwner) {
+		myServerExtension.getRestfulServer().registerInterceptor(new AuthorizationInterceptor(PolicyEnum.DENY) {
+			@Override
+			public List<IAuthRule> buildRuleList(RequestDetails theRequestDetails) {
+				return new RuleBuilder()
+					.allow().read().allResources().inCompartment("Patient", new IdType(theCompartmentOwner))
+					.build();
+			}
+		});
+	}
+
+	private void registerConsent(ConsentOutcome theObservationOutcome) {
+		myServerExtension.getRestfulServer().registerInterceptor(new ConsentInterceptor(new IConsentService() {
+			@Override
+			public ConsentOutcome willSeeResource(RequestDetails theRequestDetails, IBaseResource theResource, IConsentContextServices theContextServices) {
+				return theResource instanceof Observation ? theObservationOutcome : ConsentOutcome.PROCEED;
+			}
+		}));
+	}
+
+	private static Observation newObservation() {
+		Observation observation = new Observation();
+		observation.setId("Observation/obs");
+		observation.setStatus(Observation.ObservationStatus.FINAL);
+		observation.setSubject(new Reference("Patient/owner"));
+		observation.setValue(new StringType("secret-value"));
+		return observation;
+	}
+
+	private static class ObservationProviderWithoutPreShow implements IResourceProvider {
+
+		@Override
+		public Class<Observation> getResourceType() {
+			return Observation.class;
+		}
+
+		@Read
+		public Observation read(@IdParam IdType theId) {
+			return newObservation();
+		}
 	}
 
 	private IIdType createPatient() {

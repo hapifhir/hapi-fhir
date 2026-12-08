@@ -21,9 +21,9 @@ package ca.uhn.fhir.jpa.term;
 
 import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.context.FhirVersionEnum;
+import ca.uhn.fhir.context.support.IValidationSupport;
 import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
-import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.api.dao.IFhirResourceDao;
 import ca.uhn.fhir.jpa.api.svc.IIdHelperService;
@@ -50,6 +50,7 @@ import ca.uhn.fhir.jpa.model.entity.ResourceTable;
 import ca.uhn.fhir.jpa.term.api.ITermCodeSystemStorageSvc;
 import ca.uhn.fhir.jpa.term.api.ITermDeferredStorageSvc;
 import ca.uhn.fhir.jpa.term.api.ITermReadSvc;
+import ca.uhn.fhir.jpa.term.api.ITermValueSetStorageSvc;
 import ca.uhn.fhir.jpa.term.api.ITermVersionAdapterSvc;
 import ca.uhn.fhir.jpa.util.QueryChunker;
 import ca.uhn.fhir.rest.api.Constants;
@@ -62,6 +63,7 @@ import ca.uhn.fhir.util.UrlUtil;
 import ca.uhn.fhir.util.ValidateUtil;
 import ca.uhn.hapi.converters.canonical.VersionCanonicalizer;
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import jakarta.persistence.PersistenceContextType;
@@ -100,14 +102,23 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import static org.apache.commons.lang3.StringUtils.defaultIfBlank;
 import static org.apache.commons.lang3.StringUtils.isBlank;
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
 
 public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 	private static final Logger ourLog = LoggerFactory.getLogger(TermCodeSystemStorageSvcImpl.class);
 	private static final Object PLACEHOLDER_OBJECT = new Object();
+	/**
+	 * A code system version that a CodeSystem update replaces gets {@code DELETED_<uuid>} as its ID, so a
+	 * CodeSystem can not have a version of this form.
+	 */
+	private static final Pattern VERSION_ID_MARKED_FOR_DELETION =
+			Pattern.compile("DELETED_[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}");
+
 	public static final String DONT_POPULATE_PARENT_PIDS_CS_USERDATA_KEY =
 			TermCodeSystemStorageSvcImpl.class.getName() + "_DONT_POPULATE_PARENT_PIDS";
 
@@ -154,9 +165,6 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 	private ITermReadSvc myTerminologySvc;
 
 	@Autowired
-	private JpaStorageSettings myStorageSettings;
-
-	@Autowired
 	private IResourceTableDao myResourceTableDao;
 
 	@Autowired
@@ -167,6 +175,12 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 
 	@Autowired
 	private ITermCodeSystemDao myTermCodeSystemDao;
+
+	@Autowired
+	private ITermValueSetStorageSvc myTermValueSetStorageSvc;
+
+	@Autowired
+	private IValidationSupport myValidationSupport;
 
 	@Nonnull
 	private UploadStatistics addConceptsToCodeSystemVersion(
@@ -298,22 +312,34 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 
 	@Override
 	public void storeNewCodeSystemVersionIfNeeded(
-			IBaseResource theCodeSystem, ResourceTable theResourceEntity, RequestDetails theRequestDetails) {
+			@Nullable IBaseResource theCodeSystem,
+			@Nonnull ResourceTable theResourceEntity,
+			@Nullable RequestDetails theRequestDetails) {
 		HapiTransactionService.requireTransaction();
 
 		CodeSystem codeSystem = myVersionCanonicalizer.codeSystemToCanonical(theCodeSystem);
+		storeConceptsIfNeeded(codeSystem, theResourceEntity, theRequestDetails);
 
 		if (codeSystem != null && isNotBlank(codeSystem.getUrl())) {
-			String codeSystemUrl = codeSystem.getUrl();
-			if (codeSystem.getContent() == CodeSystem.CodeSystemContentMode.COMPLETE
-					|| codeSystem.getContent() == null
-					|| codeSystem.getContent() == CodeSystem.CodeSystemContentMode.NOTPRESENT) {
+			myTermValueSetStorageSvc.invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(
+					codeSystem.getUrl());
+		}
+	}
+
+	private void storeConceptsIfNeeded(
+			CodeSystem theCodeSystem, ResourceTable theResourceEntity, RequestDetails theRequestDetails) {
+
+		if (theCodeSystem != null && isNotBlank(theCodeSystem.getUrl())) {
+			String codeSystemUrl = theCodeSystem.getUrl();
+			if (theCodeSystem.getContent() == CodeSystem.CodeSystemContentMode.COMPLETE
+					|| theCodeSystem.getContent() == null
+					|| theCodeSystem.getContent() == CodeSystem.CodeSystemContentMode.NOTPRESENT) {
 				ourLog.info(
 						"CodeSystem {} has a status of {}, going to store concepts in terminology tables",
 						theResourceEntity.getIdDt().getValue(),
-						codeSystem.getContentElement().getValueAsString());
+						theCodeSystem.getContentElement().getValueAsString());
 
-				detectDuplicatesInCodeSystem(codeSystem);
+				detectDuplicatesInCodeSystem(theCodeSystem);
 
 				/*
 				 * If this is a not-present codesystem and codesystem version already exists, we don't want to
@@ -321,19 +347,19 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 				 * or update the TermCodeSystem table though, since that allows the DB to reject changes that would
 				 * result in duplicate CodeSystem.url values.
 				 */
-				if (codeSystem.getContent() == CodeSystem.CodeSystemContentMode.NOTPRESENT) {
-					TermCodeSystem termCodeSystem = myCodeSystemDao.findByCodeSystemUri(codeSystem.getUrl());
+				if (theCodeSystem.getContent() == CodeSystem.CodeSystemContentMode.NOTPRESENT) {
+					TermCodeSystem termCodeSystem = myCodeSystemDao.findByCodeSystemUri(theCodeSystem.getUrl());
 					if (termCodeSystem != null) {
 						TermCodeSystemVersion codeSystemVersion =
-								getExistingTermCodeSystemVersion(termCodeSystem.getPid(), codeSystem.getVersion());
+								getExistingTermCodeSystemVersion(termCodeSystem.getPid(), theCodeSystem.getVersion());
 						if (codeSystemVersion != null) {
 							getOrCreateDistinctTermCodeSystem(
-									codeSystem.getUrl(),
-									codeSystem.getUrl(),
-									codeSystem.getVersion(),
+									theCodeSystem.getUrl(),
+									theCodeSystem.getName(),
+									theCodeSystem.getVersion(),
 									theResourceEntity,
 									true);
-							if (getExistingTermCodeSystemVersion(termCodeSystem.getPid(), codeSystem.getVersion())
+							if (getExistingTermCodeSystemVersion(termCodeSystem.getPid(), theCodeSystem.getVersion())
 									!= null) {
 								return;
 							}
@@ -342,16 +368,16 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 				}
 
 				TermCodeSystemVersion persCs = new TermCodeSystemVersion();
-				populateCodeSystemVersionProperties(persCs, codeSystem, theResourceEntity);
+				populateCodeSystemVersionProperties(persCs, theCodeSystem, theResourceEntity);
 				myEntityManager.persist(persCs);
 
-				persCs.getConcepts().addAll(TermReadSvcImpl.toPersistedConcepts(codeSystem.getConcept(), persCs));
-				linkFlatHierarchyFromConceptProperties(codeSystem, persCs);
+				persCs.getConcepts().addAll(TermReadSvcImpl.toPersistedConcepts(theCodeSystem.getConcept(), persCs));
+				linkFlatHierarchyFromConceptProperties(theCodeSystem, persCs);
 				ourLog.debug("Code system has {} concepts", persCs.getConcepts().size());
 				storeNewCodeSystemVersion(
 						codeSystemUrl,
-						codeSystem.getName(),
-						codeSystem.getVersion(),
+						theCodeSystem.getName(),
+						theCodeSystem.getVersion(),
 						persCs,
 						theResourceEntity,
 						theRequestDetails);
@@ -383,6 +409,8 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 		}
 	}
 
+	@SuppressWarnings("removal")
+	@Deprecated(since = "9.2.0", forRemoval = true)
 	@Override
 	@Transactional
 	public IIdType storeNewCodeSystemVersion(
@@ -449,6 +477,7 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 			ResourceTable theCodeSystemResourceTable,
 			RequestDetails theRequestDetails) {
 		assert TransactionSynchronizationManager.isActualTransactionActive();
+		validateVersionIdIsNotMarkedForDeletion(theCodeSystemVersionId);
 
 		ourLog.debug("Storing code system");
 		Date updated = new Date();
@@ -567,9 +596,6 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 		}
 
 		ourLog.debug("Done saving concepts, flushing to database");
-		if (!myDeferredStorageSvc.isStorageQueueEmpty(true)) {
-			ourLog.info("Note that some concept saving has been deferred");
-		}
 
 		if (isMakeVersionCurrent) {
 			myTerminologySvc.updateCodeSystemVersionCache(theSystemUri, codeSystemToStore);
@@ -787,22 +813,15 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 		theConcept.setCodeSystemVersion(theCodeSystem);
 		theConcept.setIndexStatus(EntityIndexStatusEnum.INDEXED_ALL);
 
-		if (theConceptsStack.size() <= myStorageSettings.getDeferIndexingForCodesystemsOfSize()) {
-			saveConcept(theConcept);
-		} else {
-			myDeferredStorageSvc.addConceptToStorageQueue(theConcept);
-		}
+		// Never defer: see the deprecation note on ITermDeferredStorageSvc#addConceptToStorageQueue
+		saveConcept(theConcept);
 
 		for (TermConceptParentChildLink next : theConcept.getChildren()) {
 			persistChildren(next.getChild(), theCodeSystem, theConceptsStack, theTotalConcepts);
 		}
 
 		for (TermConceptParentChildLink next : theConcept.getChildren()) {
-			if (theConceptsStack.size() <= myStorageSettings.getDeferIndexingForCodesystemsOfSize()) {
-				saveConceptLink(next);
-			} else {
-				myDeferredStorageSvc.addConceptLinkToStorageQueue(next);
-			}
+			saveConceptLink(next);
 		}
 	}
 
@@ -928,7 +947,7 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 		return theResource.getVersion() > 1L;
 	}
 
-	/** Renames the version row out of its unique slot and queues it for deletion. */
+	/** Renames the version row out of its unique slot and creates the batch job that deletes it. */
 	private void markCodeSystemVersionForDeletion(TermCodeSystemVersion theVersion) {
 		theVersion.setCodeSystemVersionId("DELETED_" + UUID.randomUUID());
 		myCodeSystemVersionDao.saveAndFlush(theVersion);
@@ -950,6 +969,23 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 				? new Object[] {theSystemUri, theSystemVersionId, resourceRef}
 				: new Object[] {theSystemUri, resourceRef};
 		return myContext.getLocalizer().getMessage(TermReadSvcImpl.class, messageKey, args);
+	}
+
+	/**
+	 * @return {@literal true} if the ID has the form that a code system version gets when a CodeSystem update
+	 * replaces it
+	 */
+	static boolean isVersionIdMarkedForDeletion(@Nullable String theVersionId) {
+		return theVersionId != null
+				&& VERSION_ID_MARKED_FOR_DELETION.matcher(theVersionId).matches();
+	}
+
+	private static void validateVersionIdIsNotMarkedForDeletion(@Nullable String theVersionId) {
+		if (isVersionIdMarkedForDeletion(theVersionId)) {
+			throw new UnprocessableEntityException(Msg.code(3083)
+					+ "CodeSystem.version can not have the form DELETED_<uuid>, which the server gives to content that it is about to delete: "
+					+ theVersionId);
+		}
 	}
 
 	private void populateCodeSystemVersionProperties(
@@ -997,12 +1033,21 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 		return retVal;
 	}
 
+	@Nonnull
 	@Override
 	public StartStagingCodeSystemVersionResponse startStagingCodeSystemVersion(
-			String theCodeSystemUrl, String theVersionId) {
+			@Nonnull String theCodeSystemUrl, @Nonnull String theVersionId) {
+		return startStagingCodeSystemVersion(theCodeSystemUrl, theVersionId, null);
+	}
+
+	@Nonnull
+	@Override
+	public StartStagingCodeSystemVersionResponse startStagingCodeSystemVersion(
+			@Nonnull String theCodeSystemUrl, @Nonnull String theVersionId, @Nullable String theCodeSystemDisplayName) {
 		Validate.notBlank(theCodeSystemUrl, "theCodeSystemUrl must not be blank");
 		Validate.isTrue(
 				!theCodeSystemUrl.contains("|"), "theCodeSystemUrl must not be versioned: %s", theCodeSystemUrl);
+		validateVersionIdIsNotMarkedForDeletion(theVersionId);
 
 		return myTxService.withSystemRequestOnDefaultPartition().execute(() -> {
 			TermCodeSystem codeSystem = myCodeSystemDao.findByCodeSystemUri(theCodeSystemUrl);
@@ -1013,13 +1058,13 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 			version.setCodeSystemVersionId(UUID.randomUUID().toString());
 			version.setCodeSystemIntendedVersionId(theVersionId);
 			version.setCodeSystem(codeSystem);
-			version.setCodeSystemDisplayName(codeSystem.getName());
+			version.setCodeSystemDisplayName(defaultIfBlank(theCodeSystemDisplayName, codeSystem.getName()));
 
 			version = myCodeSystemVersionDao.saveAndFlush(version);
 			ourLog.info(
 					"Created new CodeSystemVersion[url={}, version={}] for writing with PID: {}",
-					theVersionId,
 					theCodeSystemUrl,
+					theVersionId,
 					version.getId());
 
 			return new StartStagingCodeSystemVersionResponse(version.getCodeSystemVersionId());
@@ -1027,7 +1072,8 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 	}
 
 	@Override
-	public UploadStatistics addCodeSystemConcepts(RequestDetails theRequestDetails, IBaseResource theCodeSystem) {
+	public UploadStatistics addCodeSystemConcepts(
+			@Nonnull RequestDetails theRequestDetails, @Nonnull IBaseResource theCodeSystem) {
 		CodeSystem codeSystem = myVersionCanonicalizer.codeSystemToCanonical(theCodeSystem);
 
 		String systemUrl = codeSystem.getUrl();
@@ -1071,7 +1117,10 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 					codeSystemVersionEntity.getPartitionId().getPartitionId());
 			TermCodeSystem termCodeSystem =
 					myTermCodeSystemDao.findById(termCodeSystemPid).orElseThrow();
-			return addConceptsToCodeSystemVersion(termCodeSystem, codeSystemVersionEntity, additions);
+			UploadStatistics retVal =
+					addConceptsToCodeSystemVersion(termCodeSystem, codeSystemVersionEntity, additions);
+			invalidateExpansionsAndCachesUnlessStaging(codeSystemVersionEntity, systemUrl);
+			return retVal;
 		});
 	}
 
@@ -1125,7 +1174,8 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 	}
 
 	@Override
-	public UploadStatistics removeCodeSystemConcepts(RequestDetails theRequestDetails, IBaseResource theCodeSystem) {
+	public UploadStatistics removeCodeSystemConcepts(
+			@Nonnull RequestDetails theRequestDetails, @Nonnull IBaseResource theCodeSystem) {
 		CodeSystem codeSystem = myVersionCanonicalizer.codeSystemToCanonical(theCodeSystem);
 
 		String systemUrl = codeSystem.getUrl();
@@ -1142,10 +1192,12 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 			Set<String> codesToRemove = codeSystem.getConcept().stream()
 					.map(CodeSystem.ConceptDefinitionComponent::getCode)
 					.collect(Collectors.toSet());
-			QueryChunker.chunk(codesToRemove, codes -> {
-				TermCodeSystemVersion csv =
-						myCodeSystemVersionDao.findByCodeSystemUriAndVersion(systemUrl, systemVersionId);
+			TermCodeSystemVersion csv =
+					myCodeSystemVersionDao.findByCodeSystemUriAndVersion(systemUrl, systemVersionId);
+			ValidateUtil.isTrueOrThrowInvalidRequest(
+					csv != null, "CodeSystemVersion not found: [url=%s, versionId=%s]", systemUrl, systemVersionId);
 
+			QueryChunker.chunk(codesToRemove, codes -> {
 				// We need to delete all termconcepts, and their children. This stream flattens the TermConcepts and
 				// their
 				// children into a single set of TermConcept objects retrieved from the DB. Note that we have to do this
@@ -1168,12 +1220,28 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 				}
 			});
 
+			invalidateExpansionsAndCachesUnlessStaging(csv, systemUrl);
 			return null;
 		});
 
 		myTerminologySvc.invalidateCodeSystemCaches();
 
 		return retVal;
+	}
+
+	private void invalidateExpansionsAndCachesUnlessStaging(
+			TermCodeSystemVersion theCodeSystemVersion, String theCodeSystemUrl) {
+		if (theCodeSystemVersion.isStagingVersion()) {
+			return;
+		}
+		invalidateExpansionsAndCachesForCodeSystem(theCodeSystemUrl);
+	}
+
+	@Override
+	public void invalidateExpansionsAndCachesForCodeSystem(@Nonnull String theCodeSystemUrl) {
+		myTermValueSetStorageSvc.invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(theCodeSystemUrl);
+		HapiTransactionService.executeAfterCommitOrExecuteNowIfNoTransactionIsActive(
+				myValidationSupport::invalidateCaches);
 	}
 
 	@Override
@@ -1198,11 +1266,11 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 					stagingCodeSystemVersionEntity.getCodeSystemIntendedVersionId(),
 					theStagingVersionId);
 
-			String intendedVersion = stagingCodeSystemVersionEntity.getCodeSystemIntendedVersionId();
-			if (isBlank(intendedVersion)) {
-				throw new PreconditionFailedException(Msg.code(2926)
-						+ "CodeSystem[url=%s, versionId=%s] is not currently being staged. Can not activate.");
+			if (!stagingCodeSystemVersionEntity.isStagingVersion()) {
+				throw new PreconditionFailedException(Msg.code(2926) + "CodeSystem[url=" + theCodeSystemUrl
+						+ ", versionId=" + theStagingVersionId + "] is not currently being staged. Can not activate.");
 			}
+			String intendedVersion = stagingCodeSystemVersionEntity.getCodeSystemIntendedVersionId();
 
 			TermCodeSystemVersion existingCodeSystemVersionEntity =
 					myCodeSystemVersionDao.findByCodeSystemUriAndVersion(theCodeSystemUrl, intendedVersion);
@@ -1210,8 +1278,8 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 			if (deleteExistingVersion) {
 				ourLog.info(
 						"Deleting existing CodeSystemVersion[url={}, versionId={}] with PID[{}] in order to activate staging version: {}",
-						intendedVersion,
 						theCodeSystemUrl,
+						intendedVersion,
 						existingCodeSystemVersionEntity.getId(),
 						theStagingVersionId);
 				markCodeSystemVersionForDeletion(existingCodeSystemVersionEntity);
@@ -1221,8 +1289,8 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 						existingCodeSystemVersionEntity.getCodeSystem().getCurrentVersion())) {
 					ourLog.info(
 							"Forcing staging version of CodeSystem[url={}, versionId={}] to be the current version, as the existing current version is being deleted",
-							intendedVersion,
-							theCodeSystemUrl);
+							theCodeSystemUrl,
+							intendedVersion);
 					makeCurrent = true;
 				}
 			}

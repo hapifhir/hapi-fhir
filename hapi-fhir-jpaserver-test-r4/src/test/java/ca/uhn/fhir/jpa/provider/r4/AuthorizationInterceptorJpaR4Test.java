@@ -1,6 +1,7 @@
 package ca.uhn.fhir.jpa.provider.r4;
 
 import ca.uhn.fhir.i18n.Msg;
+import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.delete.ThreadSafeResourceDeleterSvc;
 import ca.uhn.fhir.jpa.interceptor.CascadingDeleteInterceptor;
 import ca.uhn.fhir.jpa.model.util.JpaConstants;
@@ -34,6 +35,7 @@ import org.hl7.fhir.instance.model.api.IBaseBundle;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.Bundle;
+import org.hl7.fhir.r4.model.CodeSystem;
 import org.hl7.fhir.r4.model.CodeType;
 import org.hl7.fhir.r4.model.CodeableConcept;
 import org.hl7.fhir.r4.model.Coding;
@@ -41,6 +43,7 @@ import org.hl7.fhir.r4.model.Composition;
 import org.hl7.fhir.r4.model.Condition;
 import org.hl7.fhir.r4.model.DateType;
 import org.hl7.fhir.r4.model.Encounter;
+import org.hl7.fhir.r4.model.Enumerations;
 import org.hl7.fhir.r4.model.ExplanationOfBenefit;
 import org.hl7.fhir.r4.model.HumanName;
 import org.hl7.fhir.r4.model.IdType;
@@ -87,6 +90,8 @@ import static org.junit.jupiter.api.Assertions.fail;
 public class AuthorizationInterceptorJpaR4Test extends BaseResourceProviderR4Test {
 
 	private static final Logger ourLog = LoggerFactory.getLogger(AuthorizationInterceptorJpaR4Test.class);
+	private static final String COLOUR_CS_URL = "http://example.org/CodeSystem/colour";
+	private static final String COLOUR_VS_URL = "http://example.org/ValueSet/colour";
 
 	@Autowired
 	private SearchParamMatcher mySearchParamMatcher;
@@ -108,6 +113,7 @@ public class AuthorizationInterceptorJpaR4Test extends BaseResourceProviderR4Tes
 		super.after();
 		myInterceptorRegistry.unregisterInterceptorsIf(t -> t instanceof AuthorizationInterceptor);
 		myClient.getInterceptorService().unregisterInterceptorsIf(t -> t instanceof SimpleRequestHeaderInterceptor);
+		myStorageSettings.setPreExpandValueSets(new JpaStorageSettings().isPreExpandValueSets());
 	}
 
 	/**
@@ -570,6 +576,14 @@ public class AuthorizationInterceptorJpaR4Test extends BaseResourceProviderR4Tes
 
 	@Test
 	public void testReadCodeIn_AllowedInCompartment() throws IOException {
+		// The ValueSet lists its code from NDC version 1.0, which must be stored for membership to be established (#8415)
+		CodeSystem ndc = new CodeSystem();
+		ndc.setUrl("http://hl7.org/fhir/sid/ndc");
+		ndc.setVersion("1.0");
+		ndc.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		ndc.setContent(CodeSystem.CodeSystemContentMode.COMPLETE);
+		ndc.addConcept().setCode("0008-1222-30");
+		myCodeSystemDao.create(ndc, mySrd);
 		myValueSetDao.update(loadResourceFromClasspath(ValueSet.class, "r4/adi-vs2.json"), mySrd);
 		myBatch2JobHelper.awaitNoJobsRunning();
 		logAllValueSetConcepts();
@@ -591,6 +605,81 @@ public class AuthorizationInterceptorJpaR4Test extends BaseResourceProviderR4Tes
 		Observation obs = myClient.read().resource(Observation.class).withId("Observation/O").execute();
 		assertNotNull(pat);
 		assertNotNull(obs);
+	}
+
+	@Test
+	public void testReadCodeIn_BlockListAndValueSetUpdated_AnswersFromTheNewContent() {
+		createColourCodeSystemValueSetAndObservations();
+		registerAuthorizationRules(new RuleBuilder()
+			.deny().read().resourcesOfType("Observation").withCodeInValueSet("code", COLOUR_VS_URL).andThen()
+			.allow().read().resourcesOfType("Observation").withAnyId().andThen()
+			.build());
+		assertReadIsDenied("Observation/coded-a");
+		assertReadIsAllowed("Observation/coded-b");
+
+		storeColourValueSetIncluding("b");
+
+		assertReadIsDenied("Observation/coded-b");
+		assertReadIsAllowed("Observation/coded-a");
+	}
+
+	@Test
+	public void testReadCodeNotIn_AllowListAndValueSetUpdated_AnswersFromTheNewContent() {
+		createColourCodeSystemValueSetAndObservations();
+		registerAuthorizationRules(new RuleBuilder()
+			.allow().read().resourcesOfType("Observation").withCodeNotInValueSet("code", COLOUR_VS_URL).andThen()
+			.build());
+		assertReadIsDenied("Observation/coded-a");
+		assertReadIsAllowed("Observation/coded-b");
+
+		storeColourValueSetIncluding("b");
+
+		assertReadIsDenied("Observation/coded-b");
+		assertReadIsAllowed("Observation/coded-a");
+	}
+
+	private void createColourCodeSystemValueSetAndObservations() {
+		// The pre-expansion job clears the validation cache when it finishes, which could hide a stale answer
+		myStorageSettings.setPreExpandValueSets(false);
+
+		CodeSystem cs = new CodeSystem();
+		cs.setUrl(COLOUR_CS_URL);
+		cs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		cs.setContent(CodeSystem.CodeSystemContentMode.COMPLETE);
+		cs.addConcept().setCode("a");
+		cs.addConcept().setCode("b");
+		myCodeSystemDao.create(cs, mySrd);
+		storeColourValueSetIncluding("a");
+
+		createObservation(withId("coded-a"), withObservationCode(COLOUR_CS_URL, "a"));
+		createObservation(withId("coded-b"), withObservationCode(COLOUR_CS_URL, "b"));
+	}
+
+	private void storeColourValueSetIncluding(String theCode) {
+		ValueSet valueSet = new ValueSet();
+		valueSet.setId("colour");
+		valueSet.setUrl(COLOUR_VS_URL);
+		valueSet.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		valueSet.getCompose().addInclude().setSystem(COLOUR_CS_URL).addConcept().setCode(theCode);
+		myValueSetDao.update(valueSet, mySrd);
+	}
+
+	private void registerAuthorizationRules(List<IAuthRule> theRules) {
+		myServer.getRestfulServer().registerInterceptor(new AuthorizationInterceptor(PolicyEnum.DENY) {
+			@Override
+			public List<IAuthRule> buildRuleList(RequestDetails theRequestDetails) {
+				return theRules;
+			}
+		}.setValidationSupport(myValidationSupport));
+	}
+
+	private void assertReadIsAllowed(String theId) {
+		assertNotNull(myClient.read().resource(Observation.class).withId(theId).execute());
+	}
+
+	private void assertReadIsDenied(String theId) {
+		assertThatThrownBy(() -> myClient.read().resource(Observation.class).withId(theId).execute())
+			.isInstanceOf(ForbiddenOperationException.class);
 	}
 
 	/**

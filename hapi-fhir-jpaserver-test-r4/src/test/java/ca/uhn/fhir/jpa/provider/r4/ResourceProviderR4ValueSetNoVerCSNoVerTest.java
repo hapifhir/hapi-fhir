@@ -22,7 +22,6 @@ import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
 import ca.uhn.fhir.rest.server.provider.ProviderConstants;
 import ca.uhn.fhir.rest.server.servlet.ServletRequestDetails;
 import ca.uhn.fhir.test.utilities.HttpTestResponse;
-import ca.uhn.fhir.util.UrlUtil;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.BooleanType;
 import org.hl7.fhir.r4.model.Bundle;
@@ -30,6 +29,7 @@ import org.hl7.fhir.r4.model.CodeSystem;
 import org.hl7.fhir.r4.model.CodeSystem.CodeSystemContentMode;
 import org.hl7.fhir.r4.model.CodeSystem.ConceptDefinitionComponent;
 import org.hl7.fhir.r4.model.CodeType;
+import org.hl7.fhir.r4.model.CodeableConcept;
 import org.hl7.fhir.r4.model.Coding;
 import org.hl7.fhir.r4.model.Enumerations;
 import org.hl7.fhir.r4.model.IdType;
@@ -44,6 +44,8 @@ import org.hl7.fhir.r4.model.ValueSet.ConceptSetComponent;
 import org.hl7.fhir.r4.model.ValueSet.FilterOperator;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Slice;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -968,40 +970,41 @@ public class ResourceProviderR4ValueSetNoVerCSNoVerTest extends BaseResourceProv
 	}
 
 	@Test
-	public void testValidateCodeOperationByCodeAndSystemInstanceOnTypeBeforeExpand() throws IOException {
+	public void testValidateCodeOperationByCodeAndSystemInstanceOnTypeBeforeExpand() {
 		createLocalCs();
 		createLocalVsWithIncludeConcept();
 		testValidateCodeOperationByCodeAndSystemInstanceOnType();
 	}
 
 	@Test
-	public void testValidateCodeOperationByCodeAndSystemInstanceOnTypeAfterExpand() throws IOException {
+	public void testValidateCodeOperationByCodeAndSystemInstanceOnTypeAfterExpand() {
 		createLocalCs();
 		createLocalVsWithIncludeConcept();
 		myBatch2JobHelper.awaitNoJobsRunning();
 		testValidateCodeOperationByCodeAndSystemInstanceOnType();
 	}
 
-	private void testValidateCodeOperationByCodeAndSystemInstanceOnType() throws IOException {
-		String path = "/ValueSet/" + myLocalValueSetId.getIdPart() + "/$validate-code?system=" +
-			UrlUtil.escapeUrlParam(URL_MY_CODE_SYSTEM) +
-			"&code=AA";
+	private void testValidateCodeOperationByCodeAndSystemInstanceOnType() {
+		String path = "/ValueSet/" + myLocalValueSetId.getIdPart() + "/$validate-code?code=AA";
 
-		String respString = myServer.fhirRequest(path).withHeader(Constants.HEADER_ACCEPT, Constants.CT_FHIR_JSON_NEW).get().getBody();
-
-		Parameters respParam = myFhirContext.newJsonParser().parseResource(Parameters.class, respString);
+		Parameters respParam = myServer.fhirRequest(path)
+				.withQueryParam("system", URL_MY_CODE_SYSTEM)
+				.withHeader(Constants.HEADER_ACCEPT, Constants.CT_FHIR_JSON_NEW)
+				.get()
+				.assertMimeType(Constants.CT_FHIR_JSON_NEW)
+				.getBodyAsResource(Parameters.class);
 		assertThat(((BooleanType) respParam.getParameter().get(0).getValue()).booleanValue()).isTrue();
 	}
 
 	@Test
-	public void testValidateCodeOperationByCodeAndSystemInstanceOnInstanceBeforeExpand() throws IOException {
+	public void testValidateCodeOperationByCodeAndSystemInstanceOnInstanceBeforeExpand() {
 		createLocalCs();
 		createLocalVsWithIncludeConcept();
 		testValidateCodeOperationByCodeAndSystemInstanceOnInstance();
 	}
 
 	@Test
-	public void testValidateCodeOperationByCodeAndSystemInstanceOnInstanceAfterExpand() throws IOException {
+	public void testValidateCodeOperationByCodeAndSystemInstanceOnInstanceAfterExpand() {
 		createLocalCs();
 		createLocalVsWithIncludeConcept();
 		myBatch2JobHelper.awaitNoJobsRunning();
@@ -1030,9 +1033,12 @@ public class ResourceProviderR4ValueSetNoVerCSNoVerTest extends BaseResourceProv
 		myCaptureQueriesListener.logSelectQueries();
 		ourLog.debug(myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(expansion));
 		assertThat(toDirectCodes(expansion.getExpansion().getContains())).containsExactlyInAnyOrder("A", "AA", "AB", "AAA");
+		// Storing the ValueSet clears the validation caches after it commits, so this first expansion looks the
+		// code system up again. Two more selects look the ValueSet up by its URL: starting the pre-expansion job
+		// no longer does that lookup, so it is not cached by the time of the first expansion.
 		assertThat(myCaptureQueriesListener).has(
 			onAllThreads()
-				.selectCount(11)
+				.selectCount(14)
 		);
 		assertEquals("ValueSet \"ValueSet.url[http://example.com/my_value_set]\" has not yet been pre-expanded. Performing in-memory expansion without parameters. Current status: NOT_EXPANDED | The ValueSet is waiting to be picked up and pre-expanded by a batch job.", expansion.getMeta().getExtensionString(EXT_VALUESET_EXPANSION_MESSAGE));
 
@@ -1076,7 +1082,9 @@ public class ResourceProviderR4ValueSetNoVerCSNoVerTest extends BaseResourceProv
 			.execute();
 		ourLog.debug(myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(expansion));
 		assertThat(toDirectCodes(expansion.getExpansion().getContains())).containsExactlyInAnyOrder("A", "AA", "AB", "AAA");
-		assertThat(myCaptureQueriesListener.getSelectQueries().size()).as(() -> myCaptureQueriesListener.logSelectQueries().stream().map(t -> t.getSql(true, false)).collect(Collectors.joining("\n * "))).isEqualTo(7);
+		// Storing the CodeSystem clears the validation caches after it commits, so this first expansion looks the
+		// code system up again
+		assertThat(myCaptureQueriesListener.getSelectQueries().size()).as(() -> myCaptureQueriesListener.logSelectQueries().stream().map(t -> t.getSql(true, false)).collect(Collectors.joining("\n * "))).isEqualTo(8);
 		assertEquals("ValueSet with URL \"Unidentified ValueSet\" was expanded using an in-memory expansion", expansion.getMeta().getExtensionString(EXT_VALUESET_EXPANSION_MESSAGE));
 
 		// Hierarchical
@@ -1176,14 +1184,15 @@ public class ResourceProviderR4ValueSetNoVerCSNoVerTest extends BaseResourceProv
 		return collect;
 	}
 
-	private void testValidateCodeOperationByCodeAndSystemInstanceOnInstance() throws IOException {
-		String path = "/ValueSet/" + myLocalValueSetId.getIdPart() + "/$validate-code?system=" +
-			UrlUtil.escapeUrlParam(URL_MY_CODE_SYSTEM) +
-			"&code=AA";
+	private void testValidateCodeOperationByCodeAndSystemInstanceOnInstance() {
+		String path = "/ValueSet/" + myLocalValueSetId.getIdPart() + "/$validate-code?code=AA";
 
-		String respString = myServer.fhirRequest(path).withHeader(Constants.HEADER_ACCEPT, Constants.CT_FHIR_JSON_NEW).get().getBody();
-
-		Parameters respParam = myFhirContext.newJsonParser().parseResource(Parameters.class, respString);
+		Parameters respParam = myServer.fhirRequest(path)
+				.withQueryParam("system", URL_MY_CODE_SYSTEM)
+				.withHeader(Constants.HEADER_ACCEPT, Constants.CT_FHIR_JSON_NEW)
+				.get()
+				.assertMimeType(Constants.CT_FHIR_JSON_NEW)
+				.getBodyAsResource(Parameters.class);
 		assertThat(((BooleanType) respParam.getParameter().get(0).getValue()).booleanValue()).isTrue();
 	}
 
@@ -1259,7 +1268,7 @@ public class ResourceProviderR4ValueSetNoVerCSNoVerTest extends BaseResourceProv
 	}
 
 	@Test
-	public void testValidateCodeOperationOnInstanceWithIsAExpansion() throws IOException {
+	public void testValidateCodeOperationOnInstanceWithIsAExpansion() {
 		CodeSystem cs = new CodeSystem();
 		cs.setUrl("http://mycs");
 		cs.setContent(CodeSystemContentMode.COMPLETE);
@@ -1283,16 +1292,14 @@ public class ResourceProviderR4ValueSetNoVerCSNoVerTest extends BaseResourceProv
 		myServer.fhirRequest("/ValueSet/" + vsId.getIdPart() + "/$expand?_pretty=true")
 			.get();
 
-		String validateCodeResponse = myServer.fhirRequest("/ValueSet/" + vsId.getIdPart() + "/$validate-code?system=http://mycs&code=ChildAA&_pretty=true")
-			.get()
-			.getBody();
-		Parameters output = myFhirContext.newXmlParser().parseResource(Parameters.class, validateCodeResponse);
+		Parameters output = myServer.fhirRequest("/ValueSet/" + vsId.getIdPart() + "/$validate-code?system=http://mycs&code=ChildAA&_pretty=true")
+				.get()
+				.getBodyAsResource(Parameters.class);
 		assertThat(output.getParameterBool("result")).isTrue();
 
-		String validateCodeResponse2 = myServer.fhirRequest("/ValueSet/" + vsId.getIdPart() + "/$validate-code?system=http://mycs&code=FOO&_pretty=true")
-			.get()
-			.getBody();
-		Parameters output2 = myFhirContext.newXmlParser().parseResource(Parameters.class, validateCodeResponse2);
+		Parameters output2 = myServer.fhirRequest("/ValueSet/" + vsId.getIdPart() + "/$validate-code?system=http://mycs&code=FOO&_pretty=true")
+				.get()
+				.getBodyAsResource(Parameters.class);
 		assertThat(output2.getParameterBool("result")).isFalse();
 	}
 
@@ -1307,6 +1314,58 @@ public class ResourceProviderR4ValueSetNoVerCSNoVerTest extends BaseResourceProv
 		loadAndPersistCodeSystemAndValueSet();
 		myBatch2JobHelper.awaitNoJobsRunning();
 		testValidateCodeOperationByCoding();
+	}
+
+	@Test
+	void validateCodeOperation_codingSystemDiffersFromSystemParameter_throwsException() throws Exception {
+		loadAndPersistCodeSystemAndValueSet();
+		Coding codingToValidate = new Coding("http://acme.org", "8495-4", null);
+
+		assertThatThrownBy(() -> myClient
+				.operation()
+				.onType(ValueSet.class)
+				.named("validate-code")
+				.withParameter(Parameters.class, "url", new UriType("http://www.healthintersections.com.au/fhir/ValueSet/extensional-case-2"))
+				.andParameter("system", new UriType("http://example.org/another-system"))
+				.andParameter("coding", codingToValidate)
+				.execute())
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessageContaining(Msg.code(2352));
+	}
+
+	// Created by Claude Opus 5.5
+	@ParameterizedTest(name = "{0}")
+	@CsvSource(delimiter = ';', textBlock = """
+		# inputs                 ; error code
+		none                     ; 899
+		code coding              ; 900
+		code codeableConcept     ; 900
+		coding codeableConcept   ; 900
+		""")
+	void validateCodeOperation_notExactlyOneCodeToValidate_throwsException(String theInputs, int theErrorCode)
+		throws Exception {
+		loadAndPersistCodeSystemAndValueSet();
+		List<String> inputs = List.of(theInputs.split(" "));
+		Parameters inParams = new Parameters()
+			.addParameter("url", new UriType("http://www.healthintersections.com.au/fhir/ValueSet/extensional-case-2"));
+		if (inputs.contains("code")) {
+			inParams.addParameter("code", new CodeType("8495-4")).addParameter("system", new UriType("http://acme.org"));
+		}
+		if (inputs.contains("coding")) {
+			inParams.addParameter("coding", new Coding("http://acme.org", "8495-4", null));
+		}
+		if (inputs.contains("codeableConcept")) {
+			inParams.addParameter("codeableConcept", new CodeableConcept(new Coding("http://acme.org", "8495-4", null)));
+		}
+
+		assertThatThrownBy(() -> myClient
+				.operation()
+				.onType(ValueSet.class)
+				.named("validate-code")
+				.withParameters(inParams)
+				.execute())
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessageContaining(Msg.code(theErrorCode));
 	}
 
 	@Test

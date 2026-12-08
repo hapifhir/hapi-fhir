@@ -20,18 +20,25 @@ import org.hl7.fhir.r4.model.Coding;
 import org.hl7.fhir.r4.model.Enumerations;
 import org.hl7.fhir.r4.model.Parameters;
 import org.hl7.fhir.r4.model.StringType;
+import org.hl7.fhir.r4.model.Type;
 import org.hl7.fhir.r4.model.UriType;
 import org.hl7.fhir.r4.model.codesystems.ConceptSubsumptionOutcome;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.io.IOException;
+import java.util.List;
+import java.util.stream.Stream;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -809,12 +816,49 @@ public class ResourceProviderR4CodeSystemTest extends BaseResourceProviderR4Test
 		inParams.addParameter().setName("url").setValue(new UriType(CS_ACME_URL));
 		inParams.addParameter().setName("codeableConcept").setValue(cc);
 
-		try {
-			myClient.operation().onType(CodeSystem.class).named("validate-code").withParameters(inParams).execute();
-			fail();
-		} catch (InvalidRequestException e) {
-			assertEquals("HTTP 400 Bad Request: " + Msg.code(909) + "Coding.system 'http://url2' does not equal with CodeSystem.url 'http://acme.org'. Unable to validate.", e.getMessage());
-		}
+		Parameters respParam = myClient.operation().onType(CodeSystem.class).named("validate-code").withParameters(inParams).execute();
+
+		assertFalse(respParam.getParameterBool("result"));
+		assertEquals("None of the codings in the CodeableConcept are from CodeSystem http://acme.org", respParam.getParameterValue("message").primitiveValue());
+	}
+
+	// Created by Claude Opus 5.5
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("codeCodingAndCodeableConcept")
+	void validateCode_instanceWithoutUrl_throwsException(String theInputName, Type theInput) {
+		CodeSystem codeSystem = new CodeSystem();
+		codeSystem.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		codeSystem.setContent(CodeSystem.CodeSystemContentMode.NOTPRESENT);
+		IIdType id = myCodeSystemDao.create(codeSystem, mySrd).getId().toUnqualifiedVersionless();
+		Parameters inParams = new Parameters().addParameter(theInputName, theInput);
+
+		assertThatExceptionOfType(InvalidRequestException.class)
+				.isThrownBy(() -> myClient.operation().onInstance(id).named("validate-code").withParameters(inParams).execute())
+				.withMessageContaining(Msg.code(3061) + "CodeSystem/" + id.getIdPart() + " has no url");
+	}
+
+	static Stream<Arguments> codeCodingAndCodeableConcept() {
+		Coding coding = new Coding("http://acme.org", "8452-5", null);
+		return Stream.of(
+				Arguments.of("code", new CodeType("8452-5")),
+				Arguments.of("coding", coding),
+				Arguments.of("codeableConcept", new CodeableConcept(coding)));
+	}
+
+	// Created by Claude Opus 5.5
+	@Test
+	void validateCode_codeableConceptWithCodingsFromAnotherSystem_validatesTheCodingFromThisSystem() {
+		CodeableConcept cc = new CodeableConcept();
+		cc.addCoding().setCode("8452-5").setSystem("http://url2");
+		cc.addCoding().setCode("8452-5").setSystem(CS_ACME_URL);
+
+		Parameters inParams = new Parameters();
+		inParams.addParameter().setName("url").setValue(new UriType(CS_ACME_URL));
+		inParams.addParameter().setName("codeableConcept").setValue(cc);
+
+		Parameters respParam = myClient.operation().onType(CodeSystem.class).named("validate-code").withParameters(inParams).execute();
+
+		assertTrue(respParam.getParameterBool("result"));
 	}
 
 	@Test
@@ -986,6 +1030,63 @@ public class ResourceProviderR4CodeSystemTest extends BaseResourceProviderR4Test
 
 		assertTrue(((BooleanType) respParam.getParameter().get(0).getValue()).booleanValue());
 		assertEquals("Code v2 display", ((StringType) respParam.getParameter().get(1).getValue()).getValueAsString());
+	}
+
+	// Created by Claude Opus 5.5
+	@Test
+	void testValidateCode_codeNotFound_messageNamesResolvedVersion() {
+		String url = "http://url";
+		createCodeSystem(url, "v1", "1", "Code v1 display");
+		createCodeSystem(url, "v2", "2", "Code v2 display");
+
+		// No version requested: the message names the current version, v2
+		Parameters unversioned = new Parameters();
+		unversioned.addParameter().setName("url").setValue(new UriType(url));
+		unversioned.addParameter().setName("code").setValue(new CodeType("1"));
+		Parameters unversionedResp = validateCode(unversioned);
+		assertFalse(unversionedResp.getParameterBool("result"));
+		assertEquals(
+				"Unable to validate code http://url#1 - Code is not found in CodeSystem: http://url|v2",
+				unversionedResp.getParameterValue("message").primitiveValue());
+
+		// Older version v1 requested: the message names v1, not the current version
+		Parameters versioned = new Parameters();
+		versioned.addParameter().setName("url").setValue(new UriType(url));
+		versioned.addParameter().setName("version").setValue(new StringType("v1"));
+		versioned.addParameter().setName("code").setValue(new CodeType("2"));
+		Parameters versionedResp = validateCode(versioned);
+		assertFalse(versionedResp.getParameterBool("result"));
+		assertEquals(
+				"Unable to validate code http://url|v1#2 - Code is not found in CodeSystem: http://url|v1",
+				versionedResp.getParameterValue("message").primitiveValue());
+	}
+
+	// Created by Claude Opus 5.5
+	@Test
+	void testValidateCode_codeNotFoundAndCurrentVersionHasNoVersion_messageNamesUrlOnly() {
+		String url = "http://url";
+		createCodeSystem(url, "v1", "1", "Code v1 display");
+		createCodeSystem(url, null, "2", "Code unversioned display");
+
+		// No version requested: the current copy has no version, so the message names the URL alone
+		Parameters inParams = new Parameters();
+		inParams.addParameter().setName("url").setValue(new UriType(url));
+		inParams.addParameter().setName("code").setValue(new CodeType("1"));
+		Parameters resp = validateCode(inParams);
+		assertFalse(resp.getParameterBool("result"));
+		assertEquals(
+				"Unable to validate code http://url#1 - Code is not found in CodeSystem: http://url",
+				resp.getParameterValue("message").primitiveValue());
+	}
+
+	// Created by Claude Opus 5.5
+	private Parameters validateCode(Parameters theInParams) {
+		return myClient
+				.operation()
+				.onType(CodeSystem.class)
+				.named("validate-code")
+				.withParameters(theInParams)
+				.execute();
 	}
 
 	private void createCodeSystem(String url, String version, String code, String display) {
