@@ -136,7 +136,7 @@
 		</dependency>
 		<dependency>
 			<groupId>org.apache.poi</groupId>
-			<artifactId>poi-ooxml-schemas</artifactId>
+			<artifactId>poi-ooxml-full</artifactId>
 			<optional>true</optional>
 		</dependency>
 		<dependency>
