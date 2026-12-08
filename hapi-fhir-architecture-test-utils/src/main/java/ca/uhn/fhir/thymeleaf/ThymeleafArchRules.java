@@ -1,6 +1,7 @@
 package ca.uhn.fhir.thymeleaf;
 
 import com.tngtech.archunit.core.domain.JavaClass;
+import com.tngtech.archunit.core.domain.SourceCodeLocation;
 import com.tngtech.archunit.lang.ArchCondition;
 import com.tngtech.archunit.lang.ArchRule;
 import com.tngtech.archunit.lang.ConditionEvents;
@@ -32,17 +33,17 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 public final class ThymeleafArchRules {
 
 	/**
-	 * The {@link IElementTagStructureHandler} methods that insert content and take {@code boolean processable}
-	 * as their last parameter, each as its name and JVM descriptor, such as
+	 * The {@link IElementTagStructureHandler} methods that take the content to insert and then
+	 * {@code boolean processable}, each as its name and JVM descriptor, such as
 	 * {@code replaceWith(Ljava/lang/CharSequence;Z)V}. {@link Class#getMethod} throws if Thymeleaf changes one of
 	 * these signatures, so every test that uses the rule errors out instead of silently checking nothing.
 	 */
 	private static final Set<String> METHODS_WITH_PROCESSABLE_FLAG = Set.of(
-			nameAndDescriptor("replaceWith", CharSequence.class, boolean.class),
-			nameAndDescriptor("replaceWith", IModel.class, boolean.class),
-			nameAndDescriptor("setBody", CharSequence.class, boolean.class),
-			nameAndDescriptor("setBody", IModel.class, boolean.class),
-			nameAndDescriptor("insertImmediatelyAfter", IModel.class, boolean.class));
+			nameAndDescriptor("replaceWith", CharSequence.class),
+			nameAndDescriptor("replaceWith", IModel.class),
+			nameAndDescriptor("setBody", CharSequence.class),
+			nameAndDescriptor("setBody", IModel.class),
+			nameAndDescriptor("insertImmediatelyAfter", IModel.class));
 
 	/**
 	 * Every call to a method in {@link #METHODS_WITH_PROCESSABLE_FLAG} must pass the constant {@code false} as
@@ -56,9 +57,13 @@ public final class ThymeleafArchRules {
 
 	private ThymeleafArchRules() {}
 
-	private static String nameAndDescriptor(String theName, Class<?>... theParameterTypes) {
+	/**
+	 * Adds {@code boolean processable} as the last parameter itself, because {@link #lastArgumentIsLiteralFalse}
+	 * relies on it being last.
+	 */
+	private static String nameAndDescriptor(String theName, Class<?> theContentType) {
 		try {
-			Method method = IElementTagStructureHandler.class.getMethod(theName, theParameterTypes);
+			Method method = IElementTagStructureHandler.class.getMethod(theName, theContentType, boolean.class);
 			return theName + Type.getMethodDescriptor(method);
 		} catch (NoSuchMethodException e) {
 			throw new IllegalStateException(
@@ -94,9 +99,8 @@ public final class ThymeleafArchRules {
 				} else if (instruction instanceof MethodInsnNode call
 						&& isCallToMethodWithProcessableFlag(call)
 						&& !lastArgumentIsLiteralFalse(call)) {
-					String message = String.format(
-							"%s.%s(%s:%d) calls %s with a processable flag that is not a literal false",
-							theClass.getName(), method.name, classNode.sourceFile, line, call.name);
+					String message = theClass.getName() + "." + method.name + SourceCodeLocation.of(theClass, line)
+							+ " calls " + call.name + " with a processable flag that is not a literal false";
 					theEvents.add(SimpleConditionEvent.violated(theClass, message));
 				}
 			}
@@ -104,8 +108,9 @@ public final class ThymeleafArchRules {
 	}
 
 	/**
-	 * Bytecode names each call by the type it is called on, the method name and the descriptor. Processors receive
-	 * the handler as {@link IElementTagStructureHandler}, so their calls name that interface.
+	 * In bytecode, each call instruction records the declared type it is called on, the method name and the
+	 * descriptor. Processors receive the handler as {@link IElementTagStructureHandler}, so their calls record that
+	 * interface.
 	 */
 	private static boolean isCallToMethodWithProcessableFlag(MethodInsnNode theCall) {
 		return theCall.owner.equals(Type.getInternalName(IElementTagStructureHandler.class))

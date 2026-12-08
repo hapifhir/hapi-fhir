@@ -44,11 +44,13 @@
 			<artifactId>hapi-fhir-jpaserver-mdm</artifactId>
 			<version>${project.version}</version>
 		</dependency>
-		<!-- Builds its own Thymeleaf engine, so the Thymeleaf rules scan it -->
+		<!-- Added for ThymeleafArchitectureCheckTest which ensures processors are not called with inline expression
+		evaluations enabled -->
 		<dependency>
 			<groupId>ca.uhn.hapi.fhir</groupId>
 			<artifactId>hapi-fhir-server-openapi</artifactId>
 			<version>${project.version}</version>
+			<scope>test</scope>
 		</dependency>
 
 		<!-- Compile scope: the walker and the rules ship in src/main for downstream projects -->
