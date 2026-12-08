@@ -85,3 +85,7 @@ After the upgrade it also picks up the ValueSets already `NOT_EXPANDED`, such as
 `CodeSystem` changes reset since HAPI FHIR 8.12.0, so a server with many of them runs pre-expansion jobs for a while.
 After a terminology upload or an asynchronous package install, re-expansion starts within 10 seconds of the job
 finishing; after any other `CodeSystem` change, within 10 seconds of the change.
+
+The task does not fix ValueSets that are marked `EXPANDED` but are missing codes, because it only picks up
+ValueSets that are `NOT_EXPANDED`. To fix those, follow "Expansions Missing Codes After a CodeSystem Was Stored"
+above.
