@@ -47,16 +47,24 @@ job depends on which resource changed:
 - **Creating or updating a `ValueSet`** queues a pre-expansion job for that `ValueSet` in the same
   transaction that stores it. The job starts after that transaction commits, and the `ValueSet` is not
   stored if its job cannot be created.
-- **Creating or updating a `CodeSystem`** invalidates the pre-calculated expansion of any
-  already-`EXPANDED` (or in-progress) `ValueSet` whose expansion contains its codes, resetting its
-  status to `NOT_EXPANDED`. This does **not** by itself queue a new job — the `ValueSet` stays `NOT_EXPANDED`
-  until something else triggers expansion, such as a subsequent `ValueSet` update, an `$expand`
-  request (which falls back to in-memory expansion but does not queue pre-expansion), or an explicit
-  [`$invalidate-expansion`](#invalidate-expansion) call. Storing the `CodeSystem` also invalidates the
-  expansion of a `ValueSet` that includes it directly but holds none of its codes, such as one pre-expanded
-  while the `CodeSystem` was a `content=not-present` placeholder. A `ValueSet` that uses the `CodeSystem` only
-  through an included `ValueSet` keeps its expansion: invoke `$invalidate-expansion` on it after loading the
-  `CodeSystem`.
+- **Creating, updating or uploading a `CodeSystem`** resets the pre-expansion of the ValueSets that include it to
+  `NOT_EXPANDED`:
+  - `EXPANDED` (or in-progress) ones, including one expanded while the `CodeSystem` was a `content=not-present`
+    placeholder. Their stored expansion is cleared.
+  - `FAILED_TO_EXPAND` ones, whatever the failure was. They keep their error until a pre-expansion job starts
+    for them.
+
+  This does **not** queue a pre-expansion job. These ValueSets stay `NOT_EXPANDED`, and are expanded in memory
+  on each request, until something else queues one, such as an update of the `ValueSet` or an explicit
+  [`$invalidate-expansion`](#invalidate-expansion) call. To find them, call
+  [`$hapi.fhir.expansion-status`](#expansion-status) with `expansionStatus=NOT_EXPANDED`. A terminology upload
+  (`$hapi.fhir.upload-terminology.create-job`) resets them when it finishes; an `ADD` or `REMOVE` upload also
+  resets them as each part of it is stored.
+
+  A `ValueSet` that uses the `CodeSystem` only through an included `ValueSet` keeps its status and expansion,
+  unless its expansion already holds codes from the `CodeSystem`: invoke `$invalidate-expansion` on it after
+  loading the `CodeSystem`. While the `ValueSet` `reference` search parameter is disabled, the same applies to
+  failed and expanded ValueSets that hold none of the `CodeSystem`'s codes.
 - **Calling [`$invalidate-expansion`](#invalidate-expansion)** on a `ValueSet` explicitly queues a
   pre-expansion job for it, regardless of its current status.
 
@@ -194,13 +202,27 @@ invalidated).
 ### Invalidating Expansion: `$invalidate-expansion`
 
 `$invalidate-expansion` is a HAPI-specific operation (it is not part of the FHIR standard). It
-resets a ValueSet's status to `NOT_EXPANDED` and immediately queues a new pre-expansion job for it.
-The `EXPANSION_ERROR` from the previous failure is preserved on the `NOT_EXPANDED` entry so the
-failure reason remains visible while re-expansion is pending.
+queues a new pre-expansion job for a ValueSet. The ValueSet keeps its status, and the reason for any
+earlier failure, until the job starts; the job then sets it to `EXPANSION_IN_PROGRESS`.
 
 ```http request
 POST [base]/ValueSet/[id]/$invalidate-expansion
 ```
+
+<a id="invalidate-expansion-polling"></a>
+
+#### Polling for completion
+
+The operation answers `202 Accepted`, with the URL to poll for the job in its `Content-Location` header.
+Send it with `Prefer: respond-async`; without that header, the response carries a warning.
+
+```http request
+GET [base]/ValueSet/$hapi.fhir.invalidate-expansion.poll-for-status?jobInstanceId=[job ID]
+```
+
+The poll answers `202` while the job is queued or running, `200` once it has completed or was cancelled,
+and `500` if it failed. A `200` does not mean the ValueSet was expanded: check its status with
+[`$hapi.fhir.expansion-status`](#expansion-status).
 
 <a id="troubleshooting-expansion-failures"></a>
 
@@ -229,6 +251,13 @@ example: `Unable to expand ValueSet because CodeSystem could not be found: http:
   CodeSystem type.
 - **Circular reference** — The CodeSystem contains circular concept hierarchies.
 
+<a id="triggering-re-expansion"></a>
+
+### Triggering re-expansion
+
+After resolving the root cause, use [`$invalidate-expansion`](#invalidate-expansion)
+on each affected `ValueSet` to queue a new pre-expansion job.
+
 <a id="valuesets-left-at-expansion-in-progress"></a>
 
 ### ValueSets left at `EXPANSION_IN_PROGRESS`
@@ -246,11 +275,3 @@ GET [base]/ValueSet/$hapi.fhir.expansion-status?expansionStatus=EXPANSION_IN_PRO
 
 Invoke [`$invalidate-expansion`](#invalidate-expansion) on each such `ValueSet`. The new job expands it
 again and removes what the earlier job left behind.
-
-<a id="triggering-re-expansion"></a>
-
-### Triggering re-expansion
-
-After resolving the root cause, use [`$invalidate-expansion`](#invalidate-expansion)
-on each affected `ValueSet` to reset its status to `NOT_EXPANDED` and immediately queue a new
-pre-expansion job.

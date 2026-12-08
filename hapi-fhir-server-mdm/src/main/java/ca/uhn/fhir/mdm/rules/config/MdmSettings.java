@@ -27,6 +27,7 @@ import ca.uhn.fhir.mdm.api.MdmModeEnum;
 import ca.uhn.fhir.mdm.rules.json.InvalidEidSystemsException;
 import ca.uhn.fhir.mdm.rules.json.MdmRulesJson;
 import ca.uhn.fhir.util.JsonUtil;
+import org.apache.commons.lang3.Validate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
@@ -43,7 +44,11 @@ public class MdmSettings implements IMdmSettings {
 	private final IMdmRuleValidator myMdmRuleValidator;
 
 	private boolean myEnabled;
-	private final int myConcurrentConsumers = MDM_DEFAULT_CONCURRENT_CONSUMERS;
+	private int myConcurrentConsumers = MDM_DEFAULT_CONCURRENT_CONSUMERS;
+	private boolean myMatchClaimsEnabled = true;
+	private long myMatchClaimRetentionMillis = DEFAULT_MATCH_CLAIM_RETENTION_MILLIS;
+	private int myMaxRetriesOnConflict = DEFAULT_MAX_RETRIES_ON_CONFLICT;
+	private int mySyncMdmClearMaxLinkCount = DEFAULT_SYNC_MDM_CLEAR_MAX_LINK_COUNT;
 	private String myScriptText;
 	private String mySurvivorshipRules;
 	private MdmRulesJson myMdmRules;
@@ -110,6 +115,72 @@ public class MdmSettings implements IMdmSettings {
 	@Override
 	public int getConcurrentConsumers() {
 		return myConcurrentConsumers;
+	}
+
+	/**
+	 * Sets the number of concurrent MDM consumers. This is read when the MDM consumer starts, so changing it
+	 * afterwards has no effect.
+	 */
+	public MdmSettings setConcurrentConsumers(int theConcurrentConsumers) {
+		myConcurrentConsumers = theConcurrentConsumers;
+		return this;
+	}
+
+	@Override
+	public boolean isMatchClaimsEnabled() {
+		return myMatchClaimsEnabled;
+	}
+
+	/**
+	 * @see IMdmSettings#isMatchClaimsEnabled()
+	 */
+	public MdmSettings setMatchClaimsEnabled(boolean theMatchClaimsEnabled) {
+		myMatchClaimsEnabled = theMatchClaimsEnabled;
+		return this;
+	}
+
+	@Override
+	public long getMatchClaimRetentionMillis() {
+		return myMatchClaimRetentionMillis;
+	}
+
+	/**
+	 * @see IMdmSettings#getMatchClaimRetentionMillis()
+	 */
+	public MdmSettings setMatchClaimRetentionMillis(long theMatchClaimRetentionMillis) {
+		myMatchClaimRetentionMillis = theMatchClaimRetentionMillis;
+		return this;
+	}
+
+	@Override
+	public int getMaxRetriesOnConflict() {
+		return myMaxRetriesOnConflict;
+	}
+
+	/**
+	 * @see IMdmSettings#getMaxRetriesOnConflict()
+	 */
+	public MdmSettings setMaxRetriesOnConflict(int theMaxRetriesOnConflict) {
+		myMaxRetriesOnConflict = theMaxRetriesOnConflict;
+		return this;
+	}
+
+	@Override
+	public int getSyncMdmClearMaxLinkCount() {
+		return mySyncMdmClearMaxLinkCount;
+	}
+
+	/**
+	 * @see IMdmSettings#getSyncMdmClearMaxLinkCount()
+	 * @throws IllegalArgumentException if the count is not positive
+	 */
+	public MdmSettings setSyncMdmClearMaxLinkCount(int theSyncMdmClearMaxLinkCount) {
+		Validate.isTrue(
+				theSyncMdmClearMaxLinkCount > 0,
+				Msg.code(3093) + "Synchronous MDM clear max link count must be positive, was %d",
+				theSyncMdmClearMaxLinkCount);
+		mySyncMdmClearMaxLinkCount = theSyncMdmClearMaxLinkCount;
+		return this;
 	}
 
 	public String getScriptText() {

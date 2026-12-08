@@ -1,6 +1,5 @@
 package ca.uhn.fhir.jpa.dao.tx;
 
-import ca.uhn.fhir.interceptor.api.HookParams;
 import ca.uhn.fhir.interceptor.api.IInterceptorBroadcaster;
 import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
@@ -35,6 +34,7 @@ import java.sql.SQLException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -43,7 +43,6 @@ import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -194,9 +193,22 @@ class HapiTransactionServiceTest {
 			.sleepAtLeast(anyLong(), anyBoolean());
 	}
 
-	/**
-	 * When are two RequestPartitionIds compatible, under different config?
-	 */
+	@Test
+	void testDoExecute_nestedCallWithoutPartition_keepsCallerPartitionAssociatedWithThread() {
+		RequestPartitionId callerPartition = RequestPartitionId.fromPartitionId(1);
+
+		RequestPartitionId partitionAfterNestedCall = myHapiTransactionService
+			.withSystemRequest()
+			.withRequestPartitionId(callerPartition)
+			.execute(() -> {
+				myHapiTransactionService.withSystemRequest().execute(() -> {});
+				return HapiTransactionService.getRequestPartitionAssociatedWithThread();
+			});
+
+		assertThat(partitionAfterNestedCall).isEqualTo(callerPartition);
+		assertThat(HapiTransactionService.getRequestPartitionAssociatedWithThread()).isNull();
+	}
+
 	@Nested
 	class PartitionCompatibility {
 		RequestPartitionId partition1 = RequestPartitionId.fromPartitionId(1);
