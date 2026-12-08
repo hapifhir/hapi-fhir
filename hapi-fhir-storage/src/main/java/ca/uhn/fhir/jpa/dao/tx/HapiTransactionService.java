@@ -300,7 +300,10 @@ public class HapiTransactionService implements IHapiTransactionService {
 				ourExistingTransaction.set(previousExistingTransaction);
 			}
 		} finally {
-			ourRequestPartitionThreadLocal.set(previousRequestPartitionId);
+			// only undo what we set above: a call without a partition must leave the caller's partition in place
+			if (requestPartitionId != null) {
+				ourRequestPartitionThreadLocal.set(previousRequestPartitionId);
+			}
 		}
 	}
 
