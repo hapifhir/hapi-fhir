@@ -2,10 +2,11 @@ package ca.uhn.fhir.jpa.dao.r5;
 
 import ca.uhn.fhir.interceptor.api.Hook;
 import ca.uhn.fhir.interceptor.api.Pointcut;
+import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
+import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.model.entity.ResourceHistoryTable;
 import ca.uhn.fhir.jpa.model.entity.ResourceTable;
-import ca.uhn.fhir.jpa.model.entity.StorageSettings;
 import ca.uhn.fhir.jpa.model.util.JpaConstants;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import ca.uhn.fhir.jpa.test.config.TestHSearchAddInConfig;
@@ -20,8 +21,11 @@ import ca.uhn.fhir.rest.param.StringOrListParam;
 import ca.uhn.fhir.rest.param.StringParam;
 import ca.uhn.fhir.rest.param.TokenParam;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
+import ca.uhn.fhir.rest.server.util.ICachedSearchDetails;
+import ca.uhn.fhir.util.BundleBuilder;
 import org.hl7.fhir.instance.model.api.IAnyResource;
 import org.hl7.fhir.instance.model.api.IBaseResource;
+import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r5.model.Bundle;
 import org.hl7.fhir.r5.model.ClinicalUseDefinition;
 import org.hl7.fhir.r5.model.CodeableConcept;
@@ -42,11 +46,14 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.context.ContextConfiguration;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.stream.Collectors;
 
+import static java.util.Objects.requireNonNull;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.AssertionsForClassTypes.assertThatExceptionOfType;
@@ -182,25 +189,29 @@ public class FhirResourceDaoR5SearchNoFtTest extends BaseJpaR5Test {
         Long id = myPatientDao.create(p).getId().getIdPartAsLong();
 
         IBundleProvider outcome = myPatientDao.search(new SearchParameterMap());
-		assertEquals(3, outcome.size().intValue());
+		assertEquals(3, outcome.sizeOrThrowNpe());
+		List<IBaseResource> actualResources = outcome.getResources(0, 3);
+		assertThat(actualResources).hasSize(3);
 
+		// Mark one as deleted and try to grab the results again
         runInTransaction(() -> {
-            ResourceTable table = myResourceTableDao.findById(id).orElseThrow(() -> new IllegalArgumentException());
+            ResourceTable table = myResourceTableDao.findById(JpaPid.fromId(id)).orElseThrow(IllegalArgumentException::new);
 			ResourceHistoryTable history = myResourceHistoryTableDao.findForIdAndVersion(table.getId().toFk(), 1);
 			history.setDeleted(new Date());
 			myResourceHistoryTableDao.save(history);
 
         });
-
-		List<IBaseResource> actual = outcome.getResources(0, 3);
-		assertThat(actual).hasSize(2);
+		outcome = myDatabaseBackedPagingProvider.retrieveResultList(newSrd(), requireNonNull(outcome.getUuid()));
+		actualResources = outcome.getResources(0, 3);
+		assertThat(actualResources).hasSize(2);
 
         runInTransaction(() -> {
             myResourceHistoryTableDao.deleteAll();
         });
 
-		actual = outcome.getResources(0, 3);
-		assertThat(actual).isEmpty();
+		outcome = myDatabaseBackedPagingProvider.retrieveResultList(newSrd(), requireNonNull(outcome.getUuid()));
+		actualResources = outcome.getResources(0, 3);
+		assertThat(actualResources).isEmpty();
     }
 
 	@Test
@@ -427,7 +438,7 @@ public class FhirResourceDaoR5SearchNoFtTest extends BaseJpaR5Test {
 			 */
 			@Hook(Pointcut.STORAGE_PRESEARCH_PARTITION_SELECTED)
 			void preSearchPartitionSelected(SearchParameterMap theParams) {
-				String queryString = theParams.toNormalizedQueryString(myFhirContext);
+				String queryString = theParams.toNormalizedQueryString();
 				assertEquals("?identifier=http%3A//blah%7C123", queryString);
 				theParams.remove(Patient.SP_IDENTIFIER);
 				theParams.add(IAnyResource.SP_RES_ID, new StringParam("Patient/B"));
@@ -438,7 +449,7 @@ public class FhirResourceDaoR5SearchNoFtTest extends BaseJpaR5Test {
 			 */
 			@Hook(Pointcut.STORAGE_PRESEARCH_REGISTERED)
 			void preSearchRegistered(SearchParameterMap theParams) {
-				String queryString = theParams.toNormalizedQueryString(myFhirContext);
+				String queryString = theParams.toNormalizedQueryString();
 				assertEquals("?_id=Patient/B", queryString);
 				theParams.remove(Patient.SP_RES_ID);
 				theParams.add(IAnyResource.SP_RES_ID, new StringParam("Patient/A"));
@@ -459,6 +470,73 @@ public class FhirResourceDaoR5SearchNoFtTest extends BaseJpaR5Test {
 		// Verify
 		assertThat(actual).containsExactly("Patient/A");
 		myInterceptorRegistry.unregisterInterceptor(interceptor);
+	}
+
+	/**
+	 * A conditional write resolves its match URL through {@code searchForIds()}, which must fire
+	 * {@code STORAGE_PRESEARCH_EXECUTED} once, inside the database transaction, with the partition the search was
+	 * registered against.
+	 */
+	@ParameterizedTest
+	@ValueSource(booleans = {true, false})
+	void testConditionalUpdate_withPresearchExecutedHook_firesOnceInTransactionWithRegisteredPartition(boolean theInTransaction) {
+
+		class MyInterceptor {
+
+			private final List<RequestPartitionId> myRegisteredPartitions = new ArrayList<>();
+			private final List<RequestPartitionId> myExecutedPartitions = new ArrayList<>();
+			private final List<String> myExecutedResourceTypes = new ArrayList<>();
+			private final List<String> myExecutedQueryStrings = new ArrayList<>();
+			private final List<Boolean> myExecutedInTransaction = new ArrayList<>();
+
+			@Hook(Pointcut.STORAGE_PRESEARCH_REGISTERED)
+			void preSearchRegistered(RequestPartitionId thePartitionId) {
+				myRegisteredPartitions.add(thePartitionId);
+			}
+
+			@Hook(Pointcut.STORAGE_PRESEARCH_EXECUTED)
+			void preSearchExecuted(
+					ICachedSearchDetails theSearch, SearchParameterMap theParams, RequestPartitionId thePartitionId) {
+				myExecutedPartitions.add(thePartitionId);
+				myExecutedResourceTypes.add(theSearch.getResourceType());
+				myExecutedQueryStrings.add(theParams.toNormalizedQueryString());
+				myExecutedInTransaction.add(TransactionSynchronizationManager.isActualTransactionActive());
+			}
+
+		}
+
+		// Setup - a string match URL, because a transaction resolves single token match URLs in one batched query
+		// that does not go through searchForIds()
+		IIdType patientId = createPatient(withId("A"), withFamily("Original")).toUnqualifiedVersionless();
+		MyInterceptor interceptor = new MyInterceptor();
+		registerInterceptor(interceptor);
+
+		Patient update = new Patient();
+		update.addName().setFamily("Original");
+		update.setActive(true);
+		String matchUrl = "Patient?family=Original";
+
+		// Test
+		if (theInTransaction) {
+			BundleBuilder bb = new BundleBuilder(myFhirContext);
+			bb.addTransactionUpdateEntry(update).conditional(matchUrl);
+			mySystemDao.transaction(mySrd, bb.getBundleTyped());
+		} else {
+			myPatientDao.update(update, matchUrl, mySrd);
+		}
+
+		// Verify - the existing Patient was updated in place
+		Patient updated = myPatientDao.read(patientId, mySrd);
+		assertThat(updated.getActive()).isTrue();
+		assertThat(updated.getIdElement().getVersionIdPart()).isEqualTo("2");
+
+		// Verify - the hook
+		assertThat(interceptor.myExecutedResourceTypes).containsExactly("Patient");
+		assertThat(interceptor.myExecutedQueryStrings).containsExactly("?family=Original");
+		assertThat(interceptor.myExecutedInTransaction).containsExactly(true);
+		// a transaction's match URL pre-fetch also fires STORAGE_PRESEARCH_REGISTERED, so searchForIds() is the last
+		assertThat(interceptor.myRegisteredPartitions).isNotEmpty();
+		assertThat(interceptor.myExecutedPartitions).containsExactly(interceptor.myRegisteredPartitions.get(interceptor.myRegisteredPartitions.size() - 1));
 	}
 
 }

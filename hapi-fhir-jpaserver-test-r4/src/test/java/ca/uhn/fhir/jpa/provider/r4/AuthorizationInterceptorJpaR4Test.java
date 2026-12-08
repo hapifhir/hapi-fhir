@@ -1,6 +1,7 @@
 package ca.uhn.fhir.jpa.provider.r4;
 
 import ca.uhn.fhir.i18n.Msg;
+import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.delete.ThreadSafeResourceDeleterSvc;
 import ca.uhn.fhir.jpa.interceptor.CascadingDeleteInterceptor;
 import ca.uhn.fhir.jpa.model.util.JpaConstants;
@@ -27,19 +28,14 @@ import ca.uhn.fhir.rest.server.interceptor.auth.IAuthRuleTester;
 import ca.uhn.fhir.rest.server.interceptor.auth.PolicyEnum;
 import ca.uhn.fhir.rest.server.interceptor.auth.RuleBuilder;
 import ca.uhn.fhir.rest.server.provider.ProviderConstants;
+import ca.uhn.fhir.test.utilities.HttpTestResponse;
 import ca.uhn.fhir.util.BundleBuilder;
 import ca.uhn.fhir.util.UrlUtil;
-import org.apache.commons.io.IOUtils;
-import org.apache.http.client.methods.CloseableHttpResponse;
-import org.apache.http.client.methods.HttpDelete;
-import org.apache.http.client.methods.HttpGet;
-import org.apache.http.client.methods.HttpPost;
-import org.apache.http.entity.ContentType;
-import org.apache.http.entity.StringEntity;
 import org.hl7.fhir.instance.model.api.IBaseBundle;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.Bundle;
+import org.hl7.fhir.r4.model.CodeSystem;
 import org.hl7.fhir.r4.model.CodeType;
 import org.hl7.fhir.r4.model.CodeableConcept;
 import org.hl7.fhir.r4.model.Coding;
@@ -47,7 +43,9 @@ import org.hl7.fhir.r4.model.Composition;
 import org.hl7.fhir.r4.model.Condition;
 import org.hl7.fhir.r4.model.DateType;
 import org.hl7.fhir.r4.model.Encounter;
+import org.hl7.fhir.r4.model.Enumerations;
 import org.hl7.fhir.r4.model.ExplanationOfBenefit;
+import org.hl7.fhir.r4.model.HumanName;
 import org.hl7.fhir.r4.model.IdType;
 import org.hl7.fhir.r4.model.Identifier;
 import org.hl7.fhir.r4.model.MessageHeader;
@@ -75,7 +73,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -90,10 +87,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
-
 public class AuthorizationInterceptorJpaR4Test extends BaseResourceProviderR4Test {
 
 	private static final Logger ourLog = LoggerFactory.getLogger(AuthorizationInterceptorJpaR4Test.class);
+	private static final String COLOUR_CS_URL = "http://example.org/CodeSystem/colour";
+	private static final String COLOUR_VS_URL = "http://example.org/ValueSet/colour";
 
 	@Autowired
 	private SearchParamMatcher mySearchParamMatcher;
@@ -115,6 +113,7 @@ public class AuthorizationInterceptorJpaR4Test extends BaseResourceProviderR4Tes
 		super.after();
 		myInterceptorRegistry.unregisterInterceptorsIf(t -> t instanceof AuthorizationInterceptor);
 		myClient.getInterceptorService().unregisterInterceptorsIf(t -> t instanceof SimpleRequestHeaderInterceptor);
+		myStorageSettings.setPreExpandValueSets(new JpaStorageSettings().isPreExpandValueSets());
 	}
 
 	/**
@@ -577,6 +576,14 @@ public class AuthorizationInterceptorJpaR4Test extends BaseResourceProviderR4Tes
 
 	@Test
 	public void testReadCodeIn_AllowedInCompartment() throws IOException {
+		// The ValueSet lists its code from NDC version 1.0, which must be stored for membership to be established (#8415)
+		CodeSystem ndc = new CodeSystem();
+		ndc.setUrl("http://hl7.org/fhir/sid/ndc");
+		ndc.setVersion("1.0");
+		ndc.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		ndc.setContent(CodeSystem.CodeSystemContentMode.COMPLETE);
+		ndc.addConcept().setCode("0008-1222-30");
+		myCodeSystemDao.create(ndc, mySrd);
 		myValueSetDao.update(loadResourceFromClasspath(ValueSet.class, "r4/adi-vs2.json"), mySrd);
 		myBatch2JobHelper.awaitNoJobsRunning();
 		logAllValueSetConcepts();
@@ -598,6 +605,81 @@ public class AuthorizationInterceptorJpaR4Test extends BaseResourceProviderR4Tes
 		Observation obs = myClient.read().resource(Observation.class).withId("Observation/O").execute();
 		assertNotNull(pat);
 		assertNotNull(obs);
+	}
+
+	@Test
+	public void testReadCodeIn_BlockListAndValueSetUpdated_AnswersFromTheNewContent() {
+		createColourCodeSystemValueSetAndObservations();
+		registerAuthorizationRules(new RuleBuilder()
+			.deny().read().resourcesOfType("Observation").withCodeInValueSet("code", COLOUR_VS_URL).andThen()
+			.allow().read().resourcesOfType("Observation").withAnyId().andThen()
+			.build());
+		assertReadIsDenied("Observation/coded-a");
+		assertReadIsAllowed("Observation/coded-b");
+
+		storeColourValueSetIncluding("b");
+
+		assertReadIsDenied("Observation/coded-b");
+		assertReadIsAllowed("Observation/coded-a");
+	}
+
+	@Test
+	public void testReadCodeNotIn_AllowListAndValueSetUpdated_AnswersFromTheNewContent() {
+		createColourCodeSystemValueSetAndObservations();
+		registerAuthorizationRules(new RuleBuilder()
+			.allow().read().resourcesOfType("Observation").withCodeNotInValueSet("code", COLOUR_VS_URL).andThen()
+			.build());
+		assertReadIsDenied("Observation/coded-a");
+		assertReadIsAllowed("Observation/coded-b");
+
+		storeColourValueSetIncluding("b");
+
+		assertReadIsDenied("Observation/coded-b");
+		assertReadIsAllowed("Observation/coded-a");
+	}
+
+	private void createColourCodeSystemValueSetAndObservations() {
+		// The pre-expansion job clears the validation cache when it finishes, which could hide a stale answer
+		myStorageSettings.setPreExpandValueSets(false);
+
+		CodeSystem cs = new CodeSystem();
+		cs.setUrl(COLOUR_CS_URL);
+		cs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		cs.setContent(CodeSystem.CodeSystemContentMode.COMPLETE);
+		cs.addConcept().setCode("a");
+		cs.addConcept().setCode("b");
+		myCodeSystemDao.create(cs, mySrd);
+		storeColourValueSetIncluding("a");
+
+		createObservation(withId("coded-a"), withObservationCode(COLOUR_CS_URL, "a"));
+		createObservation(withId("coded-b"), withObservationCode(COLOUR_CS_URL, "b"));
+	}
+
+	private void storeColourValueSetIncluding(String theCode) {
+		ValueSet valueSet = new ValueSet();
+		valueSet.setId("colour");
+		valueSet.setUrl(COLOUR_VS_URL);
+		valueSet.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		valueSet.getCompose().addInclude().setSystem(COLOUR_CS_URL).addConcept().setCode(theCode);
+		myValueSetDao.update(valueSet, mySrd);
+	}
+
+	private void registerAuthorizationRules(List<IAuthRule> theRules) {
+		myServer.getRestfulServer().registerInterceptor(new AuthorizationInterceptor(PolicyEnum.DENY) {
+			@Override
+			public List<IAuthRule> buildRuleList(RequestDetails theRequestDetails) {
+				return theRules;
+			}
+		}.setValidationSupport(myValidationSupport));
+	}
+
+	private void assertReadIsAllowed(String theId) {
+		assertNotNull(myClient.read().resource(Observation.class).withId(theId).execute());
+	}
+
+	private void assertReadIsDenied(String theId) {
+		assertThatThrownBy(() -> myClient.read().resource(Observation.class).withId(theId).execute())
+			.isInstanceOf(ForbiddenOperationException.class);
 	}
 
 	/**
@@ -898,68 +980,34 @@ public class AuthorizationInterceptorJpaR4Test extends BaseResourceProviderR4Tes
 	}
 
 	@Test
-	public void testDeleteResourceConditional() throws IOException {
+	public void testDeleteResourceConditional() {
 		String methodName = "testDeleteResourceConditional";
 
-		Patient pt = new Patient();
-		pt.addName().setFamily(methodName);
-		String resource = myFhirContext.newXmlParser().encodeResourceToString(pt);
+		Patient pt = new Patient().addName(new HumanName().setFamily(methodName));
 
-		HttpPost post = new HttpPost(myServerBase + "/Patient");
-		post.setEntity(new StringEntity(resource, ContentType.create(Constants.CT_FHIR_XML, "UTF-8")));
-		CloseableHttpResponse response = ourHttpClient.execute(post);
-		final IdType id;
-		try {
-			assertEquals(201, response.getStatusLine().getStatusCode());
-			String newIdString = response.getFirstHeader(Constants.HEADER_LOCATION_LC).getValue();
-			assertThat(newIdString).startsWith(myServerBase + "/Patient/");
-			id = new IdType(newIdString);
-		} finally {
-			response.close();
-		}
+		HttpTestResponse response = myServer.fhirRequest("/Patient").post(pt).assertStatus(201);
+		final String idString = response.getHeader(Constants.HEADER_LOCATION_LC);
+		assertThat(idString).startsWith(myServerBase + "/Patient/");
 
-		pt = new Patient();
-		pt.addName().setFamily("FOOFOOFOO");
-		resource = myFhirContext.newXmlParser().encodeResourceToString(pt);
-
-		post = new HttpPost(myServerBase + "/Patient");
-		post.setEntity(new StringEntity(resource, ContentType.create(Constants.CT_FHIR_XML, "UTF-8")));
-		response = ourHttpClient.execute(post);
-		try {
-			assertEquals(201, response.getStatusLine().getStatusCode());
-			String newIdString = response.getFirstHeader(Constants.HEADER_LOCATION_LC).getValue();
-			assertThat(newIdString).startsWith(myServerBase + "/Patient/");
-		} finally {
-			response.close();
-		}
+		String anotherPatient = "FOOFOOFOO";
+		pt = new Patient().addName(new HumanName().setFamily(anotherPatient));
+		response = myServer.fhirRequest("/Patient").post(pt).assertStatus(201);
+		assertThat(response.getHeader(Constants.HEADER_LOCATION_LC)).startsWith(myServerBase + "/Patient/");
 
 		myServer.getRestfulServer().registerInterceptor(new AuthorizationInterceptor(PolicyEnum.DENY) {
 			@Override
 			public List<IAuthRule> buildRuleList(RequestDetails theRequestDetails) {
 				//@formatter:off
 				return new RuleBuilder()
-					.allow("Rule 2").delete().allResources().inCompartment("Patient", new IdDt("Patient/" + id.getIdPart())).andThen()
+					.allow("Rule 2").delete().allResources()
+					.inCompartment("Patient", new IdDt("Patient/" + new IdType(idString).getIdPart())).andThen()
 					.build();
 				//@formatter:on
 			}
 		});
 
-		HttpDelete delete = new HttpDelete(myServerBase + "/Patient?name=" + methodName);
-		response = ourHttpClient.execute(delete);
-		try {
-			assertEquals(200, response.getStatusLine().getStatusCode());
-		} finally {
-			response.close();
-		}
-
-		delete = new HttpDelete(myServerBase + "/Patient?name=FOOFOOFOO");
-		response = ourHttpClient.execute(delete);
-		try {
-			assertEquals(403, response.getStatusLine().getStatusCode());
-		} finally {
-			response.close();
-		}
-
+		myServer.fhirRequest("/Patient?name=" + methodName).delete().assertStatus(200);
+		myServer.fhirRequest("/Patient?name=" + anotherPatient).delete().assertStatus(403);
 	}
 
 
@@ -1132,7 +1180,7 @@ public class AuthorizationInterceptorJpaR4Test extends BaseResourceProviderR4Tes
 	}
 
 	@Test
-	public void testGraphQL_AllowedByType_Instance() throws IOException {
+	public void testGraphQL_AllowedByType_Instance() {
 		createPatient(withId("A"), withFamily("MY_FAMILY"));
 		createPatient(withId("B"), withFamily("MY_FAMILY"));
 
@@ -1147,21 +1195,13 @@ public class AuthorizationInterceptorJpaR4Test extends BaseResourceProviderR4Tes
 			}
 		});
 
-		HttpGet httpGet;
 		String query = "{name{family,given}}";
 
-		httpGet = new HttpGet(myServerBase + "/Patient/A/$graphql?query=" + UrlUtil.escapeUrlParam(query));
-		try (CloseableHttpResponse response = ourHttpClient.execute(httpGet)) {
-			String resp = IOUtils.toString(response.getEntity().getContent(), StandardCharsets.UTF_8);
-			assertEquals(200, response.getStatusLine().getStatusCode());
-			assertThat(resp).contains("MY_FAMILY");
-		}
+		myServer.fhirRequest("/Patient/A/$graphql?query=" + UrlUtil.escapeUrlParam(query)).get()
+			.assertStatus(200)
+			.assertBodyContains("MY_FAMILY");
 
-		httpGet = new HttpGet(myServerBase + "/Patient/B/$graphql?query=" + UrlUtil.escapeUrlParam(query));
-		try (CloseableHttpResponse response = ourHttpClient.execute(httpGet)) {
-			assertEquals(403, response.getStatusLine().getStatusCode());
-		}
-
+		myServer.fhirRequest("/Patient/B/$graphql?query=" + UrlUtil.escapeUrlParam(query)).get().assertStatus(403);
 	}
 
 
@@ -1202,8 +1242,6 @@ public class AuthorizationInterceptorJpaR4Test extends BaseResourceProviderR4Tes
 
 		Bundle resp = myClient.transaction().withBundle(request).execute();
 		assertThat(resp.getEntry()).hasSize(2);
-
-
 	}
 
 

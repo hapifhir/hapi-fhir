@@ -23,6 +23,7 @@ import ca.uhn.fhir.jpa.entity.TermValueSet;
 import ca.uhn.fhir.jpa.entity.TermValueSetPreExpansionStatusEnum;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.model.entity.IdAndPartitionId;
+import jakarta.annotation.Nonnull;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -55,6 +56,35 @@ public interface ITermValueSetDao extends JpaRepository<TermValueSet, IdAndParti
 	Slice<TermValueSet> findByExpansionStatus(
 			Pageable pageable, @Param("expansion_status") TermValueSetPreExpansionStatusEnum theExpansionStatus);
 
+	/**
+	 * Returns the ValueSets in one of the given pre-expansion statuses that use a CodeSystem: those whose stored
+	 * expansion holds some of its concepts, and those that include it directly, whatever their expansion holds. A
+	 * ValueSet that includes it directly is found through the search index of its {@code compose.include.system}.
+	 * <p>
+	 * The concepts are matched with {@code EXISTS}, not with {@code DISTINCT} over a join: that would put every
+	 * selected column, including the CLOB {@code EXPANSION_ERROR}, into the comparison key, which Oracle rejects with
+	 * ORA-22848.
+	 * </p>
+	 *
+	 * @param theExpansionStatuses the pre-expansion statuses to restrict the search to
+	 * @param theSystem            the CodeSystem URL
+	 * @param theHashUri           the {@code HASH_URI} of the ValueSet {@code reference} search parameter for the
+	 *                             CodeSystem URL
+	 * @return the matching ValueSets
+	 */
+	// Created by Claude Opus 5.5
+	@Nonnull
+	@Query("SELECT vs FROM TermValueSet vs "
+			+ "WHERE vs.myExpansionStatus IN (:expansion_statuses) "
+			+ "AND (EXISTS (SELECT 1 FROM TermValueSetConcept concept "
+			+ "WHERE concept.myValueSet = vs AND concept.mySystem = :system) "
+			+ "OR EXISTS (SELECT 1 FROM ResourceIndexedSearchParamUri uri "
+			+ "WHERE uri.myHashUri = :hash_uri AND uri.myResource = vs.myResource))")
+	List<TermValueSet> findByExpansionStatusInAndUsingCodeSystem(
+			@Nonnull @Param("expansion_statuses") Collection<TermValueSetPreExpansionStatusEnum> theExpansionStatuses,
+			@Nonnull @Param("system") String theSystem,
+			@Param("hash_uri") long theHashUri);
+
 	@Query(
 			value =
 					"SELECT vs FROM TermValueSet vs INNER JOIN ResourceTable r ON r = vs.myResource WHERE vs.myUrl = :url ORDER BY r.myUpdated DESC")
@@ -73,6 +103,21 @@ public interface ITermValueSetDao extends JpaRepository<TermValueSet, IdAndParti
 	@Query("SELECT vs FROM TermValueSet vs WHERE vs.myUrl = :url AND vs.myVersion = :version")
 	Optional<TermValueSet> findTermValueSetByUrlAndVersion(
 			@Param("url") String theUrl, @Param("version") String theVersion);
+
+	/**
+	 * Finds the staging versions of a ValueSet: the rows for which {@link TermValueSet#isStagingVersion()} is true.
+	 *
+	 * @param theUrl the ValueSet URL
+	 * @param theIntendedVersionId the intended version of the staging versions to find
+	 * @return the staging versions, which never include the live row of the ValueSet
+	 */
+	// Created by Claude Fable 5.2
+	@Nonnull
+	@Query("SELECT vs FROM TermValueSet vs "
+			+ "WHERE vs.myUrl = :url AND vs.myIntendedVersionId = :intended_version "
+			+ "AND vs.myVersion IS NOT NULL AND vs.myVersion <> vs.myIntendedVersionId")
+	List<TermValueSet> findStagingVersions(
+			@Nonnull @Param("url") String theUrl, @Nonnull @Param("intended_version") String theIntendedVersionId);
 
 	/**
 	 * Finds the ValueSets in one of the given pre-expansion statuses which contain at least one concept

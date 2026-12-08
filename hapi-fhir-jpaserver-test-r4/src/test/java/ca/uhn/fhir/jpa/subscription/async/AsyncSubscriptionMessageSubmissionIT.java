@@ -38,7 +38,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.mock.mockito.SpyBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
@@ -83,7 +83,7 @@ public class AsyncSubscriptionMessageSubmissionIT extends BaseSubscriptionsR4Tes
 	@RegisterExtension
 	public LogbackTestExtension myLogbackTestExtension = new LogbackTestExtension(AsyncResourceModifiedSubmitterSvc.class.getName(), Level.DEBUG);
 
-	@SpyBean
+	@MockitoSpyBean
 	IResourceModifiedConsumer myResourceModifiedConsumer;
 
 	@Autowired
@@ -248,6 +248,39 @@ public class AsyncSubscriptionMessageSubmissionIT extends BaseSubscriptionsR4Tes
 			.filter(theQuery -> theQuery.getSql(false, false).toUpperCase(Locale.ROOT).contains(RESOURCE_MODIFIED_TABLE_NAME))
 			.toList();
 		assertThat(resourceModifiedDeletes).hasSize(expectedNumberOfBatches);
+
+		waitForQueueToDrain();
+	}
+
+	@Test
+	// The purpose of this test is to assert that fetching a batch never counts HFJ_RESOURCE_MODIFIED, which on a large
+	// backlog outlasts the query timeout.
+	void runDeliveryPass_withMoreRowsThanTheBatchSize_neverCountsTheRowsWaitingForSubmission() throws Exception {
+		// given more rows than fit in one batch
+		mySubscriptionSettings.setSubscriptionSubmissionBatchSize(SMALL_SUBMISSION_BATCH_SIZE);
+		myResourceModifiedDao.deleteAll();
+
+		SystemRequestDetails requestDetails = new SystemRequestDetails();
+		for (int i = 0; i < NUMBER_OF_ROWS_TO_SEED; i++) {
+			myPatientDao.create(new Patient(), requestDetails);
+		}
+		assertThat(myResourceModifiedDao.count()).isEqualTo(NUMBER_OF_ROWS_TO_SEED);
+
+		// when
+		myCaptureQueriesListener.clear();
+		myAsyncResourceModifiedSubmitterSvc.runDeliveryPass();
+		List<String> resourceModifiedSelects = myCaptureQueriesListener.getSelectQueries().stream()
+			.map(theQuery -> theQuery.getSql(false, false).toUpperCase(Locale.ROOT))
+			.filter(theSql -> theSql.contains(RESOURCE_MODIFIED_TABLE_NAME))
+			.toList();
+
+		// then - the batches were fetched without counting the table
+		assertThat(resourceModifiedSelects)
+			.isNotEmpty()
+			.noneMatch(theSql -> theSql.contains("COUNT("));
+
+		// then - the pass still drains every row
+		assertThat(myResourceModifiedDao.count()).isZero();
 
 		waitForQueueToDrain();
 	}

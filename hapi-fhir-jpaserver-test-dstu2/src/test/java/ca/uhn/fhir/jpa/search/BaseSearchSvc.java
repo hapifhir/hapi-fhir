@@ -4,13 +4,11 @@ import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.api.dao.IFhirResourceDao;
-import ca.uhn.fhir.jpa.dao.IResultIterator;
 import ca.uhn.fhir.jpa.dao.SearchBuilderFactory;
 import ca.uhn.fhir.jpa.dao.tx.HapiTransactionService;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.search.builder.SearchBuilder;
 import ca.uhn.fhir.jpa.svc.MockHapiTransactionService;
-import ca.uhn.fhir.jpa.util.BaseIterator;
 import ca.uhn.fhir.model.dstu2.resource.Patient;
 import ca.uhn.fhir.rest.api.server.storage.IResourcePersistentId;
 import org.hl7.fhir.instance.model.api.IBaseResource;
@@ -20,8 +18,6 @@ import org.mockito.stubbing.Answer;
 import org.springframework.beans.factory.BeanFactory;
 
 import java.util.ArrayList;
-import java.util.Collection;
-import java.util.Iterator;
 import java.util.List;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -69,46 +65,11 @@ public class BaseSearchSvc {
 			List<IBaseResource> resources = (List<IBaseResource>) theInvocation.getArguments()[2];
 			for (IResourcePersistentId nextPid : pids) {
 				Patient pt = new Patient();
+				pt.setUserData(IFhirResourceDao.RESOURCE_PID_KEY, nextPid);
 				pt.setId(nextPid.toString());
 				resources.add(pt);
 			}
 			return null;
 		};
-	}
-
-	public static class ResultIterator extends BaseIterator<JpaPid> implements IResultIterator<JpaPid> {
-
-		private final Iterator<JpaPid> myWrap;
-		private int myCount;
-
-		ResultIterator(Iterator<JpaPid> theWrap) {
-			myWrap = theWrap;
-		}
-
-		@Override
-		public boolean hasNext() {
-			return myWrap.hasNext();
-		}
-
-		@Override
-		public JpaPid next() {
-			myCount++;
-			return myWrap.next();
-		}
-
-		@Override
-		public int getSkippedCount() {
-			return 0;
-		}
-
-		@Override
-		public int getNonSkippedCount() {
-			return myCount;
-		}
-
-		@Override
-		public void close() {
-			// nothing
-		}
 	}
 }

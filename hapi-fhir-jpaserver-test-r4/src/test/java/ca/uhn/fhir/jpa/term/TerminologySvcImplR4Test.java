@@ -5,7 +5,6 @@ import ca.uhn.fhir.context.support.IValidationSupport;
 import ca.uhn.fhir.context.support.LookupCodeRequest;
 import ca.uhn.fhir.context.support.ValidationSupportContext;
 import ca.uhn.fhir.i18n.Msg;
-import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.entity.TermCodeSystem;
 import ca.uhn.fhir.jpa.entity.TermCodeSystemVersion;
 import ca.uhn.fhir.jpa.entity.TermConcept;
@@ -27,8 +26,6 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.transaction.TransactionStatus;
-import org.springframework.transaction.support.TransactionCallbackWithoutResult;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.ArrayList;
@@ -62,7 +59,6 @@ public class TerminologySvcImplR4Test extends BaseTermR4Test {
 	@AfterEach
 	public void after() {
 		super.after();
-		myStorageSettings.setDeferIndexingForCodesystemsOfSize(new JpaStorageSettings().getDeferIndexingForCodesystemsOfSize());
 		TermCodeSystemDeleteJobSvcWithUniTestFailures.setFailNextDeleteCodeSystemVersion(false);
 	}
 
@@ -165,16 +161,13 @@ public class TerminologySvcImplR4Test extends BaseTermR4Test {
 		});
 		Long termValueSetId = termValueSet.getId();
 
-		new TransactionTemplate(myTxManager).execute(new TransactionCallbackWithoutResult() {
-			@Override
-			protected void doInTransactionWithoutResult(@Nonnull TransactionStatus theStatus) {
-				myTermValueSetConceptDesignationDao.deleteByTermValueSet(termValueSet);
-				assertEquals(0, myTermValueSetConceptDesignationDao.countByTermValueSet(termValueSet).intValue());
-				myTermValueSetConceptDao.deleteByTermValueSet(termValueSet);
-				assertEquals(0, myTermValueSetConceptDao.countByTermValueSet(termValueSet).intValue());
-				myTermValueSetDao.deleteById(new IdAndPartitionId(termValueSetId));
-				assertTrue(myTermValueSetDao.findByResourcePid(myExtensionalVsIdOnResourceTable).isEmpty());
-			}
+		new TransactionTemplate(myTxManager).executeWithoutResult(theStatus -> {
+			myTermValueSetConceptDesignationDao.deleteByTermValueSet(termValueSet);
+			assertEquals(0, myTermValueSetConceptDesignationDao.countByTermValueSet(termValueSet).intValue());
+			myTermValueSetConceptDao.deleteByTermValueSet(termValueSet);
+			assertEquals(0, myTermValueSetConceptDao.countByTermValueSet(termValueSet).intValue());
+			myTermValueSetDao.deleteById(new IdAndPartitionId(termValueSetId));
+			assertTrue(myTermValueSetDao.findByResourcePid(myExtensionalVsIdOnResourceTable).isEmpty());
 		});
 	}
 
@@ -205,16 +198,13 @@ public class TerminologySvcImplR4Test extends BaseTermR4Test {
 			return termValueSet;
 		});
 
-		new TransactionTemplate(myTxManager).execute(new TransactionCallbackWithoutResult() {
-			@Override
-			protected void doInTransactionWithoutResult(@Nonnull TransactionStatus theStatus) {
-				myTermValueSetConceptDesignationDao.deleteByTermValueSet(termValueSetId);
-				assertEquals(0, myTermValueSetConceptDesignationDao.countByTermValueSet(termValueSetId).intValue());
-				myTermValueSetConceptDao.deleteByTermValueSet(termValueSetId);
-				assertEquals(0, myTermValueSetConceptDao.countByTermValueSet(termValueSetId).intValue());
-				myTermValueSetDao.delete(termValueSetId);
-				assertTrue(myTermValueSetDao.findByResourcePid(myExtensionalVsIdOnResourceTable).isEmpty());
-			}
+		new TransactionTemplate(myTxManager).executeWithoutResult(theStatus -> {
+			myTermValueSetConceptDesignationDao.deleteByTermValueSet(termValueSetId);
+			assertEquals(0, myTermValueSetConceptDesignationDao.countByTermValueSet(termValueSetId).intValue());
+			myTermValueSetConceptDao.deleteByTermValueSet(termValueSetId);
+			assertEquals(0, myTermValueSetConceptDao.countByTermValueSet(termValueSetId).intValue());
+			myTermValueSetDao.delete(termValueSetId);
+			assertTrue(myTermValueSetDao.findByResourcePid(myExtensionalVsIdOnResourceTable).isEmpty());
 		});
 	}
 
@@ -475,7 +465,6 @@ public class TerminologySvcImplR4Test extends BaseTermR4Test {
 	 */
 	@Test
 	public void testUpdateLargeCodeSystemInRapidSuccession() {
-		myStorageSettings.setDeferIndexingForCodesystemsOfSize(100);
 		TermCodeSystemDeleteJobSvcWithUniTestFailures.setFailNextDeleteCodeSystemVersion(true);
 
 		CodeSystem codeSystem;

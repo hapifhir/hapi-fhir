@@ -3,7 +3,6 @@ package ca.uhn.fhir.jpa.interceptor;
 import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.interceptor.api.Hook;
 import ca.uhn.fhir.interceptor.api.IAnonymousInterceptor;
-import ca.uhn.fhir.model.api.StorageResponseCodeEnum;
 import ca.uhn.fhir.interceptor.api.Interceptor;
 import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.interceptor.model.ReadPartitionIdRequestDetails;
@@ -14,9 +13,9 @@ import ca.uhn.fhir.jpa.api.model.DaoMethodOutcome;
 import ca.uhn.fhir.jpa.cache.IResourceIdentifierCacheSvc;
 import ca.uhn.fhir.jpa.dao.TestDaoSearch;
 import ca.uhn.fhir.jpa.dao.TransactionPrePartitionResponse;
-import ca.uhn.fhir.jpa.interceptor.PatientIdPartitionReferenceScenarios.ExpectedEntry;
 import ca.uhn.fhir.jpa.dao.TransactionUtil;
 import ca.uhn.fhir.jpa.dao.tx.HapiTransactionService;
+import ca.uhn.fhir.jpa.interceptor.PatientIdPartitionReferenceScenarios.ExpectedEntry;
 import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.entity.ResourceSearchUrlEntity;
 import ca.uhn.fhir.jpa.model.entity.ResourceTable;
@@ -29,6 +28,7 @@ import ca.uhn.fhir.jpa.util.SqlQuery;
 import ca.uhn.fhir.mdm.api.IMdmSettings;
 import ca.uhn.fhir.mdm.rules.config.MdmSettings;
 import ca.uhn.fhir.model.api.Include;
+import ca.uhn.fhir.model.api.StorageResponseCodeEnum;
 import ca.uhn.fhir.parser.IParser;
 import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.PatchTypeEnum;
@@ -45,28 +45,21 @@ import ca.uhn.fhir.rest.server.exceptions.MethodNotAllowedException;
 import ca.uhn.fhir.rest.server.exceptions.PreconditionFailedException;
 import ca.uhn.fhir.rest.server.provider.ProviderConstants;
 import ca.uhn.fhir.storage.interceptor.AutoCreatePlaceholderReferenceEnabledByTypeInterceptor;
+import ca.uhn.fhir.test.utilities.HttpTestResponse;
 import ca.uhn.fhir.util.BundleBuilder;
 import ca.uhn.fhir.util.FhirPatchBuilder;
 import ca.uhn.fhir.util.FhirTerser;
 import ca.uhn.fhir.util.HapiExtensions;
 import ca.uhn.fhir.util.MultimapCollector;
-import com.google.common.base.Charsets;
 import com.google.common.collect.ListMultimap;
 import com.google.common.collect.Multimap;
 import jakarta.annotation.Nonnull;
-import org.apache.commons.io.IOUtils;
-import org.apache.http.Header;
-import org.apache.http.client.methods.CloseableHttpResponse;
-import org.apache.http.client.methods.HttpGet;
-import org.apache.http.client.methods.HttpPost;
-import org.apache.http.client.methods.HttpPut;
-import org.apache.http.entity.ContentType;
-import org.apache.http.entity.StringEntity;
 import org.hl7.fhir.instance.model.api.IBaseBundle;
 import org.hl7.fhir.instance.model.api.IBaseReference;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.Bundle;
+import org.hl7.fhir.r4.model.Coding;
 import org.hl7.fhir.r4.model.Coverage;
 import org.hl7.fhir.r4.model.DocumentReference;
 import org.hl7.fhir.r4.model.Encounter;
@@ -75,9 +68,8 @@ import org.hl7.fhir.r4.model.ExplanationOfBenefit;
 import org.hl7.fhir.r4.model.Group;
 import org.hl7.fhir.r4.model.IdType;
 import org.hl7.fhir.r4.model.Identifier;
-import org.hl7.fhir.r4.model.OperationOutcome;
 import org.hl7.fhir.r4.model.Observation;
-import org.hl7.fhir.r4.model.Coding;
+import org.hl7.fhir.r4.model.OperationOutcome;
 import org.hl7.fhir.r4.model.Organization;
 import org.hl7.fhir.r4.model.Patient;
 import org.hl7.fhir.r4.model.Provenance;
@@ -101,7 +93,6 @@ import org.springframework.context.annotation.Import;
 import org.springframework.transaction.annotation.Propagation;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -112,14 +103,14 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
+import static ca.uhn.fhir.jpa.interceptor.PatientIdPartitionReferenceScenarios.inCompartmentOf;
 import static ca.uhn.fhir.jpa.interceptor.PatientIdPartitionReferenceScenarios.inCompartmentOfOwnSubject;
 import static ca.uhn.fhir.jpa.interceptor.PatientIdPartitionReferenceScenarios.inCompartmentOfSelf;
-import static ca.uhn.fhir.jpa.interceptor.PatientIdPartitionReferenceScenarios.inCompartmentOf;
 import static ca.uhn.fhir.jpa.interceptor.PatientIdPartitionReferenceScenarios.inSamePartitionAsEntry;
 import static ca.uhn.fhir.storage.test.CircularQueueCaptureQueriesListenerAssertions.onAllThreads;
 import static ca.uhn.fhir.storage.test.CircularQueueCaptureQueriesListenerAssertions.onCurrentThread;
@@ -151,6 +142,8 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 	private MatchUrlService myMatchUrlService;
 	@Autowired
 	private IResourceIdentifierCacheSvc myResourceIdentifierCacheSvc;
+	@Autowired
+	private PreResolveChainedSearchesInterceptor myPreResolveChainedSearchesInterceptor;
 
 	private ForceOffsetSearchModeInterceptor myForceOffsetSearchModeInterceptor;
 	private PatientIdPartitionInterceptor mySvc;
@@ -191,8 +184,9 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 		JpaStorageSettings defaultStorageSettings = new JpaStorageSettings();
 		myStorageSettings.setResourceServerIdStrategy(defaultStorageSettings.getResourceServerIdStrategy());
 		myStorageSettings.setResourceClientIdStrategy(defaultStorageSettings.getResourceClientIdStrategy());
+		myStorageSettings.setAutoVersionReferenceAtPaths(defaultStorageSettings.getAutoVersionReferenceAtPaths());
+		myFhirContext.getParserOptions().setStripVersionsFromReferences(true);
 	}
-
 
 	@Test
 	public void testDeleteResource_Patient_InTransaction_ById() {
@@ -212,7 +206,64 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 		assertThat(myCaptureQueriesListener.getSelectQueries().get(0).getSql(true, true)).contains("rt1_0.PARTITION_ID='65'");
 	}
 
+	/**
+	 * An Encounter is stored in its patient's partition.
+	 * Its service provider Organization is stored in the default partition.
+	 * A search that chains on the Organization's identifier must still find the Encounter.
+	 * Registering {@link PreResolveChainedSearchesInterceptor} must not change the result.
+	 */
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void testSearch_withChainedIdentifierOfDefaultPartitionTarget_findsCompartmentResource(boolean thePreResolveChainedSearches) {
+		// Setup
+		myPartitionSettings.setAllowReferencesAcrossPartitions(PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
+		if (thePreResolveChainedSearches) {
+			registerInterceptor(myPreResolveChainedSearchesInterceptor);
+		}
+		createPatient(withId("A"), withActiveTrue());
+		createOrganization(withId("ORG"), withIdentifier("http://org", "0"));
+		createEncounter(withId("E"), withSubject("Patient/A"), withReference("serviceProvider", "Organization/ORG"));
 
+		// Test
+		SearchParameterMap map = SearchParameterMap.newSynchronous();
+		map.add(Encounter.SP_PATIENT, new ReferenceParam("Patient/A"));
+		map.add(Encounter.SP_SERVICE_PROVIDER, new ReferenceParam("identifier", "http://org|0"));
+		IBundleProvider result = myEncounterDao.search(map, newSrd());
+
+		// Verify
+		assertThat(toUnqualifiedVersionlessIdValues(result)).containsExactly("Encounter/E");
+	}
+
+	/**
+	 * Two member Observations share an identifier, one in Patient A's partition and one in Patient B's.
+	 * Patient A's Observations reference both.
+	 * A search in Patient A's partition that chains on the member identifier must find both.
+	 * Registering {@link PreResolveChainedSearchesInterceptor} must not change the result.
+	 */
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void testSearch_withChainedIdentifierMatchingTargetsInSeveralPartitions_findsAll(boolean thePreResolveChainedSearches) {
+		// Setup
+		myPartitionSettings.setAllowReferencesAcrossPartitions(PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
+		if (thePreResolveChainedSearches) {
+			registerInterceptor(myPreResolveChainedSearchesInterceptor);
+		}
+		createPatient(withId("A"), withActiveTrue());
+		createPatient(withId("B"), withActiveTrue());
+		createObservation(withId("MEMBER-A"), withSubject("Patient/A"), withIdentifier("http://member", "0"));
+		createObservation(withId("MEMBER-B"), withSubject("Patient/B"), withIdentifier("http://member", "0"));
+		createObservation(withId("O-A"), withSubject("Patient/A"), withReference("hasMember", "Observation/MEMBER-A"));
+		createObservation(withId("O-B"), withSubject("Patient/A"), withReference("hasMember", "Observation/MEMBER-B"));
+
+		// Test
+		SearchParameterMap map = SearchParameterMap.newSynchronous();
+		map.add(Observation.SP_PATIENT, new ReferenceParam("Patient/A"));
+		map.add(Observation.SP_HAS_MEMBER, new ReferenceParam("identifier", "http://member|0"));
+		IBundleProvider result = myObservationDao.search(map, newSrd());
+
+		// Verify
+		assertThat(toUnqualifiedVersionlessIdValues(result)).containsExactlyInAnyOrder("Observation/O-A", "Observation/O-B");
+	}
 
 	@Test
 	public void testDeleteResource_InPatientCompartment() {
@@ -1183,6 +1234,31 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 	}
 
 	@Test
+	void transaction_provenanceTargetsPlaceholderPatientAtAutoVersionedPath_versionsTarget() {
+		myStorageSettings.setResourceServerIdStrategy(JpaStorageSettings.IdStrategyEnum.UUID);
+		myStorageSettings.setAutoVersionReferenceAtPaths("Provenance.target");
+		myFhirContext.getParserOptions().setStripVersionsFromReferences(false);
+
+		String patientFullUrl = IdType.newRandomUuid().getValue();
+		Patient patient = new Patient();
+		patient.addIdentifier().setSystem("http://ids").setValue("A");
+		Provenance provenance = new Provenance();
+		// In Patient ID mode, urn:uuid is replaced by a reference to the Patient's FHIR ID (e.g. Patient/123)
+		provenance.addTarget().setReference(patientFullUrl);
+		BundleBuilder bb = new BundleBuilder(myFhirContext);
+		bb.addTransactionUpdateEntry(patient, "Patient?identifier=http://ids|A", patientFullUrl);
+		bb.addTransactionCreateEntry(provenance);
+
+		Bundle response = mySystemDao.transaction(mySrd, bb.getBundleTyped());
+
+		IIdType patientId = new IdType(response.getEntry().get(0).getResponse().getLocation()).toUnqualifiedVersionless();
+		IIdType provenanceId = new IdType(response.getEntry().get(1).getResponse().getLocation()).toUnqualifiedVersionless();
+		Provenance storedProvenance = myProvenanceDao.read(provenanceId, mySrd);
+		assertThat(storedProvenance.getTargetFirstRep().getReference())
+			.isEqualTo(patientId.withVersion("1").getValue());
+	}
+
+	@Test
 	public void testTransaction_IdlessConditionalUpdatePatient_noMatch_defaultStrategy_fails() {
 		myStorageSettings.setResourceServerIdStrategy(JpaStorageSettings.IdStrategyEnum.SEQUENTIAL_NUMERIC);
 
@@ -1277,7 +1353,7 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 	 */
 	// Created by Claude Opus 5
 	@Test
-	void testConditionalUpdate_patientIdlessBodyOneMatchOverRest_updatesInPlace() throws IOException {
+	void testConditionalUpdate_patientIdlessBodyOneMatchOverRest_updatesInPlace() {
 		// setup
 		myPartitionSettings.setAllPartitionSearchSupported(true);
 
@@ -1287,19 +1363,12 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 		patientToUpdate.addIdentifier().setSystem("http://patient").setValue("1");
 		patientToUpdate.addName().setFamily("Smith").addGiven("John");
 
-		HttpPut httpPut = new HttpPut(myServer.getBaseUrl() + "/Patient?identifier=http://patient%7C1");
-		httpPut.setEntity(new StringEntity(
-			myFhirContext.newJsonParser().encodeResourceToString(patientToUpdate),
-			ContentType.parse("application/json+fhir")));
-
 		// execute
-		try (CloseableHttpResponse status = ourHttpClient.execute(httpPut)) {
-			String responseContent = IOUtils.toString(status.getEntity().getContent(), StandardCharsets.UTF_8);
-			ourLog.info("{}\n{}", status.getStatusLine(), responseContent);
+		HttpTestResponse response = myServer.fhirRequest("/Patient?identifier=http://patient%7C1")
+			.put(myFhirContext.newJsonParser().encodeResourceToString(patientToUpdate), Constants.CT_FHIR_JSON);
 
-			// verify
-			assertThat(status.getStatusLine().getStatusCode()).isEqualTo(200);
-		}
+		// verify
+		response.assertStatus(200);
 
 		assertThat(myTestDaoSearch.searchForIds("Patient?identifier=http://patient|1")).containsExactly("A");
 		assertThat(myPatientDao.read(new IdType("Patient/A"), mySrd).getNameFirstRep().getFamily())
@@ -1634,72 +1703,52 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 	}
 
 	@Test
-	public void testSystemBulkExport_withPatientIdPartitioningWithNoResourceType_usesNonPatientSpecificPartition() throws IOException {
-		HttpPost post = new HttpPost(myServer.getBaseUrl() + "/" + ProviderConstants.OPERATION_EXPORT);
-		post.addHeader(Constants.HEADER_PREFER, Constants.HEADER_PREFER_RESPOND_ASYNC);
-
-		try (CloseableHttpResponse postResponse = myServer.getHttpClient().execute(post)) {
-			ourLog.info("Response: {}", postResponse);
-			assertEquals(202, postResponse.getStatusLine().getStatusCode());
-			assertEquals("Accepted", postResponse.getStatusLine().getReasonPhrase());
-		}
+	public void testSystemBulkExport_withPatientIdPartitioningWithNoResourceType_usesNonPatientSpecificPartition() {
+		HttpTestResponse postResponse = myServer.fhirRequest("/" + ProviderConstants.OPERATION_EXPORT)
+			.withHeader(Constants.HEADER_PREFER, Constants.HEADER_PREFER_RESPOND_ASYNC)
+			.method("POST")
+			.assertStatus(202);
+		assertThat(postResponse.getReasonPhrase()).isEqualTo("Accepted");
 	}
 
 	@Test
-	public void testSystemBulkExport_withPatientIdPartitioningWithResourceType_exportUsesNonPatientSpecificPartition() throws IOException {
-		HttpPost post = new HttpPost(myServer.getBaseUrl() + "/" + ProviderConstants.OPERATION_EXPORT);
-		post.addHeader(Constants.HEADER_PREFER, Constants.HEADER_PREFER_RESPOND_ASYNC);
-		post.addHeader(JpaConstants.PARAM_EXPORT_TYPE, "Patient");
-		post.addHeader(JpaConstants.PARAM_EXPORT_TYPE_FILTER, "Patient?");
-
-		try (CloseableHttpResponse postResponse = myServer.getHttpClient().execute(post)) {
-			ourLog.info("Response: {}", postResponse);
-			assertEquals(202, postResponse.getStatusLine().getStatusCode());
-			assertEquals("Accepted", postResponse.getStatusLine().getReasonPhrase());
-		}
+	public void testSystemBulkExport_withPatientIdPartitioningWithResourceType_exportUsesNonPatientSpecificPartition() {
+		HttpTestResponse postResponse = myServer.fhirRequest("/" + ProviderConstants.OPERATION_EXPORT)
+			.withHeader(Constants.HEADER_PREFER, Constants.HEADER_PREFER_RESPOND_ASYNC)
+			.withHeader(JpaConstants.PARAM_EXPORT_TYPE, "Patient")
+			.withHeader(JpaConstants.PARAM_EXPORT_TYPE_FILTER, "Patient?")
+			.method("POST")
+			.assertStatus(202);
+		assertThat(postResponse.getReasonPhrase()).isEqualTo("Accepted");
 	}
 
 	@Test
-	public void testSystemBulkExport_withPatientIdPartitioningWithResourceType_pollSuccessful() throws IOException {
+	public void testSystemBulkExport_withPatientIdPartitioningWithResourceType_pollSuccessful() {
 		final BulkExportJobParameters options = new BulkExportJobParameters();
 		options.setExportStyle(BulkExportJobParameters.ExportStyle.SYSTEM);
 		options.setOutputFormat(Constants.CT_FHIR_NDJSON);
 
-		HttpPost post = new HttpPost(myServer.getBaseUrl() + "/" + ProviderConstants.OPERATION_EXPORT);
-		post.addHeader(Constants.HEADER_PREFER, Constants.HEADER_PREFER_RESPOND_ASYNC);
-		post.addHeader(JpaConstants.PARAM_EXPORT_TYPE, "Patient"); // ignored when computing partition
-		post.addHeader(JpaConstants.PARAM_EXPORT_TYPE_FILTER, "Patient?");
+		HttpTestResponse postResponse = myServer.fhirRequest("/" + ProviderConstants.OPERATION_EXPORT)
+			.withHeader(Constants.HEADER_PREFER, Constants.HEADER_PREFER_RESPOND_ASYNC)
+			.withHeader(JpaConstants.PARAM_EXPORT_TYPE, "Patient") // ignored when computing partition
+			.withHeader(JpaConstants.PARAM_EXPORT_TYPE_FILTER, "Patient?")
+			.method("POST")
+			.assertStatus(202);
+		assertThat(postResponse.getReasonPhrase()).isEqualTo("Accepted");
 
-		String locationUrl;
+		String locationUrl = postResponse.getHeader(Constants.HEADER_CONTENT_LOCATION);
+		assertThat(locationUrl).isNotNull();
 
-		try (CloseableHttpResponse postResponse = myServer.getHttpClient().execute(post)) {
-			ourLog.info("Response: {}", postResponse);
-			assertEquals(202, postResponse.getStatusLine().getStatusCode());
-			assertEquals("Accepted", postResponse.getStatusLine().getReasonPhrase());
-
-			Header locationHeader = postResponse.getFirstHeader(Constants.HEADER_CONTENT_LOCATION);
-			assertNotNull(locationHeader);
-			locationUrl = locationHeader.getValue();
-		}
-
-		HttpGet get = new HttpGet(locationUrl);
-		try (CloseableHttpResponse postResponse = myServer.getHttpClient().execute(get)) {
-			String responseContent = IOUtils.toString(postResponse.getEntity().getContent(), Charsets.UTF_8);
-			ourLog.info("Response: {}", responseContent);
-			assertEquals(202, postResponse.getStatusLine().getStatusCode());
-		}
+		myServer.fhirRequestToUrl(locationUrl).get().assertStatus(202);
 	}
 
 	@Test
-	public void testSystemOperation_withNoResourceType_success() throws IOException {
-		HttpPost post = new HttpPost(myServer.getBaseUrl() + "/" + ProviderConstants.OPERATION_EXPORT);
-		post.addHeader(Constants.HEADER_PREFER, Constants.HEADER_PREFER_RESPOND_ASYNC);
-
-		try (CloseableHttpResponse postResponse = myServer.getHttpClient().execute(post)) {
-			ourLog.info("Response: {}", postResponse);
-			assertEquals(202, postResponse.getStatusLine().getStatusCode());
-			assertEquals("Accepted", postResponse.getStatusLine().getReasonPhrase());
-		}
+	public void testSystemOperation_withNoResourceType_success() {
+		HttpTestResponse postResponse = myServer.fhirRequest("/" + ProviderConstants.OPERATION_EXPORT)
+			.withHeader(Constants.HEADER_PREFER, Constants.HEADER_PREFER_RESPOND_ASYNC)
+			.method("POST")
+			.assertStatus(202);
+		assertThat(postResponse.getReasonPhrase()).isEqualTo("Accepted");
 	}
 
 	@ParameterizedTest

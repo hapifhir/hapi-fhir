@@ -38,12 +38,14 @@ import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.server.IBundleProvider;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.rest.param.CompositeParam;
+import ca.uhn.fhir.rest.param.DateOrListParam;
 import ca.uhn.fhir.rest.param.DateParam;
 import ca.uhn.fhir.rest.param.DateRangeParam;
 import ca.uhn.fhir.rest.param.HasAndListParam;
 import ca.uhn.fhir.rest.param.HasOrListParam;
 import ca.uhn.fhir.rest.param.HasParam;
 import ca.uhn.fhir.rest.param.NumberParam;
+import ca.uhn.fhir.rest.param.QuantityOrListParam;
 import ca.uhn.fhir.rest.param.QuantityParam;
 import ca.uhn.fhir.rest.param.ReferenceAndListParam;
 import ca.uhn.fhir.rest.param.ReferenceOrListParam;
@@ -61,7 +63,6 @@ import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.MethodNotAllowedException;
 import ca.uhn.fhir.util.HapiExtensions;
 import com.google.common.collect.Lists;
-import jakarta.annotation.Nonnull;
 import jakarta.servlet.http.HttpServletRequest;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -141,6 +142,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -149,12 +152,12 @@ import org.springframework.test.context.junit.jupiter.SpringExtension;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionCallback;
-import org.springframework.transaction.support.TransactionCallbackWithoutResult;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashSet;
@@ -175,6 +178,7 @@ import static ca.uhn.fhir.rest.param.ParamPrefixEnum.GREATERTHAN_OR_EQUALS;
 import static ca.uhn.fhir.rest.param.ParamPrefixEnum.LESSTHAN;
 import static ca.uhn.fhir.rest.param.ParamPrefixEnum.LESSTHAN_OR_EQUALS;
 import static ca.uhn.fhir.rest.param.ParamPrefixEnum.NOT_EQUAL;
+import static ca.uhn.fhir.storage.test.CircularQueueCaptureQueriesListenerAssertions.onCurrentThread;
 import static ca.uhn.fhir.util.DateUtils.convertDateToIso8601String;
 import static org.apache.commons.lang3.StringUtils.countMatches;
 import static org.apache.commons.lang3.StringUtils.leftPad;
@@ -272,14 +276,14 @@ public class FhirResourceDaoR4SearchNoFtTest extends BaseJpaR4Test {
 		IBundleProvider outcome = runInTransaction(() -> {
 			return myPatientDao.search(new SearchParameterMap().add(Patient.SP_BIRTHDATE, new DateParam("lt2022")));
 		});
-		assertEquals(1, outcome.sizeOrThrowNpe());
 		assertThat(outcome.getResources(0, 999)).hasSize(1);
+		assertEquals(1, outcome.sizeOrThrowNpe());
 
 		// Search and fetch in a new transaction
 		runInTransaction(() -> {
 			IBundleProvider outcome2 = myPatientDao.search(new SearchParameterMap().add(Patient.SP_BIRTHDATE, new DateParam("lt2022")));
-			assertEquals(1, outcome2.sizeOrThrowNpe());
 			assertEquals(1, outcome2.getResources(0, 999).size());
+			assertEquals(1, outcome2.sizeOrThrowNpe());
 		});
 
 	}
@@ -917,9 +921,11 @@ public class FhirResourceDaoR4SearchNoFtTest extends BaseJpaR4Test {
 		myCaptureQueriesListener.setCaptureQueryStackTrace(true);
 		IBundleProvider resp = myPatientDao.patientTypeEverything(request, mySrd, new PatientEverythingParameters(), null);
 		List<IIdType> actual = toUnqualifiedVersionlessIds(resp);
-		myCaptureQueriesListener.logSelectQueriesForCurrentThread();
 		assertThat(actual).containsExactlyInAnyOrder(orgId, medId, patId, moId, patId2);
-		assertThat(myCaptureQueriesListener.getSelectQueriesForCurrentThread()).hasSize(6);
+		assertThat(myCaptureQueriesListener).has(
+			onCurrentThread()
+				.selectCount(7)
+		);
 
 		// Specific patient ID with linked stuff
 		request = mock(HttpServletRequest.class);
@@ -1198,6 +1204,75 @@ public class FhirResourceDaoR4SearchNoFtTest extends BaseJpaR4Test {
 	}
 
 	@Test
+	void testHasParameterChained_tokenValueWithUrlSystem_searchSuccess() {
+		String system = "http://example.com/mdc/id/placer-identifier/888";
+
+		Organization org = new Organization();
+		org.setName("ORG");
+		IIdType orgId = myOrganizationDao.create(org, mySrd).getId().toUnqualifiedVersionless();
+
+		Patient patient = new Patient();
+		patient.addIdentifier().setSystem(system).setValue("21");
+		IIdType patientId = myPatientDao.create(patient, mySrd).getId().toUnqualifiedVersionless();
+
+		Task task = new Task();
+		task.setFor(new Reference(patientId));
+		task.setOwner(new Reference(orgId));
+		myTaskDao.create(task, mySrd);
+
+		// system|value
+		SearchParameterMap params = SearchParameterMap.newSynchronous()
+			.add(PARAM_HAS, new HasParam("Task", "owner", "patient.identifier", system + "|21"));
+		assertThat(toUnqualifiedVersionlessIdValues(myOrganizationDao.search(params, mySrd)))
+			.containsExactly(orgId.getValue());
+
+		// value only
+		params = SearchParameterMap.newSynchronous()
+			.add(PARAM_HAS, new HasParam("Task", "owner", "patient.identifier", "21"));
+		assertThat(toUnqualifiedVersionlessIdValues(myOrganizationDao.search(params, mySrd)))
+			.containsExactly(orgId.getValue());
+
+		// system|value with no match
+		params = SearchParameterMap.newSynchronous()
+			.add(PARAM_HAS, new HasParam("Task", "owner", "patient.identifier", system + "|99"));
+		assertThat(toUnqualifiedVersionlessIdValues(myOrganizationDao.search(params, mySrd))).isEmpty();
+	}
+
+	@Test
+	void testHasParameterChained_mdmQualifierOnChain_parsedSameAsRegularChain() {
+		String system = "http://example.com/mdc/id/placer-identifier/888";
+
+		Organization org = new Organization();
+		org.setName("ORG");
+		IIdType orgId = myOrganizationDao.create(org, mySrd).getId().toUnqualifiedVersionless();
+
+		Patient patient = new Patient();
+		patient.addIdentifier().setSystem(system).setValue("21");
+		IIdType patientId = myPatientDao.create(patient, mySrd).getId().toUnqualifiedVersionless();
+
+		Task task = new Task();
+		task.setFor(new Reference(patientId));
+		task.setOwner(new Reference(orgId));
+		IIdType taskId = myTaskDao.create(task, mySrd).getId().toUnqualifiedVersionless();
+
+		// The regular chained search strips the :mdm qualifier from the chain
+		SearchParameterMap params = SearchParameterMap.newSynchronous()
+			.add("patient", new ReferenceParam(null, "identifier:mdm", system + "|21"));
+		assertThat(toUnqualifiedVersionlessIdValues(myTaskDao.search(params, mySrd)))
+			.containsExactly(taskId.getValue());
+
+		// The _has search with the same chain behaves the same way
+		params = SearchParameterMap.newSynchronous()
+			.add(PARAM_HAS, new HasParam("Task", "owner", "patient.identifier:mdm", system + "|21"));
+		assertThat(toUnqualifiedVersionlessIdValues(myOrganizationDao.search(params, mySrd)))
+			.containsExactly(orgId.getValue());
+
+		params = SearchParameterMap.newSynchronous()
+			.add(PARAM_HAS, new HasParam("Task", "owner", "patient.identifier:mdm", system + "|99"));
+		assertThat(toUnqualifiedVersionlessIdValues(myOrganizationDao.search(params, mySrd))).isEmpty();
+	}
+
+	@Test
 	public void testHasParameterInvalidResourceType() {
 		SearchParameterMap params = new SearchParameterMap();
 		params.setLoadSynchronous(true);
@@ -1322,25 +1397,22 @@ public class FhirResourceDaoR4SearchNoFtTest extends BaseJpaR4Test {
 		actual = toUnqualifiedVersionlessIds(myRiskAssessmentDao.search(new SearchParameterMap().setLoadSynchronous(true).add(RiskAssessment.SP_PROBABILITY, new NumberParam("99.0"))));
 		assertThat(actual).isEmpty();
 
-		new TransactionTemplate(myTxManager).execute(new TransactionCallbackWithoutResult() {
-			@Override
-			protected void doInTransactionWithoutResult(TransactionStatus status) {
-				ResourceTable resource = myResourceTableDao.findAll().iterator().next();
-				assertEquals("RiskAssessment", resource.getResourceType());
+		new TransactionTemplate(myTxManager).executeWithoutResult(status -> {
+			ResourceTable resource = myResourceTableDao.findAll().iterator().next();
+			assertEquals("RiskAssessment", resource.getResourceType());
 
-				Class<ResourceIndexedSearchParamNumber> type = ResourceIndexedSearchParamNumber.class;
-				List<ResourceIndexedSearchParamNumber> results = myEntityManager.createQuery("SELECT i FROM " + type.getSimpleName() + " i", type).getResultList();
-				ourLog.info(toStringMultiline(results));
+			Class<ResourceIndexedSearchParamNumber> type = ResourceIndexedSearchParamNumber.class;
+			List<ResourceIndexedSearchParamNumber> results = myEntityManager.createQuery("SELECT i FROM " + type.getSimpleName() + " i", type).getResultList();
+			ourLog.info(toStringMultiline(results));
 
-				ResourceIndexedSearchParamNumber expect0 = new ResourceIndexedSearchParamNumber(new PartitionSettings(), "RiskAssessment", RiskAssessment.SP_PROBABILITY, new BigDecimal("1.00"));
-				expect0.setResource(resource);
-				expect0.calculateHashes();
-				ResourceIndexedSearchParamNumber expect1 = new ResourceIndexedSearchParamNumber(new PartitionSettings(), "RiskAssessment", RiskAssessment.SP_PROBABILITY, new BigDecimal("2.00"));
-				expect1.setResource(resource);
-				expect1.calculateHashes();
+			ResourceIndexedSearchParamNumber expect0 = new ResourceIndexedSearchParamNumber(new PartitionSettings(), "RiskAssessment", RiskAssessment.SP_PROBABILITY, new BigDecimal("1.00"));
+			expect0.setResource(resource);
+			expect0.calculateHashes();
+			ResourceIndexedSearchParamNumber expect1 = new ResourceIndexedSearchParamNumber(new PartitionSettings(), "RiskAssessment", RiskAssessment.SP_PROBABILITY, new BigDecimal("2.00"));
+			expect1.setResource(resource);
+			expect1.calculateHashes();
 
-				assertThat(results).as("Got: \"" + results.toString() + "\"").containsExactlyInAnyOrder(expect0, expect1);
-			}
+			assertThat(results).as("Got: \"" + results.toString() + "\"").containsExactlyInAnyOrder(expect0, expect1);
 		});
 	}
 
@@ -1459,17 +1531,14 @@ public class FhirResourceDaoR4SearchNoFtTest extends BaseJpaR4Test {
 
 		TransactionTemplate txTemplate = new TransactionTemplate(myTransactionMgr);
 		txTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
-		txTemplate.execute(new TransactionCallbackWithoutResult() {
-			@Override
-			protected void doInTransactionWithoutResult(@Nonnull TransactionStatus theArg0) {
-				Class<ResourceLink> type = ResourceLink.class;
-				List<?> results = myEntityManager.createQuery("SELECT i FROM " + type.getSimpleName() + " i", type).getResultList();
-				ourLog.info(toStringMultiline(results));
-				assertEquals(2, results.size());
-				List<IIdType> actual = toUnqualifiedVersionlessIds(
-					myServiceRequestDao.search(new SearchParameterMap().setLoadSynchronous(true).add(ServiceRequest.SP_REPLACES, new ReferenceParam("ServiceRequest/somepract"))));
-				assertThat(actual).containsExactly(id);
-			}
+		txTemplate.executeWithoutResult(theArg0 -> {
+			Class<ResourceLink> type = ResourceLink.class;
+			List<?> results = myEntityManager.createQuery("SELECT i FROM " + type.getSimpleName() + " i", type).getResultList();
+			ourLog.info(toStringMultiline(results));
+			assertEquals(2, results.size());
+			List<IIdType> actual = toUnqualifiedVersionlessIds(
+				myServiceRequestDao.search(new SearchParameterMap().setLoadSynchronous(true).add(ServiceRequest.SP_REPLACES, new ReferenceParam("ServiceRequest/somepract"))));
+			assertThat(actual).containsExactly(id);
 		});
 
 	}
@@ -2723,7 +2792,7 @@ public class FhirResourceDaoR4SearchNoFtTest extends BaseJpaR4Test {
 			SearchParameterMap map = new SearchParameterMap();
 			map.add(PARAM_ID, new StringParam("testSearchForUnknownAlphanumericId"));
 			IBundleProvider retrieved = myPatientDao.search(map);
-			assertEquals(0, retrieved.size().intValue());
+			assertEquals(0, retrieved.getAllResources().size());
 		}
 	}
 
@@ -3925,41 +3994,41 @@ public class FhirResourceDaoR4SearchNoFtTest extends BaseJpaR4Test {
 			SearchParameterMap map = new SearchParameterMap();
 			map.add(Patient.SP_IDENTIFIER, new TokenParam("urn:system", "testSearchTokenParam001"));
 			IBundleProvider retrieved = myPatientDao.search(map);
-			assertEquals(1, retrieved.size().intValue());
+			assertEquals(1, retrieved.getAllResources().size());
 		}
 		{
 			SearchParameterMap map = new SearchParameterMap();
 			map.add(Patient.SP_IDENTIFIER, new TokenParam(null, "testSearchTokenParam001"));
 			IBundleProvider retrieved = myPatientDao.search(map);
-			assertEquals(1, retrieved.size().intValue());
+			assertEquals(1, retrieved.getAllResources().size());
 		}
 		{
 			SearchParameterMap map = new SearchParameterMap();
 			map.add(Patient.SP_LANGUAGE, new TokenParam("testSearchTokenParamSystem", "testSearchTokenParamCode"));
-			assertEquals(1, myPatientDao.search(map).size().intValue());
+			assertEquals(1, myPatientDao.search(map).getAllResources().size());
 		}
 		{
 			SearchParameterMap map = new SearchParameterMap();
 			map.add(Patient.SP_LANGUAGE, new TokenParam(null, "testSearchTokenParamCode", true));
-			assertEquals(0, myPatientDao.search(map).size().intValue());
+			assertEquals(0, myPatientDao.search(map).getAllResources().size());
 		}
 		{
 			// Complete match
 			SearchParameterMap map = new SearchParameterMap();
 			map.add(Patient.SP_LANGUAGE, new TokenParam(null, "testSearchTokenParamComText", true));
-			assertEquals(1, myPatientDao.search(map).size().intValue());
+			assertEquals(1, myPatientDao.search(map).getAllResources().size());
 		}
 		{
 			// Left match
 			SearchParameterMap map = new SearchParameterMap();
 			map.add(Patient.SP_LANGUAGE, new TokenParam(null, "testSearchTokenParamcomtex", true));
-			assertEquals(1, myPatientDao.search(map).size().intValue());
+			assertEquals(1, myPatientDao.search(map).getAllResources().size());
 		}
 		{
 			// Right match
 			SearchParameterMap map = new SearchParameterMap();
 			map.add(Patient.SP_LANGUAGE, new TokenParam(null, "testSearchTokenParamComTex", true));
-			assertEquals(1, myPatientDao.search(map).size().intValue());
+			assertEquals(1, myPatientDao.search(map).getAllResources().size());
 		}
 		{
 			SearchParameterMap map = new SearchParameterMap();
@@ -3968,7 +4037,7 @@ public class FhirResourceDaoR4SearchNoFtTest extends BaseJpaR4Test {
 			listParam.add("urn:system", "testSearchTokenParam002");
 			map.add(Patient.SP_IDENTIFIER, listParam);
 			IBundleProvider retrieved = myPatientDao.search(map);
-			assertEquals(2, retrieved.size().intValue());
+			assertEquals(2, retrieved.getAllResources().size());
 		}
 		{
 			SearchParameterMap map = new SearchParameterMap();
@@ -3977,7 +4046,7 @@ public class FhirResourceDaoR4SearchNoFtTest extends BaseJpaR4Test {
 			listParam.add("urn:system", "testSearchTokenParam002");
 			map.add(Patient.SP_IDENTIFIER, listParam);
 			IBundleProvider retrieved = myPatientDao.search(map);
-			assertEquals(2, retrieved.size().intValue());
+			assertEquals(2, retrieved.getAllResources().size());
 		}
 	}
 
@@ -4092,7 +4161,7 @@ public class FhirResourceDaoR4SearchNoFtTest extends BaseJpaR4Test {
 			myCaptureQueriesListener.clear();
 			IBundleProvider retrieved = myPatientDao.search(map);
 			myCaptureQueriesListener.logSelectQueriesForCurrentThread(0);
-			assertEquals(2, retrieved.size().intValue());
+			assertEquals(2, retrieved.getAllResources().size());
 		}
 		{
 			SearchParameterMap map = SearchParameterMap.newSynchronous();
@@ -4100,7 +4169,7 @@ public class FhirResourceDaoR4SearchNoFtTest extends BaseJpaR4Test {
 			myCaptureQueriesListener.clear();
 			IBundleProvider retrieved = myPatientDao.search(map);
 			myCaptureQueriesListener.logSelectQueriesForCurrentThread(0);
-			assertEquals(2, retrieved.size().intValue());
+			assertEquals(2, retrieved.getAllResources().size());
 		}
 	}
 
@@ -4203,12 +4272,12 @@ public class FhirResourceDaoR4SearchNoFtTest extends BaseJpaR4Test {
 		{
 			IBundleProvider found = myPatientDao.search(new SearchParameterMap().setLoadSynchronous(true).add(Patient.SP_GENDER, new TokenParam(null, "male")));
 			assertThat(toUnqualifiedVersionlessIdValues(found)).containsExactlyInAnyOrder(id1);
-			assertEquals(1, found.size().intValue());
+			assertEquals(1, found.getAllResources().size());
 		}
 		{
 			IBundleProvider found = myPatientDao.search(new SearchParameterMap().setLoadSynchronous(true).add(Patient.SP_IDENTIFIER, new TokenParam(null, "male")));
 			assertThat(toUnqualifiedVersionlessIdValues(found)).containsExactlyInAnyOrder(id2);
-			assertEquals(1, found.size().intValue());
+			assertEquals(1, found.getAllResources().size());
 		}
 
 	}
@@ -4251,12 +4320,12 @@ public class FhirResourceDaoR4SearchNoFtTest extends BaseJpaR4Test {
 		{
 			IBundleProvider found = myValueSetDao.search(new SearchParameterMap().setLoadSynchronous(true).add(ValueSet.SP_URL, new UriParam("http://foo")));
 			assertThat(toUnqualifiedVersionlessIdValues(found)).containsExactlyInAnyOrder(id1);
-			assertEquals(1, found.size().intValue());
+			assertEquals(1, found.getAllResources().size());
 		}
 		{
 			IBundleProvider found = myValueSetDao.search(new SearchParameterMap().setLoadSynchronous(true).add(ValueSet.SP_EXPANSION, new UriParam("http://foo")));
 			assertThat(toUnqualifiedVersionlessIdValues(found)).containsExactlyInAnyOrder(id2);
-			assertEquals(1, found.size().intValue());
+			assertEquals(1, found.getAllResources().size());
 		}
 
 	}
@@ -4968,17 +5037,17 @@ public class FhirResourceDaoR4SearchNoFtTest extends BaseJpaR4Test {
 
 		IBundleProvider value = myDeviceDao.search(new SearchParameterMap());
 		ourLog.info("Initial size: " + value.size());
-		for (IBaseResource next : value.getResources(0, value.size())) {
+		for (IBaseResource next : value.getAllResources()) {
 			ourLog.info("Deleting: {}", next.getIdElement());
 			myDeviceDao.delete(next.getIdElement(), mySrd);
 		}
 
 		value = myDeviceDao.search(new SearchParameterMap());
-		if (value.size() > 0) {
+		if (!value.getAllResources().isEmpty()) {
 			ourLog.info("Found: " + (value.getResources(0, 1).get(0).getIdElement()));
 			fail(myFhirContext.newXmlParser().setPrettyPrint(true).encodeResourceToString(value.getResources(0, 1).get(0)));
 		}
-		assertEquals(0, value.size().intValue());
+		assertEquals(0, value.getAllResources().size());
 
 		List<IBaseResource> res = value.getResources(0, 0);
 		assertThat(res).isEmpty();
@@ -5010,7 +5079,7 @@ public class FhirResourceDaoR4SearchNoFtTest extends BaseJpaR4Test {
 		map.add(IAnyResource.SP_RES_ID, new StringParam(pid.getIdPart()));
 		map.addRevInclude(Condition.INCLUDE_PATIENT);
 		IBundleProvider results = myPatientDao.search(map);
-		List<IBaseResource> foundResources = results.getResources(0, results.size());
+		List<IBaseResource> foundResources = results.getAllResources();
 		assertEquals(Patient.class, foundResources.get(0).getClass());
 		assertEquals(Condition.class, foundResources.get(1).getClass());
 	}
@@ -5525,6 +5594,127 @@ public class FhirResourceDaoR4SearchNoFtTest extends BaseJpaR4Test {
 		assertThat(values).as(values.toString()).containsExactly("Observation/YES01", "Observation/YES02", "Observation/YES03", "Observation/YES04", "Observation/YES05", "Observation/YES06", "Observation/YES07", "Observation/YES08", "Observation/YES09", "Observation/YES10", "Observation/YES11", "Observation/YES12", "Observation/YES13", "Observation/YES14", "Observation/YES15", "Observation/YES16", "Observation/YES17", "Observation/YES18", "Observation/YES19", "Observation/YES20", "Observation/YES21", "Observation/YES22", "Observation/YES23", "Observation/YES24");
 	}
 
+	/**
+	 * See #8848 - each OR'ed date alternative must be evaluated with its own prefix,
+	 * independently of the prefix of the first alternative.
+	 */
+	@ParameterizedTest
+	@CsvSource(delimiter = ';', value = {
+		"lt2020-01-01|gt2022-01-01; D1|D5",
+		"gt2022-01-01|lt2020-01-01; D1|D5",
+		"ge2020-01-01|le2022-01-01; D1|D2|D3|D4|D5",
+		"le2022-01-01|ge2020-01-01; D1|D2|D3|D4|D5",
+		"le2019-12-31|ge2023-01-01; D1|D5",
+		"lt2020-01-01|eq2022-01-01; D1|D4",
+		"gt2020-01-01|lt2022-01-01; D1|D2|D3|D4|D5",
+		"eq2020-01-01|gt2022-01-01; D2|D5",
+		"2020-01-01|2022-01-01; D2|D4",
+		"gt2022-01-01|2019-06-15; D1|D5",
+		"2019-06-15|gt2022-01-01; D1|D5",
+		"lt2020-01-01|2022-01-01; D1|D4"
+	})
+	public void testDateSearchOrWithDifferentPrefixes(String theAlternatives, String theExpectedIds) {
+		createObservationWithEffective("D1", "2019-06-15T12:00:00Z");
+		createObservationWithEffective("D2", "2020-01-01T12:00:00Z");
+		createObservationWithEffective("D3", "2021-06-15T12:00:00Z");
+		createObservationWithEffective("D4", "2022-01-01T12:00:00Z");
+		createObservationWithEffective("D5", "2023-06-15T12:00:00Z");
+
+		DateOrListParam orList = new DateOrListParam();
+		for (String next : theAlternatives.split("\\|")) {
+			orList.addOr(new DateParam(next));
+		}
+		SearchParameterMap map = SearchParameterMap.newSynchronous().add(Observation.SP_DATE, orList);
+
+		List<String> actual = toUnqualifiedVersionlessIdValues(myObservationDao.search(map, mySrd));
+
+		String[] expected = Arrays.stream(theExpectedIds.split("\\|")).map(t -> "Observation/" + t).toArray(String[]::new);
+		assertThat(actual).as(theAlternatives).containsExactlyInAnyOrder(expected);
+	}
+
+	/**
+	 * See #8848 - same as above, but for a quantity parameter. The cases "5|10" and "gt5|10" are controls:
+	 * they return the same result with and without the fix. "gt15|ne10" and "ne10|gt15" discriminate.
+	 */
+	@ParameterizedTest
+	@CsvSource(delimiter = ';', value = {
+		"lt5|gt10; Q1|Q5",
+		"gt10|lt5; Q1|Q5",
+		"ge5|le10; Q1|Q2|Q3|Q4|Q5",
+		"le10|ge5; Q1|Q2|Q3|Q4|Q5",
+		"lt5|eq10; Q1|Q4",
+		"eq5|gt10; Q2|Q5",
+		"5|10; Q2|Q4",
+		"gt5|10; Q3|Q4|Q5",
+		"gt15|ne10; Q1|Q2|Q3|Q5",
+		"ne10|gt15; Q1|Q2|Q3|Q5",
+		"10|gt15; Q4|Q5",
+		"5|gt15; Q2|Q5",
+		"lt5|10; Q1|Q4",
+		"gt15|10; Q4|Q5",
+		"ne1|10; Q2|Q3|Q4|Q5"
+	})
+	public void testQuantitySearchOrWithDifferentPrefixes(String theAlternatives, String theExpectedIds) {
+		createObservationWithQuantity("Q1", 1);
+		createObservationWithQuantity("Q2", 5);
+		createObservationWithQuantity("Q3", 7);
+		createObservationWithQuantity("Q4", 10);
+		createObservationWithQuantity("Q5", 20);
+
+		QuantityOrListParam orList = new QuantityOrListParam();
+		for (String next : theAlternatives.split("\\|")) {
+			orList.addOr(new QuantityParam(next));
+		}
+		SearchParameterMap map = SearchParameterMap.newSynchronous().add(Observation.SP_VALUE_QUANTITY, orList);
+
+		List<String> actual = toUnqualifiedVersionlessIdValues(myObservationDao.search(map, mySrd));
+
+		String[] expected = Arrays.stream(theExpectedIds.split("\\|")).map(t -> "Observation/" + t).toArray(String[]::new);
+		assertThat(actual).as(theAlternatives).containsExactlyInAnyOrder(expected);
+	}
+
+	/**
+	 * See #8848 - mixed prefixes in an OR list on a date parameter reached through a chain.
+	 */
+	@ParameterizedTest
+	@CsvSource(delimiter = ';', value = {
+		"lt2000-01-01|gt2020-01-01; O1|O5",
+		"gt2020-01-01|lt2000-01-01; O1|O5",
+		"ge2010-01-01|le2010-01-01; O1|O2|O3|O4|O5",
+		"lt2000-01-01|eq2015-01-01; O1|O4"
+	})
+	public void testChainedDateSearchOrWithDifferentPrefixes(String theAlternatives, String theExpectedIds) {
+		String[] birthdates = {"1990-01-01", "2000-01-01", "2010-01-01", "2015-01-01", "2025-01-01"};
+		for (int i = 0; i < birthdates.length; i++) {
+			Patient p = new Patient();
+			p.setId("P" + (i + 1));
+			p.setBirthDateElement(new DateType(birthdates[i]));
+			myPatientDao.update(p, mySrd);
+			Observation o = new Observation();
+			o.setId("O" + (i + 1));
+			o.setSubject(new Reference("Patient/P" + (i + 1)));
+			myObservationDao.update(o, mySrd);
+		}
+
+		ReferenceOrListParam orList = new ReferenceOrListParam();
+		for (String next : theAlternatives.split("\\|")) {
+			orList.addOr(new ReferenceParam("birthdate", next));
+		}
+		SearchParameterMap map = SearchParameterMap.newSynchronous().add(Observation.SP_SUBJECT, orList);
+
+		List<String> actual = toUnqualifiedVersionlessIdValues(myObservationDao.search(map, mySrd));
+
+		String[] expected = Arrays.stream(theExpectedIds.split("\\|")).map(t -> "Observation/" + t).toArray(String[]::new);
+		assertThat(actual).as(theAlternatives).containsExactlyInAnyOrder(expected);
+	}
+
+	private void createObservationWithQuantity(String theId, long theValue) {
+		Observation obs = new Observation();
+		obs.setId(theId);
+		obs.setValue(new Quantity().setValue(theValue).setSystem("http://unitsofmeasure.org").setCode("mg"));
+		myObservationDao.update(obs, mySrd);
+	}
+
 	private void createObservationWithEffective(String theId, String theEffective) {
 		Observation obs = new Observation();
 		obs.setId(theId);
@@ -5709,7 +5899,7 @@ public class FhirResourceDaoR4SearchNoFtTest extends BaseJpaR4Test {
 		{
 			SearchParameterMap map = new SearchParameterMap()
 				.addInclude(new Include(""));
-			assertEquals(0, myPatientDao.search(map, mySrd).sizeOrThrowNpe());
+			assertEquals(0, myPatientDao.search(map, mySrd).getAllResources().size());
 		}
 
 		// Very long

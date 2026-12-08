@@ -5,6 +5,7 @@ import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.config.HibernatePropertiesProvider;
 import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
+import ca.uhn.fhir.jpa.model.dialect.HapiFhirDerbyDialect;
 import ca.uhn.fhir.jpa.model.dialect.HapiFhirMariaDBDialect;
 import ca.uhn.fhir.jpa.model.dialect.HapiFhirOracleDialect;
 import ca.uhn.fhir.jpa.model.dialect.HapiFhirSQLServerDialect;
@@ -15,6 +16,7 @@ import org.hibernate.dialect.Dialect;
 import org.hibernate.dialect.PostgreSQLDialect;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -57,6 +59,13 @@ class TuplePredicateBuilderTest {
 		);
 	}
 
+	/**
+	 * Dialects that don't match chain branches with uncorrelated subqueries (everything but PostgreSQL).
+	 */
+	static Stream<Dialect> nonPostgresDialects() {
+		return allDialects().filter(dialect -> !(dialect instanceof PostgreSQLDialect));
+	}
+
 	@ParameterizedTest
 	@MethodSource("allDialects")
 	void toNotInSubquery_singleColumn_producesNotIn(Dialect theDialect) {
@@ -97,8 +106,110 @@ class TuplePredicateBuilderTest {
 				+ ")))");
 	}
 
+	/**
+	 * Dialects that match a reference target with an uncorrelated tuple NOT IN: those of {@link #allDialects()} but
+	 * MSSQL.
+	 */
+	static Stream<Dialect> nonMsSqlDialects() {
+		return allDialects().filter(dialect -> !(dialect instanceof HapiFhirSQLServerDialect));
+	}
+
 	@ParameterizedTest
-	@MethodSource("allDialects")
+	@MethodSource("nonMsSqlDialects")
+	void toNotInSubquery_referenceTarget_producesUncorrelatedTupleNotInThatKeepsLinksWithoutTarget(Dialect theDialect) {
+		SearchQueryBuilder outerBuilder = createBuilder(theDialect);
+		PartitionableJoinColumns referenceTarget = referenceTargetColumns(outerBuilder);
+
+		SearchQueryBuilder childBuilder = outerBuilder.newChildSqlBuilder(true);
+		BaseJoiningPredicateBuilder childRoot = childBuilder.getOrCreateFirstPredicateBuilder();
+
+		Condition result = outerBuilder.getTuplePredicateBuilder().toNotInSubquery(childBuilder, childRoot, referenceTarget);
+
+		assertThat(normalizePlaceholders(result.toString())).isEqualTo(
+			"((t0.TARGET_RESOURCE_ID IS NULL) OR ((t0.TARGET_RES_PARTITION_ID,t0.TARGET_RESOURCE_ID) NOT IN ("
+				+ "SELECT s0.PARTITION_ID,s0.RES_ID FROM HFJ_RESOURCE s0"
+				+ " WHERE ((s0.RES_TYPE = ?) AND (s0.RES_DELETED_AT IS NULL))"
+				+ ") ))");
+	}
+
+	/**
+	 * Dialects that reject tuple {@code IN} syntax.
+	 */
+	static Stream<Dialect> noTupleInDialects() {
+		return Stream.of(new HapiFhirSQLServerDialect(), new HapiFhirDerbyDialect());
+	}
+
+	@ParameterizedTest
+	@MethodSource("noTupleInDialects")
+	void toNotInSubquery_referenceTargetWithoutTupleIn_producesNotExistsWithCorrelation(Dialect theDialect) {
+		SearchQueryBuilder outerBuilder = createBuilder(theDialect);
+		PartitionableJoinColumns referenceTarget = referenceTargetColumns(outerBuilder);
+
+		SearchQueryBuilder childBuilder = outerBuilder.newChildSqlBuilder(true);
+		BaseJoiningPredicateBuilder childRoot = childBuilder.getOrCreateFirstPredicateBuilder();
+
+		Condition result = outerBuilder.getTuplePredicateBuilder().toNotInSubquery(childBuilder, childRoot, referenceTarget);
+
+		assertThat(normalizePlaceholders(result.toString())).isEqualTo(
+			"(NOT (EXISTS ("
+				+ "SELECT s0.PARTITION_ID,s0.RES_ID FROM HFJ_RESOURCE s0"
+				+ " WHERE (((s0.RES_TYPE = ?) AND (s0.RES_DELETED_AT IS NULL))"
+				+ " AND (s0.PARTITION_ID = t0.TARGET_RES_PARTITION_ID)"
+				+ " AND (s0.RES_ID = t0.TARGET_RESOURCE_ID))"
+				+ ")))");
+	}
+
+	/**
+	 * The target columns of a resource link, as a chained search passes them: the outer query's root table stands
+	 * in for {@code HFJ_RES_LINK}.
+	 */
+	private static PartitionableJoinColumns referenceTargetColumns(SearchQueryBuilder theOuterBuilder) {
+		BaseJoiningPredicateBuilder outerRoot = theOuterBuilder.getOrCreateFirstPredicateBuilder();
+		return PartitionableJoinColumns.newPartitioned(
+			outerRoot.getTable().addColumn("TARGET_RES_PARTITION_ID"),
+			outerRoot.getTable().addColumn("TARGET_RESOURCE_ID"));
+	}
+
+	@Test
+	void toInSubquery_singleChildBuilderOnPostgres_producesUncorrelatedTupleIn() {
+		SearchQueryBuilder outerBuilder = createBuilder(new PostgreSQLDialect());
+		BaseJoiningPredicateBuilder outerRoot = outerBuilder.getOrCreateFirstPredicateBuilder();
+		PartitionableJoinColumns multiColumn = PartitionableJoinColumns.from(outerRoot.getJoinColumns());
+
+		SearchQueryBuilder childBuilder = outerBuilder.newChildSqlBuilder(true);
+
+		Condition result = outerBuilder.getTuplePredicateBuilder().toInSubquery(List.of(childBuilder), multiColumn);
+
+		assertThat(normalizePlaceholders(result.toString())).isEqualTo(
+			"((t0.PARTITION_ID,t0.RES_ID) IN ("
+			+ "SELECT s0.PARTITION_ID,s0.RES_ID FROM HFJ_RESOURCE s0"
+			+ " WHERE ((s0.RES_TYPE = ?) AND (s0.RES_DELETED_AT IS NULL))"
+			+ ") )");
+	}
+
+	@Test
+	void toInSubquery_multipleChildBuildersOnPostgres_producesOrOfUncorrelatedTupleIn() {
+		SearchQueryBuilder outerBuilder = createBuilder(new PostgreSQLDialect());
+		BaseJoiningPredicateBuilder outerRoot = outerBuilder.getOrCreateFirstPredicateBuilder();
+		PartitionableJoinColumns multiColumn = PartitionableJoinColumns.from(outerRoot.getJoinColumns());
+
+		SearchQueryBuilder childBuilder1 = outerBuilder.newChildSqlBuilder(true);
+		SearchQueryBuilder childBuilder2 = outerBuilder.newChildSqlBuilder(true);
+
+		Condition result = outerBuilder.getTuplePredicateBuilder().toInSubquery(List.of(childBuilder1, childBuilder2), multiColumn);
+
+		assertThat(normalizePlaceholders(result.toString())).isEqualTo(
+			"(((t0.PARTITION_ID,t0.RES_ID) IN ("
+			+ "SELECT s0.PARTITION_ID,s0.RES_ID FROM HFJ_RESOURCE s0"
+			+ " WHERE ((s0.RES_TYPE = ?) AND (s0.RES_DELETED_AT IS NULL))"
+			+ ") ) OR ((t0.PARTITION_ID,t0.RES_ID) IN ("
+			+ "SELECT s0.PARTITION_ID,s0.RES_ID FROM HFJ_RESOURCE s0"
+			+ " WHERE ((s0.RES_TYPE = ?) AND (s0.RES_DELETED_AT IS NULL))"
+			+ ") ))");
+	}
+
+	@ParameterizedTest
+	@MethodSource("nonPostgresDialects")
 	void toInSubquery_singleChildBuilder_producesExistsWithCorrelation(Dialect theDialect) {
 		SearchQueryBuilder outerBuilder = createBuilder(theDialect);
 		BaseJoiningPredicateBuilder outerRoot = outerBuilder.getOrCreateFirstPredicateBuilder();
@@ -118,7 +229,7 @@ class TuplePredicateBuilderTest {
 	}
 
 	@ParameterizedTest
-	@MethodSource("allDialects")
+	@MethodSource("nonPostgresDialects")
 	void toInSubquery_multipleChildBuilders_producesOrExistsWithCorrelation(Dialect theDialect) {
 		SearchQueryBuilder outerBuilder = createBuilder(theDialect);
 		BaseJoiningPredicateBuilder outerRoot = outerBuilder.getOrCreateFirstPredicateBuilder();

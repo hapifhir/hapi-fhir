@@ -734,7 +734,7 @@ This operation returns the merged Golden Resource (`toGoldenResourceId`).
 
 When MDM is enabled, the [$match operation](http://hl7.org/fhir/patient-operation-match.html) will be enabled on the JPA Server for Patient resources.
 
-This operation allows a Patient or Practitioner resource to be submitted to the endpoint, and the system will attempt to find and return any Patient resources that match it according to the matching rules. The response includes a search score field that is calculated by averaging the number of matched rules against total rules checked for the Patient resource. Appropriate match grade extension is also included. 
+This operation allows a Patient or Practitioner resource to be submitted to the endpoint, and the system will attempt to find and return any Patient resources that match it according to the matching rules. If [match only rules](/hapi-fhir/docs/server_jpa_mdm/mdm_rules.html#separate-rules-for-match-and-mdm-match) are configured, they are used instead. The response includes a search score field that is calculated by averaging the number of matched rules against total rules checked for the Patient resource. Appropriate match grade extension is also included. 
 
 For example, the following request may be submitted:
 
@@ -802,7 +802,7 @@ Sample response for the Patient match is included below:
 
 ## Querying the Other Supported MDM Resources via `/$mdm-match`
 
-Query operations on any other supported MDM type are also allowed via the server-level operation `/$mdm-match`. This operation will find resources that match the provided parameters according to the matching rules. The response includes a search score field that is calculated by averaging the number of matched rules against total rules checked for the Patient resource. Appropriate match grade extension is also included in the response.
+Query operations on any other supported MDM type are also allowed via the server-level operation `/$mdm-match`. This operation will find resources that match the provided parameters according to the matching rules. If [match only rules](/hapi-fhir/docs/server_jpa_mdm/mdm_rules.html#separate-rules-for-match-and-mdm-match) are configured, they are used instead. The response includes a search score field that is calculated by averaging the number of matched rules against total rules checked for the Patient resource. Appropriate match grade extension is also included in the response.
 
 The request below may be submitted to search for `Organization` in case it defined as a supported MDM type:
 
@@ -900,6 +900,60 @@ Content-Type: application/fhir+json
 
 This operation returns the job execution id of the Spring Batch job that will be run to remove all the links and their
 golden resources.
+
+### Clearing Synchronously
+
+To clear without a batch job, send the `Prefer: wait=n` header, where `n` is the number of seconds you are prepared to
+wait for the clear to finish. `n` may be quoted (`wait="60"`) and is capped at 300 seconds. With `wait=0` the operation
+starts a batch job, as it does without the header. The clear applies to the partition of the request.
+The whole clear runs in a single database transaction, so it either completes or leaves the partition unchanged.
+
+```http
+POST /$mdm-clear
+Content-Type: application/fhir+json
+Prefer: wait=60
+
+{
+  "resourceType": "Parameters",
+  "parameter": [ {
+    "name": "resourceType",
+    "valueString": "Patient"
+  } ]
+}
+```
+
+The server responds with:
+
+* **200 OK** when the clear finishes within `n` seconds. The response has a `status` of `COMPLETED` and a
+  `resourcesCleared` parameter with the number of golden resources that were deleted.
+* **202 Accepted** when the clear does not finish within `n` seconds. The response has a `status` of `IN_PROGRESS`
+  and a `message` parameter, and the clear continues in the background. The server log records when it completes.
+* **422 Unprocessable Entity** when the partition holds more MDM links than the
+  [Synchronous MDM clear max link count](/hapi-fhir/apidocs/hapi-fhir-server-mdm/ca/uhn/fhir/mdm/rules/config/MdmSettings.html#setSyncMdmClearMaxLinkCount(int))
+  setting (default 10,000). Send the request without the `Prefer` header to clear with a batch job instead.
+* **400 Bad Request** when `n` is not a whole number of seconds or is negative, or when the request also has a
+  `batchSize` parameter.
+* **503 Service Unavailable** when too many synchronous clears are already queued. Retry later, or send the request
+  without the `Prefer` header to clear with a batch job.
+
+```json
+{
+  "resourceType": "Parameters",
+  "parameter": [ {
+    "name": "status",
+    "valueString": "COMPLETED"
+  }, {
+    "name": "resourcesCleared",
+    "valueInteger": 42
+  } ]
+}
+```
+
+Only one synchronous clear runs for a partition at a time. A request for a partition whose clear is still running
+joins that clear rather than starting another, and gets its result. The joining request's `resourceType` parameters
+are ignored.
+
+The `MDM_CLEAR` pointcut is invoked for synchronous clears, as it is for batch clears.
 
 ## Batch-creating MDM Links
 

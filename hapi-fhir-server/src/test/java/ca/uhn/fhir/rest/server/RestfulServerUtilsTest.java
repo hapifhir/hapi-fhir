@@ -1,7 +1,9 @@
 package ca.uhn.fhir.rest.server;
 
+import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.DeleteCascadeModeEnum;
+import ca.uhn.fhir.rest.api.EncodingEnum;
 import ca.uhn.fhir.rest.api.PreferHandlingEnum;
 import ca.uhn.fhir.rest.api.PreferHeader;
 import ca.uhn.fhir.rest.api.PreferReturnEnum;
@@ -49,6 +51,43 @@ public class RestfulServerUtilsTest {
 	@Mock
 	private IBaseBinary myBinary;
 
+	@Mock
+	private FhirContext myFhirContext;
+
+	@Mock
+	private IRestfulServerDefaults myServerDefaults;
+
+	@ParameterizedTest
+	@CsvSource({
+		"JSON, false, true",
+		"XML,  false, true",
+		"RDF,  false, false",
+		"RDF,  true,  true",
+	})
+	void testIsEncodingSupported(EncodingEnum theEncoding, boolean theRdfSupported, boolean theExpected) {
+		if (theEncoding == EncodingEnum.RDF) {
+			when(myFhirContext.isFormatRdfSupported()).thenReturn(theRdfSupported);
+		}
+
+		assertThat(RestfulServerUtils.isEncodingSupported(myFhirContext, theEncoding)).isEqualTo(theExpected);
+	}
+
+	@ParameterizedTest
+	@CsvSource({
+		"XML, false, XML",
+		"RDF, false, JSON",
+		"RDF, true,  RDF",
+	})
+	void testDetermineDefaultResponseEncoding(EncodingEnum theDefault, boolean theRdfSupported, EncodingEnum theExpected) {
+		when(myServerDefaults.getDefaultResponseEncoding()).thenReturn(theDefault);
+		when(myServerDefaults.getFhirContext()).thenReturn(myFhirContext);
+		if (theDefault == EncodingEnum.RDF) {
+			when(myFhirContext.isFormatRdfSupported()).thenReturn(theRdfSupported);
+		}
+
+		assertThat(RestfulServerUtils.determineDefaultResponseEncoding(myServerDefaults)).isEqualTo(theExpected);
+	}
+
 	@Test
 	public void testParsePreferReturn() {
 		PreferHeader header = RestfulServerUtils.parsePreferHeader(null, "return=representation");
@@ -68,6 +107,36 @@ public class RestfulServerUtilsTest {
 		PreferHeader header = RestfulServerUtils.parsePreferHeader(null, "respond-async");
 		assertNull(header.getReturn());
 		assertTrue(header.getRespondAsync());
+	}
+
+	@ParameterizedTest
+	@CsvSource(delimiter = '|', nullValues = "NULL", textBlock = """
+		wait=5                     | 5
+		wait=120                   | 120
+		wait="30"                  | 30
+		respond-async; wait=30     | 30
+		return=minimal, wait = 7   | 7
+		wait=0                     | 0
+		wait=abc                   | abc
+		wait=-1                    | -1
+		wait=                      | NULL
+		return=minimal             | NULL
+		""")
+	void testParsePreferWait(String theHeader, String theExpectedWait) {
+		PreferHeader header = RestfulServerUtils.parsePreferHeader(null, theHeader);
+		assertThat(header.getWait()).isEqualTo(theExpectedWait);
+	}
+
+	@Test
+	void testParsePreferReturnQuoted() {
+		PreferHeader header = RestfulServerUtils.parsePreferHeader(null, "return=\"minimal\"");
+		assertThat(header.getReturn()).isEqualTo(PreferReturnEnum.MINIMAL);
+	}
+
+	@Test
+	void testParsePreferReturnWithSingleCharacterValueIsIgnored() {
+		PreferHeader header = RestfulServerUtils.parsePreferHeader(null, "return=x");
+		assertThat(header.getReturn()).isNull();
 	}
 
 	/**
