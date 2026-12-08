@@ -874,6 +874,9 @@ public class PatientIdPartitionInterceptor {
 	 * is rewritten to a conditional update only where native processing cannot express the intent: an unmatched
 	 * conditional update needs the minted id on its body, and a match URL the pre-fetch never attempted has an
 	 * unknowable match state here. Substitutions and minted references accumulate in the supplied maps.
+	 * <p>
+	 * NOTE: an entry whose ID an earlier interceptor assigned
+	 * ({@link JpaConstants#RESOURCE_ID_SERVER_ASSIGNED_VALUE}) keeps that ID.
 	 */
 	// Created by Claude Fable 5
 	private void resolvePlaceholderPatientEntry(
@@ -886,6 +889,14 @@ public class PatientIdPartitionInterceptor {
 		ITransactionProcessorVersionAdapter<IBaseBundle, IBase> versionAdapter = thePrefetchDetails.getVersionAdapter();
 		IBaseResource resource = versionAdapter.getResource(theEntry);
 		if (resource == null || !PATIENT_STR.equals(myFhirContext.getResourceType(resource))) {
+			return;
+		}
+
+		// Keep an ID that an earlier interceptor already assigned to this Patient
+		String preAssignedIdPart = (String) resource.getUserData(JpaConstants.RESOURCE_ID_SERVER_ASSIGNED_VALUE);
+		if (preAssignedIdPart != null) {
+			IdDt preAssignedId = new IdDt(PATIENT_STR, preAssignedIdPart);
+			theIdSubstitutions.put(theFullUrl, preAssignedId.getValue());
 			return;
 		}
 
