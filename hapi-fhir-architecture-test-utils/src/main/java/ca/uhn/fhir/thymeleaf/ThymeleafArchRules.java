@@ -62,10 +62,13 @@ public final class ThymeleafArchRules {
 			Method method = IElementTagStructureHandler.class.getMethod(theName, theContentType, boolean.class);
 			return theName + Type.getMethodDescriptor(method);
 		} catch (NoSuchMethodException e) {
+			// Only tests use these rules, and test code doesn't get error codes
+			// CHECKSTYLE.OFF: HapiErrorCodeUniqueness
 			throw new IllegalStateException(
 					"Thymeleaf's IElementTagStructureHandler no longer has " + theName
 							+ ", so ThymeleafArchRules needs updating",
 					e);
+			// CHECKSTYLE.ON: HapiErrorCodeUniqueness
 		}
 	}
 
@@ -125,7 +128,9 @@ public final class ThymeleafArchRules {
 				theClass.getSource().orElseThrow().getUri().toURL().openStream()) {
 			new ClassReader(stream).accept(retVal, 0);
 		} catch (IOException e) {
+			// CHECKSTYLE.OFF: HapiErrorCodeUniqueness
 			throw new UncheckedIOException(e);
+			// CHECKSTYLE.ON: HapiErrorCodeUniqueness
 		}
 		return retVal;
 	}

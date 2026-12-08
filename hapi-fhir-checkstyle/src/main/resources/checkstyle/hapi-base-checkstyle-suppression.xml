@@ -19,8 +19,6 @@
 	<suppress files="[/\\]test[/\\]" checks="ca.uhn.fhir.checks.HapiErrorCodeCheck" id="HapiErrorCodeUniqueness"/>
 	<!-- Generated TypeScript models don't throw HAPI exceptions, so exempt them from the error-code uniqueness check -->
 	<suppress files="[\\/]hapi-fhir-typescript[\\/]" checks="ca.uhn.fhir.checks.HapiErrorCodeCheck"/>
-	<!-- Architecture rules run only inside tests, and test code doesn't get error codes -->
-	<suppress files="[\\/]hapi-fhir-architecture-test-utils[\\/]" checks="ca.uhn.fhir.checks.HapiErrorCodeCheck"/>
 
 	<suppress files="Base64BinaryDt\.java" checks="AbstractClassName"/>
 	<!-- TODO CHECKSTYLE KHS cdr instantiates these.  Remove them once cdr has been fixed. -->
