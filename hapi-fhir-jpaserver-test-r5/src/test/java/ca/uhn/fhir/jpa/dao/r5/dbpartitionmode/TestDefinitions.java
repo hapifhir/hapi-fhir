@@ -861,7 +861,7 @@ abstract class TestDefinitions implements ITestDataBuilder {
 
 		// Test
 		myCaptureQueriesListener.clear();
-		myExpungeEverythingService.expungeEverything(new SystemRequestDetails());
+		myExpungeEverythingService.expungeEverything(SystemRequestDetails.forAllPartitions());
 
 		// Verify
 		myCaptureQueriesListener.logSelectQueries();

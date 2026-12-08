@@ -13,6 +13,7 @@ import ca.uhn.fhir.jpa.topic.SubscriptionTopicDispatchRequest;
 import ca.uhn.fhir.jpa.topic.SubscriptionTopicDispatcher;
 import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.RestOperationTypeEnum;
+import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.util.HapiExtensions;
 import org.hl7.fhir.r5.model.BooleanType;
 import org.hl7.fhir.r5.model.Enumerations;
@@ -67,7 +68,7 @@ class SubscriptionTopicPartitionR5IT extends BaseSubscriptionsR5Test {
 
 		myStorageSettings.setExpungeEnabled(true);
 		myStorageSettings.setAllowMultipleDelete(true);
-		myDaoRegistry.getSystemDao().expunge(new ExpungeOptions().setExpungeEverything(true), null);
+		myDaoRegistry.getSystemDao().expunge(new ExpungeOptions().setExpungeEverything(true), SystemRequestDetails.forAllPartitions());
 		myStorageSettings.setExpungeEnabled(new JpaStorageSettings().isExpungeEnabled());
 		myStorageSettings.setAllowMultipleDelete(new JpaStorageSettings().isAllowMultipleDelete());
 	}

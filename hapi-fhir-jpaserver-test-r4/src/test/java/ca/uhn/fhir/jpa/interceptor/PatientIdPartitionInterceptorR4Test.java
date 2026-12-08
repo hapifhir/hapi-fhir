@@ -43,6 +43,7 @@ import ca.uhn.fhir.rest.server.exceptions.BaseServerResponseException;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.MethodNotAllowedException;
 import ca.uhn.fhir.rest.server.exceptions.PreconditionFailedException;
+import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
 import ca.uhn.fhir.rest.server.provider.ProviderConstants;
 import ca.uhn.fhir.storage.interceptor.AutoCreatePlaceholderReferenceEnabledByTypeInterceptor;
 import ca.uhn.fhir.test.utilities.HttpTestResponse;
@@ -71,6 +72,7 @@ import org.hl7.fhir.r4.model.Identifier;
 import org.hl7.fhir.r4.model.Observation;
 import org.hl7.fhir.r4.model.OperationOutcome;
 import org.hl7.fhir.r4.model.Organization;
+import org.hl7.fhir.r4.model.Parameters;
 import org.hl7.fhir.r4.model.Patient;
 import org.hl7.fhir.r4.model.Provenance;
 import org.hl7.fhir.r4.model.Reference;
@@ -185,6 +187,8 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 		myStorageSettings.setResourceServerIdStrategy(defaultStorageSettings.getResourceServerIdStrategy());
 		myStorageSettings.setResourceClientIdStrategy(defaultStorageSettings.getResourceClientIdStrategy());
 		myStorageSettings.setAutoVersionReferenceAtPaths(defaultStorageSettings.getAutoVersionReferenceAtPaths());
+		myStorageSettings.setExpungeEnabled(defaultStorageSettings.isExpungeEnabled());
+		myStorageSettings.setAllowMultipleDelete(defaultStorageSettings.isAllowMultipleDelete());
 		myFhirContext.getParserOptions().setStripVersionsFromReferences(true);
 	}
 
@@ -1749,6 +1753,46 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 			.method("POST")
 			.assertStatus(202);
 		assertThat(postResponse.getReasonPhrase()).isEqualTo("Accepted");
+	}
+
+	/**
+	 * A server-level request has no patient to pick a partition from, and a REST client can't name all partitions
+	 * in this mode, so $expunge must cover every partition, as $export does.
+	 */
+	@Test
+	void testExpunge_systemLevelDeletedResources_expungesPatientCompartments() {
+		// setup
+		myStorageSettings.setExpungeEnabled(true);
+		createPatientA();
+		createObservationB();
+		IIdType observationId = new IdType("Observation/B");
+		myObservationDao.delete(observationId, mySrd);
+		Parameters input = new Parameters();
+		input.addParameter(ProviderConstants.OPERATION_EXPUNGE_PARAM_EXPUNGE_DELETED_RESOURCES, true);
+
+		// execute
+		myServer.fhirRequest("/" + ProviderConstants.OPERATION_EXPUNGE).post(input).assertStatus(200);
+
+		// verify
+		assertThatThrownBy(() -> myObservationDao.read(observationId, mySrd))
+			.isInstanceOf(ResourceNotFoundException.class);
+	}
+
+	@Test
+	void testExpunge_systemLevelExpungeEverything_expungesPatientCompartments() {
+		// setup
+		myStorageSettings.setExpungeEnabled(true);
+		myStorageSettings.setAllowMultipleDelete(true);
+		createPatientA();
+		Parameters input = new Parameters();
+		input.addParameter(ProviderConstants.OPERATION_EXPUNGE_PARAM_EXPUNGE_EVERYTHING, true);
+
+		// execute
+		myServer.fhirRequest("/" + ProviderConstants.OPERATION_EXPUNGE).post(input).assertStatus(200);
+
+		// verify
+		assertThatThrownBy(() -> myPatientDao.read(new IdType("Patient/A"), mySrd))
+			.isInstanceOf(ResourceNotFoundException.class);
 	}
 
 	@ParameterizedTest
