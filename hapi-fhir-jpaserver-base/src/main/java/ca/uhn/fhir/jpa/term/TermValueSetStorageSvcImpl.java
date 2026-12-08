@@ -577,8 +577,11 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 	}
 
 	/**
-	 * Reloads a row by its primary key and locks it until the transaction ends. Returns empty when another
-	 * transaction deleted the row after it was loaded. The given instance is detached, and any change to it is lost.
+	 * Reads the given row again from the database, by its ID and partition, and locks it until the transaction
+	 * ends. Returns empty if another transaction deleted the row since it was loaded. This detaches the given
+	 * object and uses find() rather than refresh(): find() on an object already loaded only locks it and keeps its
+	 * old values, and refresh() of a deleted row throws an exception that marks the transaction rollback-only.
+	 * Use the returned object; changes made to the given one are not saved.
 	 */
 	// Created by Claude Opus 5.5
 	private Optional<TermValueSet> lockByPrimaryKey(TermValueSet theValueSet) {
