@@ -20,6 +20,7 @@
 package ca.uhn.fhir.jpa.model.search;
 
 import ca.uhn.fhir.context.FhirContext;
+import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.model.api.Include;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.storage.IResourcePersistentId;
@@ -52,6 +53,8 @@ public class SearchBuilderLoadIncludesParameters<T extends IResourcePersistentId
 	private DateRangeParam myLastUpdated;
 
 	private String mySearchIdOrDescription;
+
+	private RequestPartitionId myRequestPartitionId;
 
 	private RequestDetails myRequestDetails;
 
@@ -125,6 +128,17 @@ public class SearchBuilderLoadIncludesParameters<T extends IResourcePersistentId
 
 	public void setSearchIdOrDescription(String theSearchIdOrDescription) {
 		mySearchIdOrDescription = theSearchIdOrDescription;
+	}
+
+	public RequestPartitionId getRequestPartitionId() {
+		return myRequestPartitionId;
+	}
+
+	/**
+	 * The partition the search was made in. If not set, the partition the search builder was initialized with is used.
+	 */
+	public void setRequestPartitionId(RequestPartitionId theRequestPartitionId) {
+		myRequestPartitionId = theRequestPartitionId;
 	}
 
 	public RequestDetails getRequestDetails() {

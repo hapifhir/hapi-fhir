@@ -864,6 +864,7 @@ public abstract class BaseCacheAwareJpaSearchBundleProvider implements IBundlePr
 		parameters.setLastUpdated(mySearchEntity.getLastUpdated());
 		parameters.setSearchIdOrDescription(mySearchEntity.getUuid());
 		parameters.setRequestDetails(myRequestDetails);
+		parameters.setRequestPartitionId(myRequestPartitionId);
 		parameters.setMaxCount(theMaxIncludes);
 		return parameters;
 	}

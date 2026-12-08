@@ -36,6 +36,7 @@ import ca.uhn.fhir.jpa.model.entity.SearchParamPresentEntity;
 import ca.uhn.fhir.jpa.model.util.JpaConstants;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import ca.uhn.fhir.jpa.util.SqlQuery;
+import ca.uhn.fhir.model.api.Include;
 import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.server.IBundleProvider;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
@@ -69,6 +70,8 @@ import org.hl7.fhir.r4.model.CodeSystem;
 import org.hl7.fhir.r4.model.DateTimeType;
 import org.hl7.fhir.r4.model.Enumerations;
 import org.hl7.fhir.r4.model.IdType;
+import org.hl7.fhir.r4.model.Measure;
+import org.hl7.fhir.r4.model.MeasureReport;
 import org.hl7.fhir.r4.model.Meta;
 import org.hl7.fhir.r4.model.Observation;
 import org.hl7.fhir.r4.model.Organization;
@@ -124,6 +127,7 @@ import static org.mockito.Mockito.verify;
 @SuppressWarnings({"unchecked", "ConstantConditions", "SqlNoDataSourceInspection"})
 class PartitioningSqlR4Test extends BasePartitioningR4Test {
 	private static final Logger ourLog = LoggerFactory.getLogger(PartitioningSqlR4Test.class);
+	private static final String CANONICAL_MEASURE_URL = "http://example.org/Measure/canonical-include";
 
 	@Autowired
 	private IJobCoordinator myJobCoordinator;
@@ -4135,6 +4139,120 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 		} finally {
 			myInterceptorRegistry.unregisterInterceptor(interceptor);
 		}
+	}
+
+	@ParameterizedTest
+	@CsvSource(nullValues = "null", value = {"null", "-1"})
+	void testSearch_RevIncludeCanonical_NotAllowed_ReturnsOnlyRequestAndDefaultPartitions(Integer theDefaultPartitionId) {
+		myPartitionSettings.setDefaultPartitionId(theDefaultPartitionId);
+		IIdType measureId = createMeasureInPartition(myPartitionId, CANONICAL_MEASURE_URL);
+		IIdType reportInRequestPartition = createMeasureReportInPartition(myPartitionId, CANONICAL_MEASURE_URL);
+		IIdType reportInDefaultPartition = createMeasureReportInPartition(null, CANONICAL_MEASURE_URL);
+		createMeasureReportInPartition(myPartitionId2, CANONICAL_MEASURE_URL);
+		myPartitionInterceptor.addTypeToPartitionId("*", fromPartitionId(myPartitionId));
+
+		SearchParameterMap map = SearchParameterMap.newSynchronous();
+		map.addRevInclude(new Include("MeasureReport:measure"));
+		IBundleProvider outcome = myDaoRegistry.getResourceDao(Measure.class).search(map, mySrd);
+
+		assertThat(toUnqualifiedVersionlessIds(outcome))
+			.containsExactlyInAnyOrder(measureId, reportInRequestPartition, reportInDefaultPartition);
+	}
+
+	@ParameterizedTest
+	@CsvSource(nullValues = "null", value = {"null", "-1"})
+	void testSearch_IncludeCanonical_NotAllowed_ReturnsOnlyRequestAndDefaultPartitions(Integer theDefaultPartitionId) {
+		myPartitionSettings.setDefaultPartitionId(theDefaultPartitionId);
+		IIdType reportId = createMeasureReportInPartition(myPartitionId, CANONICAL_MEASURE_URL);
+		IIdType measureInRequestPartition = createMeasureInPartition(myPartitionId, CANONICAL_MEASURE_URL);
+		IIdType measureInDefaultPartition = createMeasureInPartition(null, CANONICAL_MEASURE_URL);
+		createMeasureInPartition(myPartitionId2, CANONICAL_MEASURE_URL);
+		myPartitionInterceptor.addTypeToPartitionId("*", fromPartitionId(myPartitionId));
+
+		SearchParameterMap map = SearchParameterMap.newSynchronous();
+		map.addInclude(new Include("MeasureReport:measure"));
+		IBundleProvider outcome = myDaoRegistry.getResourceDao(MeasureReport.class).search(map, mySrd);
+
+		assertThat(toUnqualifiedVersionlessIds(outcome))
+			.containsExactlyInAnyOrder(reportId, measureInRequestPartition, measureInDefaultPartition);
+	}
+
+	@ParameterizedTest
+	@CsvSource(nullValues = "null", value = {"null", "-1"})
+	void testSearch_IncludeAllCanonical_NotAllowed_ReturnsOnlyRequestAndDefaultPartitions(Integer theDefaultPartitionId) {
+		myPartitionSettings.setDefaultPartitionId(theDefaultPartitionId);
+		IIdType reportId = createMeasureReportInPartition(myPartitionId, CANONICAL_MEASURE_URL);
+		IIdType measureInRequestPartition = createMeasureInPartition(myPartitionId, CANONICAL_MEASURE_URL);
+		IIdType measureInDefaultPartition = createMeasureInPartition(null, CANONICAL_MEASURE_URL);
+		createMeasureInPartition(myPartitionId2, CANONICAL_MEASURE_URL);
+		myPartitionInterceptor.addTypeToPartitionId("*", fromPartitionId(myPartitionId));
+
+		SearchParameterMap map = SearchParameterMap.newSynchronous();
+		map.addInclude(new Include("*"));
+		IBundleProvider outcome = myDaoRegistry.getResourceDao(MeasureReport.class).search(map, mySrd);
+
+		assertThat(toUnqualifiedVersionlessIds(outcome))
+			.containsExactlyInAnyOrder(reportId, measureInRequestPartition, measureInDefaultPartition);
+	}
+
+	@Test
+	void testSearch_RevIncludeCanonical_NotAllowed_SecondPageReturnsOnlyRequestAndDefaultPartitions() {
+		createMeasureInPartition(myPartitionId, CANONICAL_MEASURE_URL);
+		createMeasureInPartition(myPartitionId, CANONICAL_MEASURE_URL);
+		IIdType reportInRequestPartition = createMeasureReportInPartition(myPartitionId, CANONICAL_MEASURE_URL);
+		IIdType reportInOtherPartition = createMeasureReportInPartition(myPartitionId2, CANONICAL_MEASURE_URL);
+		myPartitionInterceptor.addTypeToPartitionId("*", fromPartitionId(myPartitionId));
+
+		SearchParameterMap map = new SearchParameterMap();
+		map.setCount(1);
+		map.addRevInclude(new Include("MeasureReport:measure"));
+		IBundleProvider firstPage = myDaoRegistry.getResourceDao(Measure.class).search(map, mySrd);
+		assertThat(toUnqualifiedVersionlessIds(firstPage.getResources(0, 1)))
+			.contains(reportInRequestPartition)
+			.doesNotContain(reportInOtherPartition);
+
+		addNextTargetPartitionsForRead(myPartitionId);
+		IBundleProvider secondPage = myPagingProvider.retrieveResultList(mySrd, firstPage.getUuid());
+		assertThat(toUnqualifiedVersionlessIds(secondPage.getResources(1, 2)))
+			.contains(reportInRequestPartition)
+			.doesNotContain(reportInOtherPartition);
+	}
+
+	@Test
+	void testSearch_RevIncludeCanonical_AllowedUnqualified_ReturnsAllPartitions() {
+		myPartitionSettings.setAllowReferencesAcrossPartitions(PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
+		IIdType measureId = createMeasureInPartition(myPartitionId, CANONICAL_MEASURE_URL);
+		IIdType reportInRequestPartition = createMeasureReportInPartition(myPartitionId, CANONICAL_MEASURE_URL);
+		IIdType reportInOtherPartition = createMeasureReportInPartition(myPartitionId2, CANONICAL_MEASURE_URL);
+		myPartitionInterceptor.addTypeToPartitionId("*", fromPartitionId(myPartitionId));
+
+		SearchParameterMap map = SearchParameterMap.newSynchronous();
+		map.addRevInclude(new Include("MeasureReport:measure"));
+		IBundleProvider outcome = myDaoRegistry.getResourceDao(Measure.class).search(map, mySrd);
+
+		assertThat(toUnqualifiedVersionlessIds(outcome))
+			.containsExactlyInAnyOrder(measureId, reportInRequestPartition, reportInOtherPartition);
+	}
+
+	private IIdType createMeasureInPartition(Integer thePartitionId, String theUrl) {
+		addNextTargetPartitionForCreate(toCreatePartition(thePartitionId));
+		Measure measure = new Measure();
+		measure.setUrl(theUrl);
+		measure.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		return myDaoRegistry.getResourceDao(Measure.class).create(measure, mySrd).getId().toUnqualifiedVersionless();
+	}
+
+	private IIdType createMeasureReportInPartition(Integer thePartitionId, String theMeasureUrl) {
+		addNextTargetPartitionForCreate(toCreatePartition(thePartitionId));
+		MeasureReport report = new MeasureReport();
+		report.setMeasure(theMeasureUrl);
+		report.setStatus(MeasureReport.MeasureReportStatus.COMPLETE);
+		report.setType(MeasureReport.MeasureReportType.INDIVIDUAL);
+		return myDaoRegistry.getResourceDao(MeasureReport.class).create(report, mySrd).getId().toUnqualifiedVersionless();
+	}
+
+	private RequestPartitionId toCreatePartition(Integer thePartitionId) {
+		return thePartitionId != null ? fromPartitionId(thePartitionId) : defaultPartition(myPartitionSettings);
 	}
 
 }

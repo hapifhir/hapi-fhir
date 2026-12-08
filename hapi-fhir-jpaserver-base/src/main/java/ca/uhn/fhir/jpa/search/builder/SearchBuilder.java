@@ -47,6 +47,7 @@ import ca.uhn.fhir.jpa.dao.data.ITagDefinitionDao;
 import ca.uhn.fhir.jpa.dao.search.ResourceNotFoundInIndexException;
 import ca.uhn.fhir.jpa.interceptor.JpaPreResourceAccessDetails;
 import ca.uhn.fhir.jpa.model.config.PartitionSettings;
+import ca.uhn.fhir.jpa.model.config.PartitionSettings.CrossPartitionReferenceMode;
 import ca.uhn.fhir.jpa.model.cross.IResourceLookup;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.model.entity.BaseResourceIndexedSearchParam;
@@ -63,6 +64,7 @@ import ca.uhn.fhir.jpa.search.SearchConstants;
 import ca.uhn.fhir.jpa.search.builder.models.EmptyResultsIterator;
 import ca.uhn.fhir.jpa.search.builder.models.ResolvedSearchQueryExecutor;
 import ca.uhn.fhir.jpa.search.builder.models.SearchQueryProperties;
+import ca.uhn.fhir.jpa.search.builder.predicate.BaseJoiningPredicateBuilder;
 import ca.uhn.fhir.jpa.search.builder.predicate.ResourceLinkPredicateBuilder;
 import ca.uhn.fhir.jpa.search.builder.predicate.ResourceTablePredicateBuilder;
 import ca.uhn.fhir.jpa.search.builder.sql.GeneratedSql;
@@ -1800,6 +1802,10 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 		if (!reverseMode && myStorageSettings.isRespectVersionsForSearchIncludes()) {
 			findVersionFieldName = MY_TARGET_RESOURCE_VERSION;
 		}
+		RequestPartitionId requestPartitionId = theParameters.getRequestPartitionId() != null
+				? theParameters.getRequestPartitionId()
+				: myRequestPartitionId;
+		Set<Integer> canonicalTargetPartitionIds = getCanonicalIncludePartitionIds(requestPartitionId);
 
 		List<JpaPid> nextRoundMatches = new ArrayList<>(matches);
 		HashSet<JpaPid> allAdded = new HashSet<>();
@@ -1849,6 +1855,7 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 							maxCount,
 							desiredResourceTypes,
 							pidsToInclude,
+							canonicalTargetPartitionIds,
 							request);
 				} else {
 					loadIncludesMatchSpecific(
@@ -1863,6 +1870,7 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 							entityManager,
 							maxCount,
 							pidsToInclude,
+							canonicalTargetPartitionIds,
 							request);
 				}
 			}
@@ -1953,6 +1961,7 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 			EntityManager entityManager,
 			Integer maxCount,
 			HashSet<JpaPid> pidsToInclude,
+			@Nullable Set<Integer> theCanonicalTargetPartitionIds,
 			RequestDetails theRequest) {
 		List<String> paths;
 
@@ -2045,8 +2054,13 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 			}
 
 			// Case 2:
-			Pair<String, Map<String, Object>> canonicalQuery =
-					buildCanonicalUrlQuery(findVersionFieldName, targetResourceTypes, reverseMode, theRequest, param);
+			Pair<String, Map<String, Object>> canonicalQuery = buildCanonicalUrlQuery(
+					findVersionFieldName,
+					targetResourceTypes,
+					reverseMode,
+					theRequest,
+					param,
+					theCanonicalTargetPartitionIds);
 
 			String sql = localReferenceQuery.toString();
 			if (canonicalQuery != null) {
@@ -2131,6 +2145,7 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 			Integer maxCount,
 			List<String> desiredResourceTypes,
 			HashSet<JpaPid> pidsToInclude,
+			@Nullable Set<Integer> theCanonicalTargetPartitionIds,
 			RequestDetails request) {
 
 		record IncludesRecord(
@@ -2258,7 +2273,13 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 			}
 
 			if (canonicalUrls != null) {
-				loadCanonicalUrls(request, canonicalUrls, entityManager, pidsToInclude, reverseMode);
+				loadCanonicalUrls(
+						request,
+						canonicalUrls,
+						entityManager,
+						pidsToInclude,
+						reverseMode,
+						theCanonicalTargetPartitionIds);
 			}
 		}
 	}
@@ -2268,7 +2289,8 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 			Set<String> theCanonicalUrls,
 			EntityManager theEntityManager,
 			HashSet<JpaPid> thePidsToInclude,
-			boolean theReverse) {
+			boolean theReverse,
+			@Nullable Set<Integer> theCanonicalTargetPartitionIds) {
 		StringBuilder sqlBuilder;
 		CanonicalUrlTargets canonicalUrlTargets =
 				calculateIndexUriIdentityHashesForResourceTypes(theRequestDetails, null, theReverse);
@@ -2293,6 +2315,13 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 		sqlBuilder.append("FROM ResourceIndexedSearchParamUri i ");
 		sqlBuilder.append("WHERE i.myHashIdentity IN (:hash_identity) ");
 		sqlBuilder.append("AND i.myUri IN (:uris)");
+		Map<String, Object> partitionParams = new HashMap<>();
+		if (theCanonicalTargetPartitionIds != null) {
+			sqlBuilder
+					.append(" AND ")
+					.append(toPartitionIdInClause(
+							"i.myPartitionIdValue", theCanonicalTargetPartitionIds, partitionParams));
+		}
 
 		String canonicalResSql = sqlBuilder.toString();
 
@@ -2300,6 +2329,7 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 			TypedQuery<Object[]> canonicalResIdQuery = theEntityManager.createQuery(canonicalResSql, Object[].class);
 			canonicalResIdQuery.setParameter("hash_identity", canonicalUrlTargets.hashIdentityValues);
 			canonicalResIdQuery.setParameter("uris", nextCanonicalUrlList);
+			partitionParams.forEach(canonicalResIdQuery::setParameter);
 			List<Object[]> results = canonicalResIdQuery.getResultList();
 			for (var next : results) {
 				if (next != null) {
@@ -2357,7 +2387,8 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 			Set<String> theTargetResourceTypes,
 			boolean theReverse,
 			RequestDetails theRequest,
-			RuntimeSearchParam theParam) {
+			RuntimeSearchParam theParam,
+			@Nullable Set<Integer> theCanonicalTargetPartitionIds) {
 
 		String[] searchParameterPaths = SearchParameterUtil.splitSearchParameterExpressions(theParam.getPath());
 
@@ -2429,6 +2460,14 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 			canonicalUrlQuery.append(" = :search_partition_id");
 			canonicalUrlQuery.append(" AND");
 		}
+		if (theCanonicalTargetPartitionIds != null) {
+			String targetPartitionColumn = theReverse ? "r.partition_id" : "rUri.partition_id";
+			canonicalUrlQuery
+					.append(' ')
+					.append(toPartitionIdInClause(
+							targetPartitionColumn, theCanonicalTargetPartitionIds, canonicalUriQueryParams))
+					.append(" AND");
+		}
 		if (theReverse) {
 			canonicalUrlQuery.append(" rUri.res_id");
 		} else {
@@ -2437,6 +2476,43 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 		canonicalUrlQuery.append(" IN (:target_pids)");
 
 		return Pair.of(canonicalUrlQuery.toString(), canonicalUriQueryParams);
+	}
+
+	/**
+	 * Canonical references are matched to their targets by URL when a search runs, so unlike local
+	 * references they are never confined to a partition when written. When cross-partition references
+	 * are not allowed, canonical includes are limited to the request partitions and the default partition.
+	 *
+	 * @return the partition IDs canonical include targets must belong to, or <code>null</code> if they are not limited
+	 */
+	@Nullable
+	private Set<Integer> getCanonicalIncludePartitionIds(@Nullable RequestPartitionId theRequestPartitionId) {
+		if (!myPartitionSettings.isPartitioningEnabled()
+				|| myPartitionSettings.isDatabasePartitionMode()
+				|| myPartitionSettings.getAllowReferencesAcrossPartitions() != CrossPartitionReferenceMode.NOT_ALLOWED
+				|| theRequestPartitionId == null
+				|| theRequestPartitionId.isAllPartitions()) {
+			return null;
+		}
+		Set<Integer> retVal = new HashSet<>(BaseJoiningPredicateBuilder.replaceDefaultPartitionIdIfNonNull(
+				myPartitionSettings, theRequestPartitionId.getPartitionIds()));
+		retVal.add(myPartitionSettings.getDefaultPartitionId());
+		return retVal;
+	}
+
+	private static String toPartitionIdInClause(
+			String theColumn, Set<Integer> thePartitionIds, Map<String, Object> theQueryParams) {
+		List<Integer> nonNullPartitionIds =
+				thePartitionIds.stream().filter(Objects::nonNull).toList();
+		List<String> conditions = new ArrayList<>(2);
+		if (!nonNullPartitionIds.isEmpty()) {
+			conditions.add(theColumn + " IN (:canonical_target_partition_ids)");
+			theQueryParams.put("canonical_target_partition_ids", nonNullPartitionIds);
+		}
+		if (thePartitionIds.contains(null)) {
+			conditions.add(theColumn + " IS NULL");
+		}
+		return "(" + String.join(" OR ", conditions) + ")";
 	}
 
 	@Nonnull
