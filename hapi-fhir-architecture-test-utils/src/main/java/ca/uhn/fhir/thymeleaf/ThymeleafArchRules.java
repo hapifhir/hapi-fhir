@@ -33,10 +33,8 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 public final class ThymeleafArchRules {
 
 	/**
-	 * The {@link IElementTagStructureHandler} methods that take the content to insert and then
-	 * {@code boolean processable}, each as its name and JVM descriptor, such as
-	 * {@code replaceWith(Ljava/lang/CharSequence;Z)V}. {@link Class#getMethod} throws if Thymeleaf changes one of
-	 * these signatures, so every test that uses the rule errors out instead of silently checking nothing.
+	 * Name plus JVM descriptor, which is how bytecode identifies a call's target. Looked up by reflection so a
+	 * Thymeleaf signature change fails loudly instead of silently matching nothing.
 	 */
 	private static final Set<String> METHODS_WITH_PROCESSABLE_FLAG = Set.of(
 			nameAndDescriptor("replaceWith", CharSequence.class),
@@ -46,9 +44,8 @@ public final class ThymeleafArchRules {
 			nameAndDescriptor("insertImmediatelyAfter", IModel.class));
 
 	/**
-	 * Every call to a method in {@link #METHODS_WITH_PROCESSABLE_FLAG} must pass the constant {@code false} as
-	 * {@code processable}. ArchUnit records which methods a class calls but not the arguments, so the rule reads
-	 * the bytecode of each class that calls the handler to see what it passes.
+	 * Checks that calls to any of METHODS_WITH_PROCESSABLE_FLAG pass in false to the "processable" parameter so that
+	 * expression evaluation is disabled. This prevents code execution when thymeleaf renders elements.
 	 */
 	public static final ArchRule CONTENT_IS_NEVER_INSERTED_AS_PROCESSABLE = classes()
 			.should(passFalseAsProcessableFlag())
@@ -58,8 +55,7 @@ public final class ThymeleafArchRules {
 	private ThymeleafArchRules() {}
 
 	/**
-	 * Adds {@code boolean processable} as the last parameter itself, because {@link #lastArgumentIsLiteralFalse}
-	 * relies on it being last.
+	 * Constructs JVM descriptor from known method names and parameters
 	 */
 	private static String nameAndDescriptor(String theName, Class<?> theContentType) {
 		try {
@@ -77,8 +73,7 @@ public final class ThymeleafArchRules {
 		return new ArchCondition<>("pass only a literal false as the processable flag of IElementTagStructureHandler") {
 			@Override
 			public void check(JavaClass theClass, ConditionEvents theEvents) {
-				// ArchUnit already holds every class's calls in memory, so only the few classes that call
-				// IElementTagStructureHandler have their bytecode read
+				// Reading bytecode is slow, so only read classes that call the IElementTagStructureHandler
 				boolean callsTagStructureHandler = theClass.getMethodCallsFromSelf().stream()
 						.anyMatch(call -> call.getTargetOwner().isEquivalentTo(IElementTagStructureHandler.class));
 				if (callsTagStructureHandler) {
@@ -91,7 +86,8 @@ public final class ThymeleafArchRules {
 	private static void reportCallsNotPassingFalse(JavaClass theClass, ConditionEvents theEvents) {
 		ClassNode classNode = readClassNode(theClass);
 		for (MethodNode method : classNode.methods) {
-			// A line number marker comes before the instructions of its source line, so this is the call's line
+			// Bytecode doesn't store a line number on each instruction. It puts a marker where each source line
+			// starts, so remember the last marker seen to know which line a call is on
 			int line = -1;
 			for (AbstractInsnNode instruction : method.instructions) {
 				if (instruction instanceof LineNumberNode lineNumber) {
@@ -107,24 +103,16 @@ public final class ThymeleafArchRules {
 		}
 	}
 
-	/**
-	 * In bytecode, each call instruction records the declared type it is called on, the method name and the
-	 * descriptor. Processors receive the handler as {@link IElementTagStructureHandler}, so their calls record that
-	 * interface.
-	 */
+	/** Check for the {@link IElementTagStructureHandler} class and calls to known methods via their JVM descriptor */
 	private static boolean isCallToMethodWithProcessableFlag(MethodInsnNode theCall) {
 		return theCall.owner.equals(Type.getInternalName(IElementTagStructureHandler.class))
 				&& METHODS_WITH_PROCESSABLE_FLAG.contains(theCall.name + theCall.desc);
 	}
 
-	/**
-	 * Java pushes a call's arguments in order, so the instruction just before the call pushes the last argument,
-	 * which is {@code processable} for every method in {@link #METHODS_WITH_PROCESSABLE_FLAG}. A literal {@code false}
-	 * compiles to {@code iconst_0}. Anything else, such as {@code true}, a variable or a method call, fails the rule.
-	 */
+	/** The last argument is pushed just before the call, and a literal {@code false} compiles to {@code iconst_0}. */
 	private static boolean lastArgumentIsLiteralFalse(MethodInsnNode theCall) {
 		AbstractInsnNode previous = theCall.getPrevious();
-		// Labels, line numbers and frames are markers, not instructions, and have an opcode of -1
+		// Skip markers such as labels and line numbers, which have an opcode of -1
 		while (previous != null && previous.getOpcode() < 0) {
 			previous = previous.getPrevious();
 		}
