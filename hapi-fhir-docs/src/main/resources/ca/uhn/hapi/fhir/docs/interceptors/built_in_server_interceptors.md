@@ -176,7 +176,13 @@ The following example shows how to register this interceptor within a HAPI FHIR 
 
 When performing searches combining a chained identifier search parameter with at least one other parameter (e.g. `Observation?category=vital-signs&subject.identifier=http://foo|123`) the resulting SQL can be difficult for the RDBMS query planner to evaluate efficiently due to the complexity of the query.
 
-This interceptor splits the search into two phases: The first phase resolves the target of the 
+This interceptor splits the search into two phases: the first phase resolves the target of the chained identifier (e.g. the Patient with identifier `http://foo|123`), and the second performs the search with a direct reference to it instead (e.g. `Observation?category=vital-signs&subject=Patient/123`).
+
+In [database partition mode](/docs/server_jpa_partitioning/db_partition_mode.html), a search whose only parameter is a chained identifier (e.g. `PractitionerRole?practitioner.identifier=http://foo|123`) is pre-resolved too, because on a sharded database the chain's join runs across shards. This includes the match URLs of conditional operations.
+
+The identifier is looked up against the target type of the reference. When the reference can point to a few types and none of them is Patient (e.g. `Observation?based-on.identifier=...`), each type is looked up. When Patient is one of a few possible types, only Patient is looked up, and if no Patient matches, the chain is left for the database to resolve so that other types can still match.
+
+If the lookup checked every type the reference can point to and found nothing, the search can't match anything, so it returns an empty result without querying the database.
 
 * [PreResolveChainedSearchesInterceptor JavaDoc](/apidocs/hapi-fhir-jpaserver-base/ca/uhn/fhir/jpa/interceptor/PreResolveChainedSearchesInterceptor.html)
 * [PreResolveChainedSearchesInterceptor Source](https://github.com/hapifhir/hapi-fhir/blob/master/hapi-fhir-jpaserver-base/src/main/java/ca/uhn/fhir/jpa/interceptor/PreResolveChainedSearchesInterceptor.java)

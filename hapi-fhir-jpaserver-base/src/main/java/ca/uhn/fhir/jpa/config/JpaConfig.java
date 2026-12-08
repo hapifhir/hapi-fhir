@@ -362,9 +362,16 @@ public class JpaConfig {
 			FhirContext theContext,
 			ISearchParamRegistry theSearchParamRegistry,
 			DaoRegistry theDaoRegistry,
-			IInterceptorService theInterceptorService) {
+			IInterceptorService theInterceptorService,
+			PartitionSettings thePartitionSettings,
+			JpaStorageSettings theStorageSettings) {
 		return new PreResolveChainedSearchesInterceptor(
-				theContext, theInterceptorService, theSearchParamRegistry, theDaoRegistry);
+				theContext,
+				theInterceptorService,
+				theSearchParamRegistry,
+				theDaoRegistry,
+				thePartitionSettings,
+				theStorageSettings);
 	}
 
 	@Lazy

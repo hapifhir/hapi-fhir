@@ -37,6 +37,7 @@ import ca.uhn.fhir.rest.param.DateParam;
 import ca.uhn.fhir.rest.param.DateRangeParam;
 import ca.uhn.fhir.rest.param.ParamPrefixEnum;
 import ca.uhn.fhir.rest.param.QuantityParam;
+import ca.uhn.fhir.rest.param.TokenParam;
 import ca.uhn.fhir.rest.param.TokenParamModifier;
 import ca.uhn.fhir.util.UrlUtil;
 import com.fasterxml.jackson.annotation.JsonIgnore;
@@ -73,6 +74,12 @@ import static org.apache.commons.lang3.StringUtils.isNotBlank;
 public class SearchParameterMap implements Serializable, IRepository.IRepositoryRestQueryContributor {
 	public static final Integer INTEGER_0 = 0;
 	private static final org.slf4j.Logger ourLog = org.slf4j.LoggerFactory.getLogger(SearchParameterMap.class);
+
+	/**
+	 * A special meta parameter to set to queries or on SearchParameterMap to
+	 * indicate that no query should be done and an empty result should be returned.
+	 */
+	public static final String RETURN_NOTHING_PARAM = "_returnNothing";
 
 	@Serial
 	private static final long serialVersionUID = 1L;
@@ -858,6 +865,25 @@ public class SearchParameterMap implements Serializable, IRepository.IRepository
 
 	public int size() {
 		return mySearchParameterMap.size();
+	}
+
+	/**
+	 * Whether the search should be short-circuited to return nothing.
+	 */
+	public boolean isReturnNothing() {
+		return mySearchParameterMap.containsKey(RETURN_NOTHING_PARAM);
+	}
+
+	/**
+	 * Set the search to return nothing.
+	 *
+	 * Setting this will short-circuit the search so that the submitted query will not
+	 * be executed but instead skipped entirely and an empty result set will be returned.
+	 */
+	public void setReturnNothing() {
+		if (!isReturnNothing()) {
+			getOrCreate(RETURN_NOTHING_PARAM).add(List.of(new TokenParam("true")));
+		}
 	}
 
 	public SearchContainedModeEnum getSearchContainedMode() {
