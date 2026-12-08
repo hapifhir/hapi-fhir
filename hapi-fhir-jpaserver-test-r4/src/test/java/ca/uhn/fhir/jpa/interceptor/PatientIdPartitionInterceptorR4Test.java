@@ -103,6 +103,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -1235,6 +1236,33 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 
 		assertResourceIsInPartition(
 			PatientIdPartitionInterceptor.defaultPartitionAlgorithm(patientId.getIdPart()), patientId);
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void testTransaction_createPatientWithPreAssignedServerId_uuidStrategy_keepsPreAssignedId(boolean theConditionalCreate) {
+		// Setup
+		myStorageSettings.setResourceServerIdStrategy(JpaStorageSettings.IdStrategyEnum.UUID);
+
+		IdType preAssignedId = new IdType("Patient", UUID.randomUUID().toString());
+		Patient patient = new Patient();
+		patient.setId(preAssignedId);
+		patient.setUserData(JpaConstants.RESOURCE_ID_SERVER_ASSIGNED_VALUE, preAssignedId.getIdPart());
+
+		String patientFullUrl = IdType.newRandomUuid().getValue();
+		BundleBuilder bb = new BundleBuilder(myFhirContext);
+		BundleBuilder.CreateBuilder createPatient = bb.addTransactionCreateEntry(patient, patientFullUrl);
+		if (theConditionalCreate) {
+			createPatient.conditional("Patient?_id=" + preAssignedId.getValue());
+		}
+
+		// Test
+		Bundle response = mySystemDao.transaction(mySrd, bb.getBundleTyped());
+
+		// Verify
+		String patientLocation = response.getEntry().get(0).getResponse().getLocation();
+		IdType patientId = new IdType(patientLocation);
+		assertThat(patientId.getIdPart()).isEqualTo(preAssignedId.getIdPart());
 	}
 
 	@Test
