@@ -541,7 +541,8 @@ abstract class TestDefinitions implements ITestDataBuilder {
 	}
 
 	/**
-	 * In database partition mode, the subquery for pre-expanded ValueSets must also match on {@literal PARTITION_ID}.
+	 * In database partition mode, the subquery that finds the ValueSets including a stored CodeSystem through the
+	 * search index must also match on {@literal PARTITION_ID}.
 	 */
 	@Test
 	void testCreate_CodeSystem_matchesValueSetSearchIndexOnPartition() {
