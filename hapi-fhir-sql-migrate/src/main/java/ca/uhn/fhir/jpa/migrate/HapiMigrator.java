@@ -40,6 +40,7 @@ import org.slf4j.LoggerFactory;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -132,11 +133,15 @@ public class HapiMigrator {
 	 * added to their version after its release and run, and heavyweight migrations, which stay pending as after any
 	 * other migration run. Then the later migrations run.
 	 * <p>
-	 * Migrations that the migration table already records are left as they are, except entries of this migrator's
-	 * migrations that were recorded without being executed, as a dry run of HAPI FHIR 8.4.0 to 9.0.x did; these are
-	 * replaced. This is only needed once: the migration fails if the migration table already records the creation of
-	 * the schema, if no existing schema is found, or if the migration tasks don't have exactly one schema
-	 * initialization task that creates a schema.
+	 * Migrations that the migration table already records are left as they are, with two exceptions. Entries of this
+	 * migrator's migrations that were recorded without being executed, as a dry run of HAPI FHIR 8.4.0 to 9.0.x did,
+	 * are replaced. If a migration run of HAPI FHIR 8.4.0 to 9.0.x recorded the migrations of the existing schema as
+	 * applied without executing them, this migrator's entries from that run on are replaced, including those of later
+	 * runs, so that all migrations after the baseline version run in order, as for a schema without migration history.
+	 * <p>
+	 * This is only needed once. Apart from the second exception, the migration fails if the migration table already
+	 * records the creation of the schema. It also fails if no existing schema is found, or if the migration tasks
+	 * don't have exactly one schema initialization task that creates a schema.
 	 *
 	 * @param theBaselineVersion the baseline version, or {@literal null} for none
 	 */
@@ -150,9 +155,11 @@ public class HapiMigrator {
 	 * executed, except those flagged with {@link TaskFlagEnum#RUN_DURING_SCHEMA_INITIALIZATION}, which complement the
 	 * DDL script and run. Without this setting, such a schema requires a baseline version.
 	 * <p>
-	 * This also applies if the migration table records that the schema initialization failed in an earlier run. It
-	 * has no effect if the migration table records the creation of the schema, if no schema exists, or if a
-	 * baseline version is set. Unlike a baseline version, it can therefore stay set, e.g. for a server that migrates at startup
+	 * This also applies if the migration table records that the schema initialization failed in an earlier run, and it
+	 * hides the warning about a migration run in which HAPI FHIR 8.4.0 to 9.0.x recorded all migrations as applied
+	 * without executing them, which is correct for a schema created from the DDL script of that version. Apart from
+	 * that, this has no effect if the migration table records the creation of the schema, if no schema exists, or if
+	 * a baseline version is set. Unlike a baseline version, it can therefore stay set, e.g. for a server that migrates at startup
 	 * and whose schema is always created from the DDL script.
 	 *
 	 * @param theExistingSchemaFromCurrentDdl whether an existing schema whose creation the migration table does not
@@ -312,8 +319,32 @@ public class HapiMigrator {
 		// The migration history only tells which migrations the schema contains if it records how the schema was
 		// created. This is missing if the migration table is empty, or if it only contains other entries.
 		boolean schemaInitializationRecorded = theAppliedMigrationVersions.contains(rootVersion);
-		if (schemaInitializationRecorded && !baselineRequested) {
-			return theAppliedMigrationVersions;
+		List<HapiMigrationEntity> runThatSkipped = List.of();
+		if (schemaInitializationRecorded) {
+			if (!baselineRequested && myExistingSchemaFromCurrentDdl) {
+				// Such a server expects the history that a run which skipped all migrations writes
+				return theAppliedMigrationVersions;
+			}
+			runThatSkipped = findRunThatSkippedAllMigrations(rootTask);
+			if (!baselineRequested) {
+				// Listing the tables can be slow, so it is only done for such a run
+				if (!runThatSkipped.isEmpty()
+						&& hasIndicatorTable(rootTask, JdbcUtils.getTableNames(theConnectionProperties))) {
+					ourLog.warn(
+							"The migration history shows that a migration run recorded all migrations as applied "
+									+ "without executing them, because the schema already existed (installed_by {}). "
+									+ "HAPI FHIR 8.4.0 to 9.0.x did this for every existing schema, later versions only "
+									+ "with SchemaMigrator#setExistingSchemaFromCurrentDdl. It is only correct if the "
+									+ "schema was created from the DDL script of the version that ran the migration; then "
+									+ "this warning can be ignored, and a server can hide it with that setting. "
+									+ "Otherwise, e.g. if "
+									+ "hibernate.hbm2ddl.auto created the schema, migrations are missing: run the "
+									+ "migration once with --baseline-version set to the HAPI FHIR version that created "
+									+ "the schema (see the upgrade guide).",
+							runThatSkipped.get(0).getInstalledBy());
+				}
+				return theAppliedMigrationVersions;
+			}
 		}
 
 		boolean schemaExists = hasIndicatorTable(rootTask, JdbcUtils.getTableNames(theConnectionProperties));
@@ -326,7 +357,7 @@ public class HapiMigrator {
 							: "Check the database URL and schema, or remove the baseline version "
 									+ "(--baseline-version) to create a new schema."));
 		}
-		if (!schemaExists || schemaInitializationRecorded) {
+		if (!schemaExists || (schemaInitializationRecorded && runThatSkipped.isEmpty())) {
 			if (baselineRequested) {
 				throw new HapiMigrationException(Msg.code(2958)
 						+ "The migration table already records the migrations of this schema, so a baseline version "
@@ -335,16 +366,18 @@ public class HapiMigrator {
 			return theAppliedMigrationVersions;
 		}
 
-		// The schema exists, but the migration history doesn't record its creation
+		// The schema exists, but the migration history doesn't record its creation, or a run that skipped all
+		// migrations recorded it. Only a baseline gets past the checks below in the second case.
 		if (!baselineRequested && myExistingSchemaFromCurrentDdl) {
 			// As in earlier releases, also if the migration table records that the schema initialization failed
 			return theAppliedMigrationVersions;
 		}
 		List<HapiMigrationEntity> recordedMigrations = myHapiMigrationStorageSvc.fetchRecordedMigrations();
-		boolean schemaInitializationFailed = recordedMigrations.stream()
-				.anyMatch(t -> t.getVersion() != null
-						&& rootVersion.equals(MigrationVersion.fromVersion(t.getVersion()))
-						&& !Boolean.TRUE.equals(t.getSuccess()));
+		boolean schemaInitializationFailed = !schemaInitializationRecorded
+				&& recordedMigrations.stream()
+						.anyMatch(t -> t.getVersion() != null
+								&& rootVersion.equals(MigrationVersion.fromVersion(t.getVersion()))
+								&& !Boolean.TRUE.equals(t.getSuccess()));
 		if (!baselineRequested) {
 			if (schemaInitializationFailed) {
 				throw new HapiMigrationException(Msg.code(3089)
@@ -372,20 +405,29 @@ public class HapiMigrator {
 					rootTask.getMigrationVersion());
 		}
 
-		// Without the schema initialization in the history, entries of this migrator's regular migrations that were
-		// recorded without being executed come from a dry run of HAPI FHIR 8.4.0 to 9.0.x, which recorded the
-		// migrations it skipped. They are replaced like the missing history.
-		Map<MigrationVersion, BaseTask> tasksByVersion = getTasksByVersion();
-		List<HapiMigrationEntity> entriesToReplace = new ArrayList<>();
-		for (HapiMigrationEntity next : recordedMigrations) {
-			BaseTask task = next.getVersion() != null
-					? tasksByVersion.get(MigrationVersion.fromVersion(next.getVersion()))
-					: null;
-			if (task != null
-					&& Boolean.TRUE.equals(next.getSuccess())
-					&& !task.hasFlag(TaskFlagEnum.RUN_DURING_SCHEMA_INITIALIZATION)
-					&& isRecordedWithoutExecution(next)) {
-				entriesToReplace.add(next);
+		List<HapiMigrationEntity> entriesToReplace;
+		if (schemaInitializationRecorded) {
+			// The run that recorded the migrations without executing them is replaced, together with this migrator's
+			// entries of later runs. Otherwise the skipped migrations would execute after the newer migrations that
+			// those runs executed, and could undo their changes, e.g. shrink a column again. As for a schema without
+			// migration history, all migrations after the baseline version then run in order.
+			entriesToReplace = getEntriesFromRunOn(runThatSkipped, recordedMigrations);
+		} else {
+			// Without the schema initialization in the history, entries of this migrator's regular migrations that
+			// were recorded without being executed come from a dry run of HAPI FHIR 8.4.0 to 9.0.x, which recorded
+			// the migrations it skipped. They are replaced like the missing history.
+			Map<MigrationVersion, BaseTask> tasksByVersion = getTasksByVersion();
+			entriesToReplace = new ArrayList<>();
+			for (HapiMigrationEntity next : recordedMigrations) {
+				BaseTask task = next.getVersion() != null
+						? tasksByVersion.get(MigrationVersion.fromVersion(next.getVersion()))
+						: null;
+				if (task != null
+						&& Boolean.TRUE.equals(next.getSuccess())
+						&& !task.hasFlag(TaskFlagEnum.RUN_DURING_SCHEMA_INITIALIZATION)
+						&& isRecordedWithoutExecution(next)) {
+					entriesToReplace.add(next);
+				}
 			}
 		}
 		Set<MigrationVersion> recordedVersions = getSuccessfulVersions(recordedMigrations, entriesToReplace);
@@ -442,7 +484,15 @@ public class HapiMigrator {
 				baselinedTasks.forEach(myHapiMigrationStorageSvc::saveTaskAsBaselined);
 			});
 		}
-		if (!entriesToReplace.isEmpty()) {
+		if (schemaInitializationRecorded) {
+			ourLog.info(
+					"{} {} entries of the migration run that recorded the migrations without executing them "
+							+ "(installed_by {}) and of later migration runs",
+					isDryRun() ? "Dry run: would replace" : "Replaced",
+					entriesToReplace.size(),
+					// The schema initialization of that run, as the other entries aren't sorted
+					runThatSkipped.get(0).getInstalledBy());
+		} else if (!entriesToReplace.isEmpty()) {
 			ourLog.info(
 					"{} {} entries of migrations that were recorded without being executed, e.g. by a dry run",
 					isDryRun() ? "Dry run: would replace" : "Replaced",
@@ -466,6 +516,128 @@ public class HapiMigrator {
 		Set<MigrationVersion> retVal = new HashSet<>(recordedVersions);
 		for (BaseTask next : baselinedTasks) {
 			retVal.add(MigrationVersion.fromVersion(next.getMigrationVersion()));
+		}
+		return retVal;
+	}
+
+	/**
+	 * HAPI FHIR 8.4.0 up to 9.0.x marked an existing schema as initialized when it first migrated it, and recorded all
+	 * other migrations as applied without executing them. Such a migration run shows in the history: the entry of the
+	 * schema initialization has no result, because the task found the schema and did nothing, and the regular
+	 * migrations recorded after it have no result and took no time. The tasks that complement the DDL script were
+	 * executed and have a result. A dry run of these versions right before that run recorded the regular migrations
+	 * the same way, but before the schema initialization, which it didn't record.
+	 * <p>
+	 * The run ends where the entries of another version of the migrator start (installed_by), or at the first regular
+	 * migration that was executed or failed, which a later run executed whose version records the same installed_by
+	 * (a patch release can record a later version, e.g. 8.10.1 records V8_12_0 like 8.12.0). A run that executed the
+	 * migrations, as earlier versions did, therefore ends at its first regular migration, which accessed the database
+	 * and so normally has a result or took at least a millisecond, and is not reported. A schema created from the DDL
+	 * script of the
+	 * version that ran the migration leads to the same history as a run that skipped all migrations, which is correct
+	 * then; later versions only write it with existingSchemaFromCurrentDdl.
+	 *
+	 * @return the entries of such a run that belong to this migrator's tasks, including the schema initialization, or
+	 * 	an empty list
+	 */
+	private List<HapiMigrationEntity> findRunThatSkippedAllMigrations(InitializeSchemaTask theRootTask) {
+		Map<MigrationVersion, BaseTask> tasksByVersion = getTasksByVersion();
+		MigrationVersion rootVersion = MigrationVersion.fromVersion(theRootTask.getMigrationVersion());
+		List<HapiMigrationEntity> entries = new ArrayList<>(myHapiMigrationStorageSvc.fetchRecordedMigrations());
+		// e.g. the record of the table creation
+		entries.removeIf(t -> t.getVersion() == null);
+		entries.sort(Comparator.comparing(HapiMigrationEntity::getPid));
+
+		int rootIndex = -1;
+		for (int i = 0; i < entries.size() && rootIndex < 0; i++) {
+			HapiMigrationEntity next = entries.get(i);
+			if (rootVersion.equals(MigrationVersion.fromVersion(next.getVersion()))
+					&& Boolean.TRUE.equals(next.getSuccess())
+					&& next.getResult() == null) {
+				rootIndex = i;
+			}
+		}
+		if (rootIndex < 0) {
+			return List.of();
+		}
+		String installedBy = entries.get(rootIndex).getInstalledBy();
+		List<HapiMigrationEntity> retVal = new ArrayList<>();
+		retVal.add(entries.get(rootIndex));
+		int regularMigrations = 0;
+
+		// The entries of a dry run right before the run, also of another version: every run records the schema
+		// initialization first, so this migrator's entries before it were recorded by a dry run
+		for (int i = rootIndex - 1; i >= 0; i--) {
+			HapiMigrationEntity next = entries.get(i);
+			BaseTask task = tasksByVersion.get(MigrationVersion.fromVersion(next.getVersion()));
+			if (task == null) {
+				// Another migrator's entry
+				continue;
+			}
+			// A dry run executed the tasks that complement the DDL script, so it didn't record them
+			if (task.hasFlag(TaskFlagEnum.RUN_DURING_SCHEMA_INITIALIZATION)
+					|| !Boolean.TRUE.equals(next.getSuccess())
+					|| !isRecordedWithoutExecution(next)) {
+				break;
+			}
+			retVal.add(next);
+			if (!task.isHeavyweightSkippableTask()) {
+				regularMigrations++;
+			}
+		}
+
+		boolean anyResult = false;
+		for (int i = rootIndex + 1; i < entries.size(); i++) {
+			HapiMigrationEntity next = entries.get(i);
+			if (!Objects.equals(next.getInstalledBy(), installedBy)) {
+				break;
+			}
+			BaseTask task = tasksByVersion.get(MigrationVersion.fromVersion(next.getVersion()));
+			if (task == null) {
+				// Another migrator's entry
+				continue;
+			}
+			boolean recordedWithoutExecution = isRecordedWithoutExecution(next);
+			if (task.hasFlag(TaskFlagEnum.RUN_DURING_SCHEMA_INITIALIZATION)) {
+				// Such a run executed these, and recorded their result
+				retVal.add(next);
+				anyResult |= next.getResult() != null;
+				continue;
+			}
+			if (task.isHeavyweightSkippableTask()) {
+				// With heavyweight migrations enabled, such a run recorded these without executing them too.
+				// Otherwise they are pending, and an entry comes from a later run that executed them.
+				if (recordedWithoutExecution) {
+					retVal.add(next);
+				}
+				continue;
+			}
+			if (!Boolean.TRUE.equals(next.getSuccess()) || !recordedWithoutExecution) {
+				break;
+			}
+			retVal.add(next);
+			regularMigrations++;
+		}
+		// The migration table has a result column since 8.0.0. Without any result, the run is older: from 7.4.0 on, a
+		// fresh installation recorded the migrations after creating the schema like this too, which is correct.
+		return regularMigrations > 0 && anyResult ? retVal : List.of();
+	}
+
+	/**
+	 * @return this migrator's entries from the first entry of the run on, by installed_rank
+	 */
+	private List<HapiMigrationEntity> getEntriesFromRunOn(
+			List<HapiMigrationEntity> theRun, List<HapiMigrationEntity> theRecordedMigrations) {
+		int firstPid =
+				theRun.stream().mapToInt(HapiMigrationEntity::getPid).min().orElseThrow();
+		Map<MigrationVersion, BaseTask> tasksByVersion = getTasksByVersion();
+		List<HapiMigrationEntity> retVal = new ArrayList<>();
+		for (HapiMigrationEntity next : theRecordedMigrations) {
+			if (next.getVersion() != null
+					&& next.getPid() >= firstPid
+					&& tasksByVersion.containsKey(MigrationVersion.fromVersion(next.getVersion()))) {
+				retVal.add(next);
+			}
 		}
 		return retVal;
 	}
