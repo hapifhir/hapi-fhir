@@ -23,6 +23,8 @@ import ca.uhn.fhir.broker.api.IBrokerClient;
 import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.api.svc.IGoldenResourceSearchSvc;
+import ca.uhn.fhir.jpa.api.svc.IMdmClearHelperSvc;
+import ca.uhn.fhir.jpa.dao.tx.IHapiTransactionService;
 import ca.uhn.fhir.jpa.mdm.broker.MdmMessageKeySvc;
 import ca.uhn.fhir.jpa.mdm.broker.MdmMessageListener;
 import ca.uhn.fhir.jpa.mdm.broker.MdmQueueConsumerLoader;
@@ -37,11 +39,13 @@ import ca.uhn.fhir.jpa.mdm.svc.MdmLinkCreateSvcImpl;
 import ca.uhn.fhir.jpa.mdm.svc.MdmLinkQuerySvcImplSvc;
 import ca.uhn.fhir.jpa.mdm.svc.MdmLinkSvcImpl;
 import ca.uhn.fhir.jpa.mdm.svc.MdmLinkUpdaterSvcImpl;
+import ca.uhn.fhir.jpa.mdm.svc.MdmMatchClaimKeySvc;
 import ca.uhn.fhir.jpa.mdm.svc.MdmMatchFinderSvcImpl;
 import ca.uhn.fhir.jpa.mdm.svc.MdmMatchLinkSvc;
 import ca.uhn.fhir.jpa.mdm.svc.MdmModelConverterSvcImpl;
 import ca.uhn.fhir.jpa.mdm.svc.MdmResourceDaoSvcImpl;
 import ca.uhn.fhir.jpa.mdm.svc.MdmResourceFilteringSvc;
+import ca.uhn.fhir.jpa.mdm.svc.MdmSyncClearSvc;
 import ca.uhn.fhir.jpa.mdm.svc.candidate.CandidateSearcher;
 import ca.uhn.fhir.jpa.mdm.svc.candidate.FindCandidateByEidSvc;
 import ca.uhn.fhir.jpa.mdm.svc.candidate.FindCandidateByExampleSvc;
@@ -62,6 +66,7 @@ import ca.uhn.fhir.mdm.api.IMdmSettings;
 import ca.uhn.fhir.mdm.batch2.MdmBatch2Config;
 import ca.uhn.fhir.mdm.blocklist.svc.IBlockListRuleProvider;
 import ca.uhn.fhir.mdm.blocklist.svc.IBlockRuleEvaluationSvc;
+import ca.uhn.fhir.mdm.dao.IMdmLinkDao;
 import ca.uhn.fhir.mdm.dao.IMdmLinkImplFactory;
 import ca.uhn.fhir.mdm.dao.MdmLinkFactory;
 import ca.uhn.fhir.mdm.interceptor.IMdmStorageInterceptor;
@@ -73,6 +78,7 @@ import ca.uhn.fhir.mdm.svc.MdmSearchParamSvc;
 import ca.uhn.fhir.mdm.util.EIDHelper;
 import ca.uhn.fhir.mdm.util.MdmPartitionHelper;
 import ca.uhn.fhir.mdm.util.MessageHelper;
+import ca.uhn.fhir.rest.api.server.storage.IResourcePersistentId;
 import ca.uhn.fhir.validation.IResourceLoader;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -262,6 +268,17 @@ public class MdmConsumerConfig {
 	}
 
 	@Bean
+	MdmSyncClearSvc mdmSyncClearSvc(
+			IMdmSettings theMdmSettings,
+			IMdmLinkDao<?, ?> theMdmLinkDao,
+			IGoldenResourceSearchSvc theGoldenResourceSearchSvc,
+			IMdmClearHelperSvc<? extends IResourcePersistentId<?>> theMdmClearHelperSvc,
+			IHapiTransactionService theTransactionService) {
+		return new MdmSyncClearSvc(
+				theMdmSettings, theMdmLinkDao, theGoldenResourceSearchSvc, theMdmClearHelperSvc, theTransactionService);
+	}
+
+	@Bean
 	MdmPartitionHelper mdmPartitionHelper(MessageHelper theMessageHelper, IMdmSettings theMdmSettings) {
 		return new MdmPartitionHelper(theMessageHelper, theMdmSettings);
 	}
@@ -269,5 +286,10 @@ public class MdmConsumerConfig {
 	@Bean
 	public IGoldenResourceSearchSvc goldenResourceSearchSvc() {
 		return new GoldenResourceSearchSvcImpl();
+	}
+
+	@Bean
+	MdmMatchClaimKeySvc mdmMatchClaimKeySvc(EIDHelper theEIDHelper) {
+		return new MdmMatchClaimKeySvc(theEIDHelper);
 	}
 }

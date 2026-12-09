@@ -7,7 +7,7 @@
 	<groupId>ca.uhn.hapi.fhir</groupId>
 	<artifactId>hapi-fhir</artifactId>
 	<packaging>pom</packaging>
-	<version>9.1.4-SNAPSHOT</version>
+	<version>9.1.7-SNAPSHOT</version>
 
 	<name>HAPI-FHIR</name>
 	<description>An open-source implementation of the FHIR specification in Java.</description>
@@ -1164,7 +1164,7 @@
 		<ebay_cors_filter_version>1.0.1</ebay_cors_filter_version>
 		<elastic_apm_version>1.52.0</elastic_apm_version>
 		<elasticsearch_version>8.19.23</elasticsearch_version>
-		<ucum_version>1.0.9</ucum_version>
+		<ucum_version>1.0.11</ucum_version>
 		<angus_mail_version>2.0.4</angus_mail_version>
 		<ant_version>1.10.11</ant_version>
 		<aopalliance_version>1.0</aopalliance_version>
@@ -3765,6 +3765,20 @@
 					</plugin>
 				</plugins>
 			</build>
+		</profile>
+
+		<profile>
+			<id>CANARY_GITLAB_RELEASE</id>
+			<distributionManagement>
+				<repository>
+					<id>gitlab-maven</id>
+					<url>https://gitlab.com/api/v4/projects/1927185/packages/maven</url>
+				</repository>
+				<snapshotRepository>
+					<id>gitlab-maven</id>
+					<url>https://gitlab.com/api/v4/projects/1927185/packages/maven</url>
+				</snapshotRepository>
+			</distributionManagement>
 		</profile>
 	</profiles>
 </project>

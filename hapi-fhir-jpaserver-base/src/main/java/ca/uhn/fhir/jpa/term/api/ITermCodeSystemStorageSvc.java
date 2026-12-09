@@ -100,8 +100,20 @@ public interface ITermCodeSystemStorageSvc {
 			List<ValueSet> theValueSets,
 			List<org.hl7.fhir.r4.model.ConceptMap> theConceptMaps);
 
+	/**
+	 * Stores the concepts of a stored CodeSystem resource in the terminology tables when its content is complete or
+	 * not-present. It also invalidates the pre-calculated expansions of the ValueSets that use the code system (see
+	 * {@link ca.uhn.fhir.jpa.term.api.ITermValueSetStorageSvc#invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(String)}).
+	 *
+	 * @param theCodeSystem      the stored CodeSystem resource, or null when it was deleted; nothing is stored or reset
+	 *                           when it is null or has no URL
+	 * @param theResourceEntity  the entity of the stored CodeSystem resource
+	 * @param theRequestDetails  the request storing the resource; when null, the version is made current
+	 */
 	void storeNewCodeSystemVersionIfNeeded(
-			IBaseResource theCodeSystem, ResourceTable theResourceEntity, RequestDetails theRequestDetails);
+			@Nullable IBaseResource theCodeSystem,
+			@Nonnull ResourceTable theResourceEntity,
+			@Nullable RequestDetails theRequestDetails);
 
 	/**
 	 * The default implementation supports the previous signature of the method which was added RequestDetails parameter
@@ -178,19 +190,52 @@ public interface ITermCodeSystemStorageSvc {
 	 * Note that the concept parents {@link TermConcept#getParents()} are not populated by this
 	 * method. And must be explicitly populated by the caller.
 	 * </p>
+	 * <p>
+	 * Unless the version is a staging version (see
+	 * {@link #startStagingCodeSystemVersion(String, String, String)}), this also invalidates the stored ValueSet
+	 * expansions that may hold the old codes of the code system, and, once the transaction commits, the validation
+	 * caches.
+	 * </p>
 	 *
 	 * @since 8.12.0
 	 */
 	// TODO: Currently the only way to populate the getParents() is an inline step in the LOINC
 	// import job. We need to refactor that out.
-	UploadStatistics addCodeSystemConcepts(RequestDetails theRequestDetails, IBaseResource theCodeSystem);
+	UploadStatistics addCodeSystemConcepts(
+			@Nonnull RequestDetails theRequestDetails, @Nonnull IBaseResource theCodeSystem);
 
 	/**
 	 * Removes concepts from a content=not-present CodeSystem in the database.
+	 * <p>
+	 * Unless the version is a staging version, this also invalidates the stored ValueSet expansions that may hold
+	 * the old codes of the code system, and, once the transaction commits, the validation caches.
+	 * </p>
 	 *
+	 * @throws ca.uhn.fhir.rest.server.exceptions.InvalidRequestException if the code system version is not in the
+	 *                                                                    terminology tables
 	 * @since 8.2.0
 	 */
-	UploadStatistics removeCodeSystemConcepts(RequestDetails theRequestDetails, IBaseResource theCodeSystem);
+	UploadStatistics removeCodeSystemConcepts(
+			@Nonnull RequestDetails theRequestDetails, @Nonnull IBaseResource theCodeSystem);
+
+	/**
+	 * Invalidates the stored ValueSet expansions and the validation caches that may hold the old codes of a code
+	 * system (see
+	 * {@link ca.uhn.fhir.jpa.term.api.ITermValueSetStorageSvc#invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(String)}).
+	 * {@link #addCodeSystemConcepts(RequestDetails, IBaseResource)} and
+	 * {@link #removeCodeSystemConcepts(RequestDetails, IBaseResource)} already call it for a version that is not a
+	 * staging version, so callers need it only after changing which version is current, with
+	 * {@link #activateStagingCodeSystemVersion(String, String, boolean)} or
+	 * {@link #makeCodeSystemCurrent(String, String)}. If called inside a transaction, the validation caches are
+	 * cleared once it commits.
+	 * <p>
+	 * The default implementation does nothing.
+	 * </p>
+	 *
+	 * @param theCodeSystemUrl the code system URL, without a version
+	 * @since 9.2.0
+	 */
+	default void invalidateExpansionsAndCachesForCodeSystem(@Nonnull String theCodeSystemUrl) {}
 
 	/**
 	 * Takes a CodeSystemVersion that is being staged (see {@link #startStagingCodeSystemVersion(String, String, String)})

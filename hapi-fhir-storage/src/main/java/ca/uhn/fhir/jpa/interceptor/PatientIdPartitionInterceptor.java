@@ -751,8 +751,10 @@ public class PatientIdPartitionInterceptor {
 				break;
 			case EXTENDED_OPERATION_SERVER:
 				String extendedOp = theReadDetails.getExtendedOperationName();
+				// Server-level operations that act on every patient compartment, so they need all partitions
 				if (ProviderConstants.OPERATION_EXPORT.equals(extendedOp)
-						|| ProviderConstants.OPERATION_EXPORT_POLL_STATUS.equals(extendedOp)) {
+						|| ProviderConstants.OPERATION_EXPORT_POLL_STATUS.equals(extendedOp)
+						|| ProviderConstants.OPERATION_EXPUNGE.equals(extendedOp)) {
 					return provideNonPatientSpecificCompartment();
 				}
 				break;

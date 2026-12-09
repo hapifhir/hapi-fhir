@@ -30,6 +30,7 @@ import ca.uhn.fhir.mdm.api.IMdmSubmitSvc;
 import ca.uhn.fhir.mdm.api.MdmConstants;
 import ca.uhn.fhir.mdm.api.paging.MdmPageRequest;
 import ca.uhn.fhir.mdm.api.params.MdmQuerySearchParameters;
+import ca.uhn.fhir.mdm.model.MdmClearOutcome;
 import ca.uhn.fhir.mdm.model.MdmCreateOrUpdateParams;
 import ca.uhn.fhir.mdm.model.MdmMergeGoldenResourcesParams;
 import ca.uhn.fhir.mdm.model.MdmTransactionContext;
@@ -42,10 +43,13 @@ import ca.uhn.fhir.rest.annotation.Operation;
 import ca.uhn.fhir.rest.annotation.OperationParam;
 import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
+import ca.uhn.fhir.rest.server.RestfulServerUtils;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.provider.ProviderConstants;
 import ca.uhn.fhir.rest.server.servlet.ServletRequestDetails;
 import ca.uhn.fhir.util.ParametersUtil;
+import ca.uhn.fhir.util.UrlUtil;
+import com.google.common.primitives.Ints;
 import jakarta.annotation.Nonnull;
 import org.apache.commons.lang3.StringUtils;
 import org.hl7.fhir.instance.model.api.IAnyResource;
@@ -211,7 +215,12 @@ public class MdmProviderDstu3Plus extends BaseMdmProvider {
 	@Operation(
 			name = ProviderConstants.OPERATION_MDM_CLEAR,
 			returnParameters = {
-				@OperationParam(name = ProviderConstants.OPERATION_BATCH_RESPONSE_JOB_ID, typeName = "decimal")
+				@OperationParam(name = ProviderConstants.OPERATION_BATCH_RESPONSE_JOB_ID, typeName = "decimal"),
+				@OperationParam(name = ProviderConstants.OPERATION_MDM_CLEAR_OUT_PARAM_STATUS, typeName = "string"),
+				@OperationParam(
+						name = ProviderConstants.OPERATION_MDM_CLEAR_OUT_PARAM_RESOURCES_CLEARED,
+						typeName = "integer"),
+				@OperationParam(name = ProviderConstants.OPERATION_MDM_CLEAR_OUT_PARAM_MESSAGE, typeName = "string")
 			})
 	public IBaseParameters clearMdmLinks(
 			@OperationParam(
@@ -234,7 +243,63 @@ public class MdmProviderDstu3Plus extends BaseMdmProvider {
 			resourceNames.addAll(myMdmSettings.getMdmRules().getMdmTypes());
 		}
 
-		return myMdmControllerSvc.submitMdmClearJob(resourceNames, theBatchSize, theRequestDetails);
+		int waitSeconds = parsePreferWaitSeconds(theRequestDetails);
+		if (waitSeconds == 0) {
+			return myMdmControllerSvc.submitMdmClearJob(resourceNames, theBatchSize, theRequestDetails);
+		}
+
+		if (theBatchSize != null) {
+			throw new InvalidRequestException(
+					Msg.code(3099) + ProviderConstants.OPERATION_MDM_CLEAR + " does not accept "
+							+ ProviderConstants.OPERATION_MDM_BATCH_SIZE
+							+ " with a Prefer: wait header. Omit " + ProviderConstants.OPERATION_MDM_BATCH_SIZE
+							+ " to clear synchronously, or omit the Prefer header to clear with a batch job.");
+		}
+
+		MdmClearOutcome outcome =
+				myMdmControllerSvc.clearMdmLinksSynchronously(resourceNames, waitSeconds, theRequestDetails);
+		theRequestDetails
+				.getServletResponse()
+				.setStatus(
+						outcome.status() == MdmClearOutcome.Status.COMPLETED
+								? Constants.STATUS_HTTP_200_OK
+								: Constants.STATUS_HTTP_202_ACCEPTED);
+
+		IBaseParameters retVal = ParametersUtil.newInstance(myFhirContext);
+		ParametersUtil.addParameterToParametersString(
+				myFhirContext,
+				retVal,
+				ProviderConstants.OPERATION_MDM_CLEAR_OUT_PARAM_STATUS,
+				outcome.status().name());
+		if (outcome.status() == MdmClearOutcome.Status.COMPLETED) {
+			ParametersUtil.addParameterToParametersInteger(
+					myFhirContext,
+					retVal,
+					ProviderConstants.OPERATION_MDM_CLEAR_OUT_PARAM_RESOURCES_CLEARED,
+					outcome.resourcesCleared());
+		} else {
+			ParametersUtil.addParameterToParametersString(
+					myFhirContext,
+					retVal,
+					ProviderConstants.OPERATION_MDM_CLEAR_OUT_PARAM_MESSAGE,
+					"The " + ProviderConstants.OPERATION_MDM_CLEAR
+							+ " operation is still running in the background. Check server logs for completion status.");
+		}
+		return retVal;
+	}
+
+	private static int parsePreferWaitSeconds(RequestDetails theRequestDetails) {
+		String wait = RestfulServerUtils.parsePreferHeader(theRequestDetails.getHeader(Constants.HEADER_PREFER))
+				.getWait();
+		if (wait == null) {
+			return 0;
+		}
+		Integer seconds = Ints.tryParse(wait);
+		if (seconds == null || seconds < 0) {
+			throw new InvalidRequestException(Msg.code(3098) + "Invalid Prefer header wait value \""
+					+ UrlUtil.sanitizeUrlPart(wait) + "\": must be a whole number of seconds, 0 or greater");
+		}
+		return seconds;
 	}
 
 	private void validateResourceNames(List<String> theResourceNames) {
