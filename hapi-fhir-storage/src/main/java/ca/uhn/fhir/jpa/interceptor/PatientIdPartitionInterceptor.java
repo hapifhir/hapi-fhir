@@ -875,8 +875,8 @@ public class PatientIdPartitionInterceptor {
 	 * conditional update needs the minted id on its body, and a match URL the pre-fetch never attempted has an
 	 * unknowable match state here. Substitutions and minted references accumulate in the supplied maps.
 	 * <p>
-	 * NOTE: an entry whose ID an earlier interceptor assigned
-	 * ({@link JpaConstants#RESOURCE_ID_SERVER_ASSIGNED_VALUE}) keeps that ID.
+	 * NOTE: a new Patient whose create entry an earlier interceptor assigned an ID
+	 * ({@link JpaConstants#RESOURCE_ID_SERVER_ASSIGNED_VALUE}) keeps that ID instead of getting a minted one.
 	 */
 	// Created by Claude Fable 5
 	private void resolvePlaceholderPatientEntry(
@@ -889,14 +889,6 @@ public class PatientIdPartitionInterceptor {
 		ITransactionProcessorVersionAdapter<IBaseBundle, IBase> versionAdapter = thePrefetchDetails.getVersionAdapter();
 		IBaseResource resource = versionAdapter.getResource(theEntry);
 		if (resource == null || !PATIENT_STR.equals(myFhirContext.getResourceType(resource))) {
-			return;
-		}
-
-		// Keep an ID that an earlier interceptor already assigned to this Patient
-		String preAssignedIdPart = (String) resource.getUserData(JpaConstants.RESOURCE_ID_SERVER_ASSIGNED_VALUE);
-		if (preAssignedIdPart != null) {
-			IdDt preAssignedId = new IdDt(PATIENT_STR, preAssignedIdPart);
-			theIdSubstitutions.put(theFullUrl, preAssignedId.getValue());
 			return;
 		}
 
@@ -916,13 +908,16 @@ public class PatientIdPartitionInterceptor {
 		} else if ("PUT".equals(method) && url != null && url.contains("?")) {
 			matchUrl = url;
 		}
+		// Only a create keeps an ID that an earlier interceptor assigned
+		String preAssignedReference = getPreAssignedReference(resource);
+		boolean createHasPreAssignedId = "POST".equals(method) && preAssignedReference != null;
+		String newPatientReference = createHasPreAssignedId ? preAssignedReference : mintPatientReference();
 
 		if (isBlank(matchUrl)) {
 			if ("POST".equals(method)) {
 				if (serverAssignsUuids) {
-					String newReference = mintPatientReference();
-					theIdSubstitutions.put(theFullUrl, newReference);
-					stampServerAssignedId(resource, newReference);
+					theIdSubstitutions.put(theFullUrl, newPatientReference);
+					stampServerAssignedId(resource, newPatientReference);
 				}
 			} else if ("PUT".equals(method) && isNotBlank(url) && !Strings.CS.equals(theFullUrl, url)) {
 				theIdSubstitutions.put(theFullUrl, url);
@@ -950,9 +945,11 @@ public class PatientIdPartitionInterceptor {
 				// post-write duplicate validation rejects exactly as outside partition mode.
 				String conditionalUrl = MatchResourceUrlService.massageForStorage(PATIENT_STR, matchUrl);
 				String newReference =
-						theMatchUrlToMintedReference.computeIfAbsent(conditionalUrl, k -> mintPatientReference());
+						theMatchUrlToMintedReference.computeIfAbsent(conditionalUrl, k -> newPatientReference);
 				theIdSubstitutions.put(theFullUrl, newReference);
-				if ("POST".equals(method) && resolution.prefetched()) {
+				boolean staysConditionalCreate =
+						"POST".equals(method) && (resolution.prefetched() || createHasPreAssignedId);
+				if (staysConditionalCreate) {
 					// The entry stays a conditional POST with the minted id stamped as server-assigned.
 					stampServerAssignedId(resource, newReference);
 				} else {
@@ -965,6 +962,20 @@ public class PatientIdPartitionInterceptor {
 				}
 			}
 		}
+	}
+
+	/**
+	 * Returns the reference to the ID that an earlier interceptor assigned to the Patient
+	 * ({@link JpaConstants#RESOURCE_ID_SERVER_ASSIGNED_VALUE}), or null if none was assigned.
+	 */
+	@Nullable
+	private static String getPreAssignedReference(IBaseResource thePatient) {
+		String preAssignedIdPart = (String) thePatient.getUserData(JpaConstants.RESOURCE_ID_SERVER_ASSIGNED_VALUE);
+		if (preAssignedIdPart == null) {
+			return null;
+		}
+		IdDt preAssignedId = new IdDt(PATIENT_STR, preAssignedIdPart);
+		return preAssignedId.getValue();
 	}
 
 	/**
