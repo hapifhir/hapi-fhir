@@ -1,6 +1,6 @@
 ---
 type: fix
-issue: 9997
+issue: 8936
 title: "When older migrations run on a schema that a newer version already extended, e.g. through
   `hibernate.hbm2ddl.auto` after an earlier migration, the migrations of 6.6.0, 6.8.0 and 7.4.0 no longer change the
   data that the newer version wrote. The migrations that drop and re-add `HFJ_REVINFO.REVTSTMP` and `WARNING_MSG`
