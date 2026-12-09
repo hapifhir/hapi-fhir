@@ -62,6 +62,20 @@ earlier version and failed or was cancelled after the upgrade. Find and re-expan
 described in
 [ValueSets left at EXPANSION_IN_PROGRESS](/hapi-fhir/docs/server_jpa/valueset_expansion.html#valuesets-left-at-expansion-in-progress).
 
+## Expansions Missing Codes After a CodeSystem Was Stored
+
+From 8.12.0, a `ValueSet` pre-expanded while a `CodeSystem` it uses was being stored can be `EXPANDED` with codes
+missing. If a `CodeSystem` was created, updated or uploaded on 8.12.0 or later, pre-expand every `EXPANDED` ValueSet
+again:
+
+1. List them all with
+   [`$hapi.fhir.expansion-status`](/hapi-fhir/docs/server_jpa/valueset_expansion.html#expansion-status) and
+   `expansionStatus=EXPANDED`.
+2. Invoke `$invalidate-expansion` on a few of them at a time, waiting for each batch's
+   [jobs to finish](/hapi-fhir/docs/server_jpa/valueset_expansion.html#invalidate-expansion-polling) before starting
+   the next. Invalidating them all at once slows other background jobs, and code validation against these ValueSets,
+   until every pre-expansion has finished.
+
 ## Searches using `:in` or `:not-in` over large ValueSets
 
 Previously, a search using the `:in` or `:not-in` modifier over a ValueSet with more codes than the maximum
