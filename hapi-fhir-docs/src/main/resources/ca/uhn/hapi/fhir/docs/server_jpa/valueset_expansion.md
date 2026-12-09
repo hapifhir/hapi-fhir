@@ -265,10 +265,8 @@ example: `Unable to expand ValueSet because CodeSystem could not be found: http:
 
 ### Common failure reasons
 
-- **CodeSystem not loaded** — The `ValueSet` references a CodeSystem, or a CodeSystem version (shown as
-  `url|version`), that has not been uploaded to the server. Upload it. The failed pre-expansions of the ValueSets
-  that include it directly are then reset, and the [scheduled pre-expansion](#scheduled-pre-expansion) runs them
-  again. Invalidate the others to trigger re-expansion. For an unknown version, you can instead
+- **CodeSystem not loaded** — The `ValueSet` uses a CodeSystem, or a CodeSystem version (shown as
+  `url|version`), that the server does not have. Upload it. For a missing version, you can instead
   [use the current version](/hapi-fhir/docs/validation/validation_support_modules.html#use-current-codesystem-version).
 - **Unsupported filter** — The `ValueSet` uses a filter operator not supported by the server for that
   CodeSystem type.
@@ -278,8 +276,11 @@ example: `Unable to expand ValueSet because CodeSystem could not be found: http:
 
 ### Triggering re-expansion
 
-After resolving the root cause, use [`$invalidate-expansion`](#invalidate-expansion)
-on each affected `ValueSet` to queue a new pre-expansion job.
+Uploading a missing CodeSystem fixes some ValueSets on its own: it resets the failed ValueSets that name it in
+`compose.include.system`, and the [scheduled pre-expansion](#scheduled-pre-expansion) expands them again.
+
+For any other fix, call [`$invalidate-expansion`](#invalidate-expansion) on each `ValueSet` that is still
+`FAILED_TO_EXPAND`.
 
 <a id="valuesets-left-at-expansion-in-progress"></a>
 
