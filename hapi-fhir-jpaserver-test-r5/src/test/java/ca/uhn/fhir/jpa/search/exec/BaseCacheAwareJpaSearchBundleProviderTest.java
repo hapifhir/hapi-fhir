@@ -56,6 +56,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.transaction.UnexpectedRollbackException;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Date;
@@ -563,6 +564,30 @@ class BaseCacheAwareJpaSearchBundleProviderTest implements ITestDataBuilder {
 		assertThat(mySearchEntity.getStatus()).isEqualTo(SearchStatusEnum.FAILED);
 		assertThat(mySearchEntity.getFailureMessage()).contains("Search failed in DB");
 		verify(mySearchCacheSvc).save(eq(mySearchEntity), eq(myRequestPartitionId));
+	}
+
+	@Test
+	void testSearchThrowsSqlException_FailureMessageContainsNoDatabaseDetails() {
+		SQLException sqlException = new SQLException("ERROR: canceling statement due to statement timeout", "57014");
+		RuntimeException jdbcException = new RuntimeException(
+			"JDBC exception executing SQL [SELECT t1.RES_ID FROM HFJ_RESOURCE t1] [ERROR: canceling statement due to statement timeout]",
+			sqlException);
+		doAnswer(invocation -> {
+			// Same wrapping as SearchQueryExecutor
+			throw new InternalErrorException("HAPI-1262: " + jdbcException, jdbcException);
+		}).when(mySearchBuilder).performSearchForPids(any(), any(), any(), any(), any());
+
+		ResponsePage.ResponsePageBuilder builder = new ResponsePage.ResponsePageBuilder();
+		assertThatThrownBy(() -> myBundleProvider.getResources(0, 10, builder))
+			.isInstanceOf(InternalErrorException.class)
+			.hasMessageStartingWith("HAPI-2819: The database query timed out (HAPI-1262).")
+			.hasMessageNotContaining("HFJ_RESOURCE")
+			.hasMessageNotContaining("canceling statement");
+
+		assertThat(mySearchEntity.getStatus()).isEqualTo(SearchStatusEnum.FAILED);
+		assertThat(mySearchEntity.getFailureMessage())
+			.startsWith("HAPI-2819: The database query timed out (HAPI-1262).")
+			.doesNotContain("HFJ_RESOURCE", "canceling statement");
 	}
 
 	@Test
