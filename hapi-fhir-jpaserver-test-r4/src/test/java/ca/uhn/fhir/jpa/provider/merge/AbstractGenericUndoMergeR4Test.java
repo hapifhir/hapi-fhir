@@ -51,6 +51,9 @@ import static org.assertj.core.api.Assertions.catchException;
  *   <li>Add resource-specific tests (optional)</li>
  * </ol>
  *
+ * <p>Undo-merge security tests with forged merge Provenances in a multitenant setup are in
+ * {@code AuthorizationInterceptorMultitenantJpaR4Test.UndoMergeWithForgedProvenance}.
+ *
  * @param <T> the FHIR resource type being tested
  */
 public abstract class AbstractGenericUndoMergeR4Test<T extends IBaseResource> extends BaseResourceProviderR4Test {

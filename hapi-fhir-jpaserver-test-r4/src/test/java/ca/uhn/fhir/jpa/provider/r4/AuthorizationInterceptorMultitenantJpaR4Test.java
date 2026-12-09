@@ -1,28 +1,48 @@
 package ca.uhn.fhir.jpa.provider.r4;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import ca.uhn.fhir.interceptor.api.Hook;
+import ca.uhn.fhir.interceptor.api.Interceptor;
+import ca.uhn.fhir.interceptor.api.Pointcut;
+import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.entity.ResourceTable;
+import ca.uhn.fhir.rest.api.server.RequestDetails;
+import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.rest.server.exceptions.ForbiddenOperationException;
+import ca.uhn.fhir.rest.server.interceptor.auth.IAuthRule;
 import ca.uhn.fhir.rest.server.interceptor.auth.RuleBuilder;
 import ca.uhn.fhir.rest.server.provider.ProviderConstants;
 import ca.uhn.fhir.test.utilities.ITestDataBuilder;
+import ca.uhn.fhir.util.HapiExtensions;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
+import jakarta.annotation.Nullable;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.Bundle;
+import org.hl7.fhir.r4.model.Coding;
 import org.hl7.fhir.r4.model.Observation;
+import org.hl7.fhir.r4.model.Parameters;
 import org.hl7.fhir.r4.model.Patient;
+import org.hl7.fhir.r4.model.Provenance;
 import org.hl7.fhir.r4.model.Reference;
+import org.hl7.fhir.r4.model.StringType;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Date;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
+import static ca.uhn.fhir.jpa.config.r4.FhirContextR4Config.DEFAULT_PRESERVE_VERSION_REFS_R4_AND_LATER;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -279,6 +299,251 @@ public class AuthorizationInterceptorMultitenantJpaR4Test extends BaseMultitenan
 			fail();
 		} catch (ForbiddenOperationException e) {
 			assertEquals("HTTP 403 Forbidden: HAPI-0334: Access denied by default policy (no applicable rules)", e.getMessage());
+		}
+	}
+
+	/**
+	 * Security tests for {@code $hapi.fhir.undo-merge} with grouped (partition-aware) merge Provenances.
+	 *
+	 * <p>A grouped member Provenance names the partition its changes are restored in, in its
+	 * {@link HapiExtensions#EXT_PROVENANCE_GROUP} extension. A client that may write Provenance can create such
+	 * Provenances itself. These tests check that the undo neither trusts the partition it names nor performs
+	 * deletes or restores that the caller is not authorized to do directly.
+	 *
+	 * <p>The attacker is a client confined to {@code TENANT-A}: an {@code AuthorizationInterceptor} scopes its rules
+	 * to that tenant, and {@link TenantAOnlyPartitionInterceptor} refuses any other partition for non-system requests.
+	 */
+	// Created by Claude Opus 5.5
+	@Nested
+	class UndoMergeWithForgedProvenance {
+
+		/**
+		 * References starting with this prefix are treated as logical references, so they are stored without a
+		 * referential integrity check. The undo-merge restorer still parses them into local resource IDs.
+		 */
+		private static final String LOGICAL_REFERENCE_PREFIX = "http://fhir.org/guides/argonaut/";
+
+		private static final String MERGE_ACTIVITY_SYSTEM = "http://terminology.hl7.org/CodeSystem/iso-21089-lifecycle";
+		private static final String MERGE_ACTIVITY_CODE = "merge";
+		private static final String FORGED_GROUP_ID = "merge|Patient|forged";
+		private static final int UNKNOWN_PARTITION_ID = 77;
+
+		private final TenantAOnlyPartitionInterceptor myTenantAOnlyPartitionInterceptor =
+			new TenantAOnlyPartitionInterceptor();
+
+		private IIdType myTargetPatientId;
+		private IIdType mySourcePatientId;
+
+		@BeforeEach
+		void beforeUndoMerge() {
+			myFhirContext.getParserOptions().setDontStripVersionsFromReferencesAtPaths("Provenance.target");
+
+			// the merge target and source live in the attacker's own partition
+			myTargetPatientId = createPatientInTenant(TENANT_A);
+			mySourcePatientId = createPatientInTenant(TENANT_A);
+		}
+
+		@AfterEach
+		void afterUndoMerge() {
+			myInterceptorRegistry.unregisterInterceptor(myTenantAOnlyPartitionInterceptor);
+			myFhirContext.getParserOptions().setDontStripVersionsFromReferencesAtPaths(
+				DEFAULT_PRESERVE_VERSION_REFS_R4_AND_LATER);
+		}
+
+		@Test
+		void forgedProvenanceNamesAnotherTenantsPartition_doesNotDeleteThatTenantsResource() {
+			// setup
+			IIdType victimObservationId = createObservationInTenant(TENANT_B);
+			confineCallerToTenantA(rulesForTenantAWithDeleteGrant());
+			forgeGroupedMergeProvenances(TENANT_B_ID, logicalReference(victimObservationId, 1));
+
+			// execute & verify
+			assertThatThrownBy(this::callUndoMergeAsCaller).isInstanceOf(ForbiddenOperationException.class);
+			assertThat(observationExistsInPartition(victimObservationId, TENANT_B_ID))
+				.as("the other tenant's Observation must not be deleted")
+				.isTrue();
+		}
+
+		@Test
+		void forgedProvenanceNamesAnotherTenantsPartition_doesNotRevealThatTenantsResourceVersion() {
+			// setup
+			IIdType victimObservationId = createObservationInTenant(TENANT_B);
+			updateObservationInTenant(victimObservationId, TENANT_B);
+			confineCallerToTenantA(rulesForTenantAWithDeleteGrant());
+			// the recorded version (1) does not match the current version (2), so the restorer reports the mismatch
+			forgeGroupedMergeProvenances(TENANT_B_ID, logicalReference(victimObservationId, 1));
+
+			// execute & verify
+			assertThatThrownBy(this::callUndoMergeAsCaller)
+				.isInstanceOf(ForbiddenOperationException.class)
+				.message()
+				.as("the response must not reveal anything about the other tenant's Observation")
+				.doesNotContain(victimObservationId.getIdPart());
+		}
+
+		@Test
+		void forgedProvenanceNamesUnknownPartition_isRefusedLikeAForbiddenPartition() {
+			// setup
+			IIdType anyObservationId = createObservationInTenant(TENANT_B);
+			confineCallerToTenantA(rulesForTenantAWithDeleteGrant());
+			forgeGroupedMergeProvenances(UNKNOWN_PARTITION_ID, logicalReference(anyObservationId, 1));
+
+			// execute & verify
+			// answering differently for an unknown partition would let the caller enumerate partition IDs
+			assertThatThrownBy(this::callUndoMergeAsCaller)
+				.isInstanceOf(ForbiddenOperationException.class)
+				.message()
+				// as a whole number, so resource IDs such as 1077 don't match
+				.doesNotContainPattern("\\b" + UNKNOWN_PARTITION_ID + "\\b");
+		}
+
+		@Test
+		void forgedProvenanceInOwnPartition_doesNotDeleteWithoutADeleteGrant() {
+			// setup
+			IIdType ownObservationId = createObservationInTenant(TENANT_A);
+			confineCallerToTenantA(rulesForTenantAWithoutDeleteGrant());
+			assertThatThrownBy(() -> myClient.delete().resourceById(ownObservationId).execute())
+				.as("precondition: the caller may not delete the Observation directly")
+				.isInstanceOf(ForbiddenOperationException.class);
+			forgeGroupedMergeProvenances(TENANT_A_ID, localReference(ownObservationId, 1));
+
+			// execute & verify
+			assertThatThrownBy(this::callUndoMergeAsCaller).isInstanceOf(ForbiddenOperationException.class);
+			assertThat(observationExistsInPartition(ownObservationId, TENANT_A_ID))
+				.as("the undo must not delete a resource the caller cannot delete directly")
+				.isTrue();
+		}
+
+		private IIdType createPatientInTenant(String theTenantId) {
+			myTenantClientInterceptor.setTenantId(theTenantId);
+			return myClient.create().resource(new Patient()).execute().getId().toUnqualifiedVersionless();
+		}
+
+		private IIdType createObservationInTenant(String theTenantId) {
+			myTenantClientInterceptor.setTenantId(theTenantId);
+			Observation observation = new Observation();
+			observation.setStatus(Observation.ObservationStatus.FINAL);
+			return myClient.create().resource(observation).execute().getId().toUnqualifiedVersionless();
+		}
+
+		private void updateObservationInTenant(IIdType theObservationId, String theTenantId) {
+			myTenantClientInterceptor.setTenantId(theTenantId);
+			Observation observation = new Observation();
+			observation.setId(theObservationId);
+			observation.setStatus(Observation.ObservationStatus.AMENDED);
+			myClient.update().resource(observation).execute();
+		}
+
+		/**
+		 * From here on, every client request goes to {@code TENANT-A} and is limited to the given rules and to
+		 * the {@code TENANT-A} partition.
+		 */
+		private void confineCallerToTenantA(List<IAuthRule> theRules) {
+			setupAuthorizationInterceptorWithRules(() -> theRules);
+			myInterceptorRegistry.registerInterceptor(myTenantAOnlyPartitionInterceptor);
+			myTenantClientInterceptor.setTenantId(TENANT_A);
+		}
+
+		private List<IAuthRule> rulesForTenantAWithDeleteGrant() {
+			return new RuleBuilder()
+				.allow().read().allResources().withAnyId().forTenantIds(TENANT_A).andThen()
+				.allow().write().resourcesOfType("Provenance").withAnyId().forTenantIds(TENANT_A).andThen()
+				.allow().delete().allResources().withAnyId().forTenantIds(TENANT_A).andThen()
+				.allow().operation().named(ProviderConstants.OPERATION_UNDO_MERGE).onType(Patient.class)
+					.andAllowAllResponses().forTenantIds(TENANT_A)
+				.build();
+		}
+
+		private List<IAuthRule> rulesForTenantAWithoutDeleteGrant() {
+			return new RuleBuilder()
+				.allow().read().allResources().withAnyId().forTenantIds(TENANT_A).andThen()
+				.allow().write().resourcesOfType("Provenance").withAnyId().forTenantIds(TENANT_A).andThen()
+				.allow().operation().named(ProviderConstants.OPERATION_UNDO_MERGE).onType(Patient.class)
+					.andAllowAllResponses().forTenantIds(TENANT_A)
+				.build();
+		}
+
+		/**
+		 * Creates, as the confined caller, a main merge Provenance and one member Provenance that asks the undo to
+		 * restore {@code theReferenceToRestore} in partition {@code thePartitionId}.
+		 */
+		private void forgeGroupedMergeProvenances(int thePartitionId, String theReferenceToRestore) {
+			Provenance main = newMergeProvenance(FORGED_GROUP_ID);
+			myClient.create().resource(main).execute();
+
+			Provenance member =
+				newMergeProvenance(FORGED_GROUP_ID + ";partition=" + thePartitionId + ";changeType=create");
+			member.addTarget(new Reference(theReferenceToRestore));
+			myClient.create().resource(member).execute();
+		}
+
+		private Provenance newMergeProvenance(String theGroupExtensionValue) {
+			Provenance provenance = new Provenance();
+			provenance.setRecorded(new Date());
+			provenance.getActivity()
+				.addCoding(new Coding().setSystem(MERGE_ACTIVITY_SYSTEM).setCode(MERGE_ACTIVITY_CODE));
+			provenance.addTarget(new Reference(localReference(myTargetPatientId, 1)));
+			provenance.addTarget(new Reference(localReference(mySourcePatientId, 1)));
+			provenance.addExtension(HapiExtensions.EXT_PROVENANCE_GROUP, new StringType(theGroupExtensionValue));
+			return provenance;
+		}
+
+		private void callUndoMergeAsCaller() {
+			Parameters undoParams = new Parameters();
+			undoParams.addParameter().setName("source-resource").setValue(new Reference(mySourcePatientId));
+			undoParams.addParameter().setName("target-resource").setValue(new Reference(myTargetPatientId));
+			myClient.operation()
+				.onType(Patient.class)
+				.named(ProviderConstants.OPERATION_UNDO_MERGE)
+				.withParameters(undoParams)
+				.returnResourceType(Parameters.class)
+				.execute();
+		}
+
+		private boolean observationExistsInPartition(IIdType theObservationId, int thePartitionId) {
+			SystemRequestDetails requestDetails =
+				SystemRequestDetails.forRequestPartitionId(RequestPartitionId.fromPartitionId(thePartitionId));
+			return !myObservationDao.read(theObservationId, requestDetails, true).isDeleted();
+		}
+
+		private static String localReference(IIdType theId, long theVersion) {
+			return theId.toUnqualifiedVersionless().withVersion(Long.toString(theVersion)).getValue();
+		}
+
+		private static String logicalReference(IIdType theId, long theVersion) {
+			return LOGICAL_REFERENCE_PREFIX + localReference(theId, theVersion);
+		}
+	}
+
+	/**
+	 * Stands in for a partition security interceptor: a non-system request may only select the
+	 * {@code TENANT-A} partition. System requests are let through, as such interceptors usually do.
+	 */
+	@Interceptor
+	public static class TenantAOnlyPartitionInterceptor {
+
+		@Hook(Pointcut.STORAGE_PARTITION_SELECTED)
+		public void partitionSelected(
+				@Nullable RequestDetails theRequestDetails, RequestPartitionId theRequestPartitionId) {
+			if (theRequestDetails == null || theRequestDetails instanceof SystemRequestDetails) {
+				return;
+			}
+			if (!isTenantAOnly(theRequestPartitionId)) {
+				// deliberately says nothing about the partition, so tests can check that responses don't leak it
+				throw new ForbiddenOperationException("Access to this partition is not allowed");
+			}
+		}
+
+		private static boolean isTenantAOnly(RequestPartitionId theRequestPartitionId) {
+			if (theRequestPartitionId.isAllPartitions()) {
+				return false;
+			}
+			if (theRequestPartitionId.hasPartitionIds()) {
+				return theRequestPartitionId.getPartitionIds().stream()
+					.allMatch(id -> Objects.equals(id, TENANT_A_ID));
+			}
+			return theRequestPartitionId.hasPartitionNames()
+				&& theRequestPartitionId.getPartitionNames().stream().allMatch(TENANT_A::equals);
 		}
 	}
 }
