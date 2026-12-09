@@ -260,10 +260,11 @@ public abstract class BaseTokenPredicateBuilder extends BaseSearchParamPredicate
 		return predicate;
 	}
 
-	private void addExpandedCodes(IValidationSupport.ValueSetExpansionOutcome theExpanded,
-		TokenParamModifier theModifier,
-								  String theValueSetUrl,
-								  List<FhirVersionIndependentConcept> theCodesToReturn) {
+	private void addExpandedCodes(
+			IValidationSupport.ValueSetExpansionOutcome theExpanded,
+			TokenParamModifier theModifier,
+			String theValueSetUrl,
+			List<FhirVersionIndependentConcept> theCodesToReturn) {
 		/*
 		 * Realistically, theExpanded will never be null (it throws in ValidationSupportChain.expandValueSet).
 		 * But the API allows null, so we should handle it.
@@ -280,13 +281,10 @@ public abstract class BaseTokenPredicateBuilder extends BaseSearchParamPredicate
 
 		List<FhirVersionIndependentConcept> codesToAdd = extractValueSetCodes(theExpanded.getValueSet());
 		if (codesToAdd.size() > maxLimit) {
-			String msg = String.format("Unable to perform \"%s\" search on ValueSet \"%s\"; more than %d codes were returned (the server's maximum expansion size). Searching with an incomplete set would give wrong results.",
-				theModifier.getValue(),
-				defaultIfBlank(theValueSetUrl, "<unknown>"),
-				maxLimit);
-			throw new NotImplementedOperationException(
-				Msg.code(4001) + msg
-			);
+			String msg = String.format(
+					"Unable to perform \"%s\" search on ValueSet \"%s\"; more than %d codes were returned (the server's maximum expansion size). Searching with an incomplete set would give wrong results.",
+					theModifier.getValue(), defaultIfBlank(theValueSetUrl, "<unknown>"), maxLimit);
+			throw new NotImplementedOperationException(Msg.code(4001) + msg);
 		}
 		theCodesToReturn.addAll(codesToAdd);
 	}
