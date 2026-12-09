@@ -1,5 +1,6 @@
 package ca.uhn.fhir.jpa.dao.r4;
 
+import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.context.support.IValidationSupport;
 import ca.uhn.fhir.context.support.LookupCodeRequest;
 import ca.uhn.fhir.context.support.ValidationSupportContext;
@@ -11,17 +12,22 @@ import ca.uhn.fhir.jpa.entity.TermCodeSystemVersion;
 import ca.uhn.fhir.jpa.entity.TermConcept;
 import ca.uhn.fhir.jpa.entity.TermConceptDesignation;
 import ca.uhn.fhir.jpa.entity.TermConceptParentChildLink.RelationshipTypeEnum;
+import ca.uhn.fhir.jpa.entity.TermValueSet;
+import ca.uhn.fhir.jpa.entity.TermValueSetPreExpansionStatusEnum;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.model.entity.ResourceTable;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import ca.uhn.fhir.jpa.term.TermReindexingSvcImpl;
 import ca.uhn.fhir.jpa.term.TermTestUtil;
 import ca.uhn.fhir.jpa.test.BaseJpaR4Test;
+import ca.uhn.fhir.jpa.validation.JpaValidationSupportChain;
 import ca.uhn.fhir.parser.IParser;
 import ca.uhn.fhir.rest.param.TokenParam;
 import ca.uhn.fhir.rest.param.TokenParamModifier;
+import ca.uhn.fhir.rest.server.exceptions.BaseServerResponseException;
 import ca.uhn.fhir.rest.server.exceptions.InternalErrorException;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
+import ca.uhn.fhir.rest.server.exceptions.NotImplementedOperationException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
 import ca.uhn.fhir.rest.server.exceptions.UnprocessableEntityException;
 import ca.uhn.fhir.validation.FhirValidator;
@@ -53,18 +59,23 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
 
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -73,12 +84,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class FhirResourceDaoR4TerminologyTest extends BaseJpaR4Test {
 
 	private static final org.slf4j.Logger ourLog = org.slf4j.LoggerFactory.getLogger(FhirResourceDaoR4TerminologyTest.class);
+	private static final int LARGE_VALUE_SET_CODE_COUNT = 5;
+	private static final int LARGE_VALUE_SET_MAXIMUM_EXPANSION_SIZE = 3;
 
+	@Autowired
+	private JpaValidationSupportChain myJpaValidationSupportChain;
 
 
 	@AfterEach
 	public void after() {
 		setUseCurrentVersionForUnknownCodeSystemVersion(new JpaStorageSettings().isUseCurrentVersionForUnknownCodeSystemVersion());
+		myStorageSettings.setMaximumExpansionSize(new JpaStorageSettings().getMaximumExpansionSize());
+		myStorageSettings.setPreExpandValueSets(new JpaStorageSettings().isPreExpandValueSets());
 
 		TermReindexingSvcImpl.setForceSaveDeferredAlwaysForUnitTest(false);
 	}
@@ -1898,6 +1915,195 @@ public class FhirResourceDaoR4TerminologyTest extends BaseJpaR4Test {
 
 	}
 
+	/**
+	 * A {@code :in} search over a ValueSet with more codes than the maximum expansion size fails, rather than
+	 * searching with only the codes up to the limit and missing resources whose code is past it.
+	 */
+	// Created by Claude Opus 5.5
+	@ParameterizedTest(name = "preExpanded={0}")
+	@ValueSource(booleans = {true, false})
+	void search_tokenInOverAValueSetLargerThanTheMaximumExpansionSize_fails(boolean thePreExpanded) {
+		// Setup
+		LargeValueSetFixture fixture = createValueSetWithAnObservationPerCode(thePreExpanded, LARGE_VALUE_SET_CODE_COUNT);
+
+		SearchParameterMap params = SearchParameterMap.newSynchronous();
+		params.add(Observation.SP_CODE, new TokenParam(null, fixture.valueSetUrl()).setModifier(TokenParamModifier.IN));
+
+		// Test & Verify
+		assertThatThrownBy(() -> toUnqualifiedVersionlessIdValues(myObservationDao.search(params, mySrd)))
+				.isInstanceOf(NotImplementedOperationException.class)
+				.hasMessageContaining(fixture.valueSetUrl())
+				.hasMessageContaining("maximum expansion size")
+				.hasMessageContaining("Unable to perform");
+	}
+
+	/**
+	 * A {@code :not-in} search over a ValueSet with more codes than the maximum expansion size fails, rather than
+	 * searching with only the codes up to the limit and returning resources whose code is in the ValueSet past it.
+	 */
+	// Created by Claude Opus 5.5
+	@ParameterizedTest(name = "preExpanded={0}")
+	@ValueSource(booleans = {true, false})
+	void search_tokenNotInOverAValueSetLargerThanTheMaximumExpansionSize_fails(boolean thePreExpanded) {
+		// Setup
+		LargeValueSetFixture fixture = createValueSetWithAnObservationPerCode(thePreExpanded, LARGE_VALUE_SET_CODE_COUNT);
+
+		SearchParameterMap params = SearchParameterMap.newSynchronous();
+		params.add(Observation.SP_CODE, new TokenParam(null, fixture.valueSetUrl()).setModifier(TokenParamModifier.NOT_IN));
+
+		// Test & Verify
+		assertThatThrownBy(() -> toUnqualifiedVersionlessIdValues(myObservationDao.search(params, mySrd)))
+			.isInstanceOf(NotImplementedOperationException.class)
+			.hasMessageContaining(fixture.valueSetUrl())
+			.hasMessageContaining("maximum expansion size")
+			.hasMessageContaining("Unable to perform");
+	}
+
+	/**
+	 * A ValueSet with exactly as many codes as the maximum expansion size is not over the limit, so {@code :in} and
+	 * {@code :not-in} searches over it still run and match on every code.
+	 */
+	// Created by Claude Opus 5.5
+	@ParameterizedTest(name = "preExpanded={0}")
+	@ValueSource(booleans = {true, false})
+	void search_tokenInAndNotInOverAValueSetAtTheMaximumExpansionSize_matchOnEveryCodeOfTheValueSet(boolean thePreExpanded) {
+		// Setup
+		LargeValueSetFixture fixture =
+				createValueSetWithAnObservationPerCode(thePreExpanded, LARGE_VALUE_SET_MAXIMUM_EXPANSION_SIZE);
+
+		SearchParameterMap inParams = SearchParameterMap.newSynchronous();
+		inParams.add(Observation.SP_CODE, new TokenParam(null, fixture.valueSetUrl()).setModifier(TokenParamModifier.IN));
+		SearchParameterMap notInParams = SearchParameterMap.newSynchronous();
+		notInParams.add(
+				Observation.SP_CODE, new TokenParam(null, fixture.valueSetUrl()).setModifier(TokenParamModifier.NOT_IN));
+
+		// Test
+		List<String> foundIn = toUnqualifiedVersionlessIdValues(myObservationDao.search(inParams, mySrd));
+		List<String> foundNotIn = toUnqualifiedVersionlessIdValues(myObservationDao.search(notInParams, mySrd));
+
+		// Verify
+		assertThat(foundIn).containsExactlyInAnyOrderElementsOf(fixture.idsInValueSet());
+		assertThat(foundNotIn).containsExactly(fixture.idOutsideValueSet());
+	}
+
+	/**
+	 * A paged {@code :in} search runs in a background search task, which records the failure's HTTP status and
+	 * rethrows it on the request thread. An over-limit ValueSet must still fail with the 501 the synchronous search
+	 * gives, not a 500.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void search_pagedTokenInOverAValueSetLargerThanTheMaximumExpansionSize_failsWithNotImplemented() {
+		// Setup
+		LargeValueSetFixture fixture = createValueSetWithAnObservationPerCode(false, LARGE_VALUE_SET_CODE_COUNT);
+
+		SearchParameterMap params = new SearchParameterMap();
+		params.add(Observation.SP_CODE, new TokenParam(null, fixture.valueSetUrl()).setModifier(TokenParamModifier.IN));
+
+		// Test & Verify
+		assertThatThrownBy(() -> toUnqualifiedVersionlessIdValues(myObservationDao.search(params, mySrd)))
+				.isInstanceOf(NotImplementedOperationException.class);
+	}
+
+	/**
+	 * When the ValueSet expansion comes back with an error and no ValueSet, the {@code :in} search fails with that
+	 * error, not with a {@link NullPointerException} reported as an internal error.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void search_tokenInWhenTheExpansionReturnsAnErrorAndNoValueSet_failsWithTheExpansionError() {
+		// Setup
+		String vsUrl = "http://example.com/ValueSet/expansion-error";
+		String expansionError = "Stubbed expansion failure for " + vsUrl;
+		IValidationSupport failingExpansion = new IValidationSupport() {
+			@Override
+			public FhirContext getFhirContext() {
+				return myFhirContext;
+			}
+
+			@Override
+			public boolean isValueSetSupported(ValidationSupportContext theContext, String theValueSetUrl) {
+				return vsUrl.equals(theValueSetUrl);
+			}
+
+			@Override
+			public ValueSetExpansionOutcome expandValueSet(
+					ValidationSupportContext theContext, ValueSetExpansionOptions theOptions, String theValueSetUrl) {
+				return new ValueSetExpansionOutcome(expansionError, false);
+			}
+		};
+
+		SearchParameterMap params = SearchParameterMap.newSynchronous();
+		params.add(Observation.SP_CODE, new TokenParam(null, vsUrl).setModifier(TokenParamModifier.IN));
+
+		myJpaValidationSupportChain.addValidationSupport(0, failingExpansion);
+		try {
+			// Test & Verify
+			assertThatThrownBy(() -> toUnqualifiedVersionlessIdValues(myObservationDao.search(params, mySrd)))
+					.isInstanceOf(BaseServerResponseException.class)
+					.isNotInstanceOf(InternalErrorException.class)
+					.hasMessageContaining(expansionError);
+		} finally {
+			myJpaValidationSupportChain.removeValidationSupport(failingExpansion);
+		}
+	}
+
+	/**
+	 * Stores a ValueSet including a whole CodeSystem of {@code theCodeCount} codes, one Observation per code and one
+	 * Observation with a code from another system, then lowers the maximum expansion size to
+	 * {@link #LARGE_VALUE_SET_MAXIMUM_EXPANSION_SIZE}. The limit is lowered last, so pre-expansion stores every code.
+	 */
+	private LargeValueSetFixture createValueSetWithAnObservationPerCode(boolean thePreExpanded, int theCodeCount) {
+		myStorageSettings.setPreExpandValueSets(thePreExpanded);
+		String csUrl = "http://example.com/CodeSystem/larger-than-limit";
+		String vsUrl = "http://example.com/ValueSet/larger-than-limit";
+
+		CodeSystem cs = new CodeSystem();
+		cs.setUrl(csUrl);
+		cs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		cs.setContent(CodeSystemContentMode.COMPLETE);
+		for (int i = 0; i < theCodeCount; i++) {
+			cs.addConcept().setCode("code" + i);
+		}
+		myCodeSystemDao.create(cs, mySrd);
+		myTerminologyDeferredStorageSvc.saveDeferred();
+
+		ValueSet vs = new ValueSet();
+		vs.setUrl(vsUrl);
+		vs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		vs.getCompose().addInclude().setSystem(csUrl);
+		myValueSetDao.create(vs, mySrd);
+		myBatch2JobHelper.awaitNoJobsRunning();
+
+		runInTransaction(() -> {
+			Optional<TermValueSet> termValueSet = myTermValueSetDao.findTermValueSetByUrlAndNullVersion(vsUrl);
+			if (thePreExpanded) {
+				assertThat(termValueSet).isPresent();
+				assertThat(termValueSet.get().getExpansionStatus()).isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED);
+				assertThat(termValueSet.get().getTotalConcepts()).isEqualTo((long) theCodeCount);
+			} else {
+				// With pre-expansion off, no TermValueSet is stored
+				assertThat(termValueSet).isEmpty();
+			}
+		});
+
+		List<String> idsInValueSet = new ArrayList<>();
+		for (int i = 0; i < theCodeCount; i++) {
+			Observation obs = new Observation();
+			obs.getCode().addCoding().setSystem(csUrl).setCode("code" + i);
+			idsInValueSet.add(myObservationDao.create(obs, mySrd).getId().toUnqualifiedVersionless().getValue());
+		}
+		Observation outside = new Observation();
+		outside.getCode().addCoding().setSystem("http://example.com/CodeSystem/other").setCode("code0");
+		String idOutsideValueSet =
+				myObservationDao.create(outside, mySrd).getId().toUnqualifiedVersionless().getValue();
+
+		myStorageSettings.setMaximumExpansionSize(LARGE_VALUE_SET_MAXIMUM_EXPANSION_SIZE);
+		myValidationSupport.invalidateCaches();
+
+		return new LargeValueSetFixture(vsUrl, idsInValueSet, idOutsideValueSet);
+	}
+
 	@Test
 	public void testSearchCodeInUnknownCodeSystem() {
 		SearchParameterMap params = new SearchParameterMap();
@@ -2052,5 +2258,5 @@ public class FhirResourceDaoR4TerminologyTest extends BaseJpaR4Test {
 		return retVal;
 	}
 
-
+	private record LargeValueSetFixture(String valueSetUrl, List<String> idsInValueSet, String idOutsideValueSet) {}
 }

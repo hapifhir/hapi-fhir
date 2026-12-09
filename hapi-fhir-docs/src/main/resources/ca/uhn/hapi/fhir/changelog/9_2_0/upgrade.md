@@ -61,3 +61,22 @@ after the upgrade if its job failed or was cancelled on an earlier version, or i
 earlier version and failed or was cancelled after the upgrade. Find and re-expand these ValueSets as
 described in
 [ValueSets left at EXPANSION_IN_PROGRESS](/hapi-fhir/docs/server_jpa/valueset_expansion.html#valuesets-left-at-expansion-in-progress).
+
+## Searches using `:in` or `:not-in` over large ValueSets
+
+Previously queries that returned more codes than the maximum expansion size (`JpaStorageSettings.setMaximumExpansionSize`. 
+1000 by default) would search with only the codes found upto that limit.
+
+An `:in` search missed resources whose codes were past the limit, while a `:not-in` search
+would return resources whose code is in the ValueSet. No error or warning was given.
+
+Such queries now fail with an HTTP 501, and the message names the ValueSet and the limit.
+
+Searches over smaller ValueSets are unchanged.
+
+If a client searches over ValueSets this large, those searches will fail after the upgrade.
+
+Raising the maximum expansion size will allow these searches to work, but at an unknown performance
+cost.
+
+For now, searches over extremely large ValueSets are considered 'unsupported'.
