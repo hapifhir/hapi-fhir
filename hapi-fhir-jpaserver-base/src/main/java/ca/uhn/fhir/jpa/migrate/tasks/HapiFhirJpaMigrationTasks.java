@@ -138,6 +138,7 @@ public class HapiFhirJpaMigrationTasks extends BaseMigrationTasks<VersionEnum> {
 		init880();
 		init8_10_0();
 		init8_12_0();
+		init9_2_0();
 
 		flagMigrationsAddedAfterRelease();
 	}
@@ -222,6 +223,27 @@ public class HapiFhirJpaMigrationTasks extends BaseMigrationTasks<VersionEnum> {
 				next.addFlag(TaskFlagEnum.RUN_DURING_BASELINE);
 			}
 		}
+	}
+
+	protected void init9_2_0() {
+		Builder version = forVersion(VersionEnum.V9_2_0);
+
+		Builder.BuilderAddTableByColumns mdmMatchClaimTable =
+				version.addTableByColumns("20261007.1", "MPI_MATCH_CLAIM", "CLAIM_HASH");
+
+		mdmMatchClaimTable.addColumn("CLAIM_HASH").nonNullable().type(ColumnTypeEnum.LONG);
+
+		mdmMatchClaimTable.addColumn("CLAIM_TYPE").nonNullable().type(ColumnTypeEnum.STRING, 10);
+		mdmMatchClaimTable.addColumn("CLAIM_KEY").nullable().type(ColumnTypeEnum.STRING, 200);
+		mdmMatchClaimTable.addColumn("CLAIM_TOKEN").nonNullable().type(ColumnTypeEnum.LONG);
+		mdmMatchClaimTable.addColumn("CLAIMANT_RES_ID").nullable().type(ColumnTypeEnum.LONG);
+
+		mdmMatchClaimTable.addColumn("CREATED_TIME").nonNullable().type(ColumnTypeEnum.DATE_TIMESTAMP);
+
+		mdmMatchClaimTable
+				.addIndex("20261007.2", "IDX_MPI_MATCHCLAIM_TIME")
+				.unique(false)
+				.withColumns("CREATED_TIME");
 	}
 
 	protected void init8_12_0() {

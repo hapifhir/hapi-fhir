@@ -60,6 +60,7 @@ import ca.uhn.fhir.jpa.partition.IRequestPartitionHelperSvc;
 import ca.uhn.fhir.jpa.search.BatchResourceLoader;
 import ca.uhn.fhir.jpa.search.BatchResourceLoader.ResourceLoadResult;
 import ca.uhn.fhir.jpa.search.SearchConstants;
+import ca.uhn.fhir.jpa.search.builder.models.EmptyResultsIterator;
 import ca.uhn.fhir.jpa.search.builder.models.ResolvedSearchQueryExecutor;
 import ca.uhn.fhir.jpa.search.builder.models.SearchQueryProperties;
 import ca.uhn.fhir.jpa.search.builder.predicate.ResourceLinkPredicateBuilder;
@@ -473,6 +474,12 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 
 		init(theParams, theSearchUuid, theRequestPartitionId);
 
+		if (theParams.isReturnNothing()) {
+			// init just sets state variables, so we let it run
+			// we don't need anything it sets though
+			return 0L;
+		}
+
 		if (checkUseHibernateSearch()) {
 			return myFulltextSearchSvc.count(myResourceName, theParams.clone());
 		}
@@ -545,6 +552,12 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 		assert TransactionSynchronizationManager.isActualTransactionActive();
 
 		init(theParams, theSearchRuntimeDetails.getSearchUuid(), theRequestPartitionId);
+
+		if (theParams.isReturnNothing()) {
+			// we let init run just so the state of the builder is the
+			// same as any other search (and it's cheap). not because it's doing anything we need
+			return new EmptyResultsIterator<>();
+		}
 
 		if (myPidSet == null) {
 			myPidSet = new HashSet<>();
@@ -3146,6 +3159,7 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 			return retVal;
 		}
 	}
+
 	/**
 	 * Basic Query iterator, used to fetch the results of a query.
 	 */

@@ -3,7 +3,6 @@ package ca.uhn.fhir.jpa.interceptor;
 import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.interceptor.api.Hook;
 import ca.uhn.fhir.interceptor.api.IAnonymousInterceptor;
-import ca.uhn.fhir.model.api.StorageResponseCodeEnum;
 import ca.uhn.fhir.interceptor.api.Interceptor;
 import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.interceptor.model.ReadPartitionIdRequestDetails;
@@ -14,9 +13,9 @@ import ca.uhn.fhir.jpa.api.model.DaoMethodOutcome;
 import ca.uhn.fhir.jpa.cache.IResourceIdentifierCacheSvc;
 import ca.uhn.fhir.jpa.dao.TestDaoSearch;
 import ca.uhn.fhir.jpa.dao.TransactionPrePartitionResponse;
-import ca.uhn.fhir.jpa.interceptor.PatientIdPartitionReferenceScenarios.ExpectedEntry;
 import ca.uhn.fhir.jpa.dao.TransactionUtil;
 import ca.uhn.fhir.jpa.dao.tx.HapiTransactionService;
+import ca.uhn.fhir.jpa.interceptor.PatientIdPartitionReferenceScenarios.ExpectedEntry;
 import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.entity.ResourceSearchUrlEntity;
 import ca.uhn.fhir.jpa.model.entity.ResourceTable;
@@ -29,6 +28,7 @@ import ca.uhn.fhir.jpa.util.SqlQuery;
 import ca.uhn.fhir.mdm.api.IMdmSettings;
 import ca.uhn.fhir.mdm.rules.config.MdmSettings;
 import ca.uhn.fhir.model.api.Include;
+import ca.uhn.fhir.model.api.StorageResponseCodeEnum;
 import ca.uhn.fhir.parser.IParser;
 import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.PatchTypeEnum;
@@ -43,9 +43,10 @@ import ca.uhn.fhir.rest.server.exceptions.BaseServerResponseException;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.MethodNotAllowedException;
 import ca.uhn.fhir.rest.server.exceptions.PreconditionFailedException;
+import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
 import ca.uhn.fhir.rest.server.provider.ProviderConstants;
-import ca.uhn.fhir.test.utilities.HttpTestResponse;
 import ca.uhn.fhir.storage.interceptor.AutoCreatePlaceholderReferenceEnabledByTypeInterceptor;
+import ca.uhn.fhir.test.utilities.HttpTestResponse;
 import ca.uhn.fhir.util.BundleBuilder;
 import ca.uhn.fhir.util.FhirPatchBuilder;
 import ca.uhn.fhir.util.FhirTerser;
@@ -59,6 +60,7 @@ import org.hl7.fhir.instance.model.api.IBaseReference;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.Bundle;
+import org.hl7.fhir.r4.model.Coding;
 import org.hl7.fhir.r4.model.Coverage;
 import org.hl7.fhir.r4.model.DocumentReference;
 import org.hl7.fhir.r4.model.Encounter;
@@ -67,10 +69,10 @@ import org.hl7.fhir.r4.model.ExplanationOfBenefit;
 import org.hl7.fhir.r4.model.Group;
 import org.hl7.fhir.r4.model.IdType;
 import org.hl7.fhir.r4.model.Identifier;
-import org.hl7.fhir.r4.model.OperationOutcome;
 import org.hl7.fhir.r4.model.Observation;
-import org.hl7.fhir.r4.model.Coding;
+import org.hl7.fhir.r4.model.OperationOutcome;
 import org.hl7.fhir.r4.model.Organization;
+import org.hl7.fhir.r4.model.Parameters;
 import org.hl7.fhir.r4.model.Patient;
 import org.hl7.fhir.r4.model.Provenance;
 import org.hl7.fhir.r4.model.Reference;
@@ -103,14 +105,14 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
+import static ca.uhn.fhir.jpa.interceptor.PatientIdPartitionReferenceScenarios.inCompartmentOf;
 import static ca.uhn.fhir.jpa.interceptor.PatientIdPartitionReferenceScenarios.inCompartmentOfOwnSubject;
 import static ca.uhn.fhir.jpa.interceptor.PatientIdPartitionReferenceScenarios.inCompartmentOfSelf;
-import static ca.uhn.fhir.jpa.interceptor.PatientIdPartitionReferenceScenarios.inCompartmentOf;
 import static ca.uhn.fhir.jpa.interceptor.PatientIdPartitionReferenceScenarios.inSamePartitionAsEntry;
 import static ca.uhn.fhir.storage.test.CircularQueueCaptureQueriesListenerAssertions.onAllThreads;
 import static ca.uhn.fhir.storage.test.CircularQueueCaptureQueriesListenerAssertions.onCurrentThread;
@@ -142,6 +144,8 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 	private MatchUrlService myMatchUrlService;
 	@Autowired
 	private IResourceIdentifierCacheSvc myResourceIdentifierCacheSvc;
+	@Autowired
+	private PreResolveChainedSearchesInterceptor myPreResolveChainedSearchesInterceptor;
 
 	private ForceOffsetSearchModeInterceptor myForceOffsetSearchModeInterceptor;
 	private PatientIdPartitionInterceptor mySvc;
@@ -183,9 +187,10 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 		myStorageSettings.setResourceServerIdStrategy(defaultStorageSettings.getResourceServerIdStrategy());
 		myStorageSettings.setResourceClientIdStrategy(defaultStorageSettings.getResourceClientIdStrategy());
 		myStorageSettings.setAutoVersionReferenceAtPaths(defaultStorageSettings.getAutoVersionReferenceAtPaths());
+		myStorageSettings.setExpungeEnabled(defaultStorageSettings.isExpungeEnabled());
+		myStorageSettings.setAllowMultipleDelete(defaultStorageSettings.isAllowMultipleDelete());
 		myFhirContext.getParserOptions().setStripVersionsFromReferences(true);
 	}
-
 
 	@Test
 	public void testDeleteResource_Patient_InTransaction_ById() {
@@ -205,7 +210,64 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 		assertThat(myCaptureQueriesListener.getSelectQueries().get(0).getSql(true, true)).contains("rt1_0.PARTITION_ID='65'");
 	}
 
+	/**
+	 * An Encounter is stored in its patient's partition.
+	 * Its service provider Organization is stored in the default partition.
+	 * A search that chains on the Organization's identifier must still find the Encounter.
+	 * Registering {@link PreResolveChainedSearchesInterceptor} must not change the result.
+	 */
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void testSearch_withChainedIdentifierOfDefaultPartitionTarget_findsCompartmentResource(boolean thePreResolveChainedSearches) {
+		// Setup
+		myPartitionSettings.setAllowReferencesAcrossPartitions(PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
+		if (thePreResolveChainedSearches) {
+			registerInterceptor(myPreResolveChainedSearchesInterceptor);
+		}
+		createPatient(withId("A"), withActiveTrue());
+		createOrganization(withId("ORG"), withIdentifier("http://org", "0"));
+		createEncounter(withId("E"), withSubject("Patient/A"), withReference("serviceProvider", "Organization/ORG"));
 
+		// Test
+		SearchParameterMap map = SearchParameterMap.newSynchronous();
+		map.add(Encounter.SP_PATIENT, new ReferenceParam("Patient/A"));
+		map.add(Encounter.SP_SERVICE_PROVIDER, new ReferenceParam("identifier", "http://org|0"));
+		IBundleProvider result = myEncounterDao.search(map, newSrd());
+
+		// Verify
+		assertThat(toUnqualifiedVersionlessIdValues(result)).containsExactly("Encounter/E");
+	}
+
+	/**
+	 * Two member Observations share an identifier, one in Patient A's partition and one in Patient B's.
+	 * Patient A's Observations reference both.
+	 * A search in Patient A's partition that chains on the member identifier must find both.
+	 * Registering {@link PreResolveChainedSearchesInterceptor} must not change the result.
+	 */
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void testSearch_withChainedIdentifierMatchingTargetsInSeveralPartitions_findsAll(boolean thePreResolveChainedSearches) {
+		// Setup
+		myPartitionSettings.setAllowReferencesAcrossPartitions(PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
+		if (thePreResolveChainedSearches) {
+			registerInterceptor(myPreResolveChainedSearchesInterceptor);
+		}
+		createPatient(withId("A"), withActiveTrue());
+		createPatient(withId("B"), withActiveTrue());
+		createObservation(withId("MEMBER-A"), withSubject("Patient/A"), withIdentifier("http://member", "0"));
+		createObservation(withId("MEMBER-B"), withSubject("Patient/B"), withIdentifier("http://member", "0"));
+		createObservation(withId("O-A"), withSubject("Patient/A"), withReference("hasMember", "Observation/MEMBER-A"));
+		createObservation(withId("O-B"), withSubject("Patient/A"), withReference("hasMember", "Observation/MEMBER-B"));
+
+		// Test
+		SearchParameterMap map = SearchParameterMap.newSynchronous();
+		map.add(Observation.SP_PATIENT, new ReferenceParam("Patient/A"));
+		map.add(Observation.SP_HAS_MEMBER, new ReferenceParam("identifier", "http://member|0"));
+		IBundleProvider result = myObservationDao.search(map, newSrd());
+
+		// Verify
+		assertThat(toUnqualifiedVersionlessIdValues(result)).containsExactlyInAnyOrder("Observation/O-A", "Observation/O-B");
+	}
 
 	@Test
 	public void testDeleteResource_InPatientCompartment() {
@@ -1691,6 +1753,46 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 			.method("POST")
 			.assertStatus(202);
 		assertThat(postResponse.getReasonPhrase()).isEqualTo("Accepted");
+	}
+
+	/**
+	 * A server-level request has no patient to pick a partition from, and a REST client can't name all partitions
+	 * in this mode, so $expunge must cover every partition, as $export does.
+	 */
+	@Test
+	void testExpunge_systemLevelDeletedResources_expungesPatientCompartments() {
+		// setup
+		myStorageSettings.setExpungeEnabled(true);
+		createPatientA();
+		createObservationB();
+		IIdType observationId = new IdType("Observation/B");
+		myObservationDao.delete(observationId, mySrd);
+		Parameters input = new Parameters();
+		input.addParameter(ProviderConstants.OPERATION_EXPUNGE_PARAM_EXPUNGE_DELETED_RESOURCES, true);
+
+		// execute
+		myServer.fhirRequest("/" + ProviderConstants.OPERATION_EXPUNGE).post(input).assertStatus(200);
+
+		// verify
+		assertThatThrownBy(() -> myObservationDao.read(observationId, mySrd))
+			.isInstanceOf(ResourceNotFoundException.class);
+	}
+
+	@Test
+	void testExpunge_systemLevelExpungeEverything_expungesPatientCompartments() {
+		// setup
+		myStorageSettings.setExpungeEnabled(true);
+		myStorageSettings.setAllowMultipleDelete(true);
+		createPatientA();
+		Parameters input = new Parameters();
+		input.addParameter(ProviderConstants.OPERATION_EXPUNGE_PARAM_EXPUNGE_EVERYTHING, true);
+
+		// execute
+		myServer.fhirRequest("/" + ProviderConstants.OPERATION_EXPUNGE).post(input).assertStatus(200);
+
+		// verify
+		assertThatThrownBy(() -> myPatientDao.read(new IdType("Patient/A"), mySrd))
+			.isInstanceOf(ResourceNotFoundException.class);
 	}
 
 	@ParameterizedTest

@@ -26,17 +26,21 @@ import ca.uhn.fhir.batch2.api.RetryChunkLaterException;
 import ca.uhn.fhir.batch2.api.RunOutcome;
 import ca.uhn.fhir.batch2.api.StepExecutionDetails;
 import ca.uhn.fhir.batch2.api.VoidModel;
+import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.context.support.IValidationSupport;
 import ca.uhn.fhir.i18n.Msg;
+import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.entity.TermValueSetConcept;
 import ca.uhn.fhir.jpa.term.api.ITermDeferredStorageSvc;
 import ca.uhn.fhir.jpa.term.api.ITermValueSetStorageSvc;
+import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.util.IntCounter;
 import ca.uhn.fhir.util.UrlUtil;
 import ca.uhn.hapi.converters.canonical.VersionCanonicalizer;
 import com.google.common.annotations.VisibleForTesting;
 import jakarta.annotation.Nonnull;
 import org.hl7.fhir.instance.model.api.IBaseResource;
+import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.ValueSet;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -77,6 +81,12 @@ public class Step1InitiateJob
 	@Autowired
 	private IValidationSupport myValidationSupport;
 
+	@Autowired
+	private DaoRegistry myDaoRegistry;
+
+	@Autowired
+	private FhirContext myFhirContext;
+
 	@Nonnull
 	@Override
 	public RunOutcome run(
@@ -92,7 +102,7 @@ public class Step1InitiateJob
 		 * Expanding while concepts are still queued would resolve the compose rules against a
 		 * partially stored CodeSystem. Process the deferred entities here rather than waiting for the
 		 * scheduled task, which may be suppressed on this node. Must precede startStagingVersion(..),
-		 * which creates a new staging TermValueSet row on every call.
+		 * which marks the ValueSet as being expanded.
 		 */
 		if (!myDeferredStorageSvc.isStorageQueueEmpty(false)) {
 			myDeferredStorageSvc.saveDeferred();
@@ -106,11 +116,34 @@ public class Step1InitiateJob
 			}
 		}
 
-		String stagingVersion = myTermValueSetStorageSvc.startStagingVersion(url, version);
+		/*
+		 * The staging version is named after this job instance, so that whatever handles the end of the
+		 * job can tell this job's staging version from the one of any other job.
+		 */
+		String jobInstanceId = theStepExecutionDetails.getInstance().getInstanceId();
+		String stagingVersion = myTermValueSetStorageSvc.startStagingVersion(url, version, jobInstanceId);
+
+		/*
+		 * A job can be cancelled while this step is still staging. The job's error handler then finds no
+		 * staging version, so this step must handle the cancelled job itself.
+		 * This check runs after the staging version is committed, and the handler runs after the cancelled
+		 * status is committed. Whichever commit comes second, the check that follows it sees the other one.
+		 */
+		SystemRequestDetails requestDetails = theStepExecutionDetails.newSystemRequestDetails();
+		if (myTermValueSetStorageSvc.handlePreExpansionJobIfEnded(requestDetails, url, version, jobInstanceId)) {
+			ourLog.info(
+					"Pre-expansion job {} ended while it was staging ValueSet[url={}, version={}], not expanding",
+					jobInstanceId,
+					url,
+					version);
+			return RunOutcome.SUCCESS;
+		}
+
+		// Staging versions left behind by earlier jobs, which their own cleanup did not remove
+		myTermValueSetStorageSvc.startCleanupOfAbandonedStagingVersions(requestDetails, url, version, jobInstanceId);
 
 		UrlUtil.CanonicalUrlParts canonicalUrl = UrlUtil.parseCanonicalUrl(url, version);
-		IBaseResource inputVs = myValidationSupport.fetchValueSet(
-				canonicalUrl.url(), canonicalUrl.versionId().orElse(null));
+		IBaseResource inputVs = fetchValueSet(theStepExecutionDetails, canonicalUrl);
 		ValueSet valueSetCanonical = myVersionCanonicalizer.valueSetToCanonical(inputVs);
 
 		ValueSet.ValueSetComposeComponent compose = valueSetCanonical.getCompose();
@@ -141,6 +174,23 @@ public class Step1InitiateJob
 				PreExpandValueSetJobAppCtx.STEP_ID_GENERATE_REPORT, expandValueSetStepOutcomeJson);
 
 		return RunOutcome.SUCCESS;
+	}
+
+	/**
+	 * Reads the ValueSet by ID when the job was started with one, and otherwise looks it up by URL and
+	 * version. The read by ID avoids the validation support cache, which may still hold the result of
+	 * a lookup of the URL made before the ValueSet was stored.
+	 */
+	private IBaseResource fetchValueSet(
+			StepExecutionDetails<PreExpandValueSetParameters, VoidModel> theStepExecutionDetails,
+			UrlUtil.CanonicalUrlParts theCanonicalUrl) {
+		String valueSetId = theStepExecutionDetails.getParameters().getId();
+		if (valueSetId != null) {
+			IIdType id = myFhirContext.getVersion().newIdType(valueSetId);
+			return myDaoRegistry.getResourceDao("ValueSet").read(id, theStepExecutionDetails.newSystemRequestDetails());
+		}
+		return myValidationSupport.fetchValueSet(
+				theCanonicalUrl.url(), theCanonicalUrl.versionId().orElse(null));
 	}
 
 	private static int handleIncludeOrExclude(

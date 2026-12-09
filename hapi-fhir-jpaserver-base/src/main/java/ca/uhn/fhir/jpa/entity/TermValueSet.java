@@ -199,6 +199,19 @@ public class TermValueSet extends BasePartitionable implements Serializable {
 		myIntendedVersionId = theIntendedVersionId;
 	}
 
+	/**
+	 * Returns whether this row is a staging version: the row a pre-expansion writes its codes to before
+	 * {@link ca.uhn.fhir.jpa.term.api.ITermValueSetStorageSvc#activateStagingVersion(String, String)} renames it to
+	 * its intended version.
+	 *
+	 * @since 9.2.0
+	 */
+	public boolean isStagingVersion() {
+		// The active version keeps its intended version after activateStagingVersion, so only a staging version has a
+		// version that differs from it
+		return myIntendedVersionId != null && myVersion != null && !myVersion.equals(myIntendedVersionId);
+	}
+
 	public String getUrl() {
 		return myUrl;
 	}
