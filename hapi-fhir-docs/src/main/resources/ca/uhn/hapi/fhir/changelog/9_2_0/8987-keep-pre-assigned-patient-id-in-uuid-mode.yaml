@@ -2,7 +2,7 @@
 type: fix
 issue: 8987
 jira: SMILE-13597
-title: "Previously, in Patient ID partition mode with the server ID strategy set to `UUID`, a transaction entry that
-  creates a Patient with a placeholder (`urn:uuid:`) fullUrl was given a new ID even when an interceptor had already
+title: "Previously, while in Patient ID partition mode with a `UUID` server ID strategy, a transaction entry that
+  created a Patient with a placeholder (`urn:uuid:`) fullUrl was given a new ID even when an interceptor had already
   assigned one with `JpaConstants.RESOURCE_ID_SERVER_ASSIGNED_VALUE`. The Patient was then stored under a different ID
   from the one the interceptor assigned. The ID assigned by the interceptor is now kept."
