@@ -1,0 +1,7 @@
+---
+type: fix
+issue: 8775
+title: "From 8.12.0, `$hapi.fhir.expansion-status` listed and counted a `ValueSet` being pre-expanded twice: once as
+  itself, and once with the instance ID of its pre-expansion job as its version. After a `CodeSystem` it uses was
+  stored, this second entry could also appear as `NOT_EXPANDED` until the job ended. Each `ValueSet` is now listed and
+  counted once."

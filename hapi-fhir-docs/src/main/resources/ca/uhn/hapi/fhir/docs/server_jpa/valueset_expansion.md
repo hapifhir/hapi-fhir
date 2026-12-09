@@ -61,8 +61,7 @@ job depends on which resource changed:
   (`$hapi.fhir.upload-terminology.create-job`) resets them when it finishes; an `ADD` or `REMOVE` upload also
   resets them as each part of it is stored. A pre-expansion job that had already started when the `CodeSystem` was
   stored is discarded when it finishes, so it cannot store the old codes. A job that starts while the `CodeSystem`
-  is being stored is not discarded and can still store them: if a `ValueSet`'s expansion lacks the new codes,
-  invoke `$invalidate-expansion` on it.
+  is being stored waits until it is stored, or is discarded too.
 
   A `ValueSet` that uses the `CodeSystem` only through an included `ValueSet` keeps its status and expansion,
   unless its expansion already holds codes from the `CodeSystem`: invoke `$invalidate-expansion` on it after

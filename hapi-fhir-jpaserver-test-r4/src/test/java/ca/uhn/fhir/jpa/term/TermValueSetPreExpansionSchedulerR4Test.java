@@ -70,6 +70,7 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 		myStorageSettings.setPreExpandValueSets(defaults.isPreExpandValueSets());
 		myStorageSettings.setEnableTaskPreExpandValueSets(true);
 		myScheduler.setMaxRunningJobsForUnitTest(TermValueSetPreExpansionScheduler.MAX_RUNNING_JOBS);
+		myScheduler.setPageSizeForUnitTest(100);
 		myBatch2JobHelper.enableMaintenanceRunner(true);
 	}
 
@@ -258,6 +259,37 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 		}
 	}
 
+	/**
+	 * A page size of one, so that the queued jobs are read over several pages.
+	 */
+	@Test
+	void startPreExpansionJobs_queuedJobsOnSeveralPages_startsAJobOnlyForTheValueSetWithoutOne() {
+		myStorageSettings.setPreExpandValueSets(true);
+		myScheduler.setPageSizeForUnitTest(1);
+		myCodeSystemDao.create(newCodeSystemHolding(CS_URL, "A"), mySrd);
+		myBatch2JobHelper.awaitNoJobsRunning();
+
+		// Given a ValueSet stored while no job was started for it, then two stored with their jobs not run yet
+		myStorageSettings.setEnableTaskPreExpandValueSets(false);
+		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL + "3", null), mySrd);
+		myStorageSettings.setEnableTaskPreExpandValueSets(true);
+		myBatch2JobHelper.enableMaintenanceRunner(false);
+		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL, null), mySrd);
+		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL_2, null), mySrd);
+		assertThat(preExpansionJobs()).hasSize(2);
+
+		// When a pass runs
+		int started = myScheduler.startPreExpansionJobs();
+
+		// Then it starts a job only for the ValueSet that had none
+		assertThat(started).isEqualTo(1);
+		assertThat(preExpansionJobs())
+			.extracting(job -> job.getParameters(PreExpandValueSetParameters.class).getUrl())
+			.containsExactlyInAnyOrder(VS_URL, VS_URL_2, VS_URL + "3");
+		myBatch2JobHelper.enableMaintenanceRunner(true);
+		myBatch2JobHelper.awaitNoJobsRunning();
+	}
+
 	@Test
 	void scheduleJobs_schedulesAClusteredPassEveryTenSeconds() {
 		ISchedulerService schedulerService = mock(ISchedulerService.class);
@@ -300,7 +332,7 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 	}
 
 	@Test
-	void startPreExpansionJobs_startsTheJobWithASystemRequestOnTheValueSetsPartition() {
+	void startPreExpansionJobs_startsTheJobWithASystemRequestOnTheDefaultPartition() {
 		myStorageSettings.setPreExpandValueSets(true);
 
 		// Given a ValueSet stored while no job was started for it, and the request each job is created with recorded
@@ -319,7 +351,7 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 			myInterceptorRegistry.unregisterAllAnonymousInterceptors();
 		}
 
-		// Then the job is created with a system request on the ValueSet's partition
+		// Then the job is created with a system request on the default partition, which holds every ValueSet
 		assertThat(jobRequests)
 			.singleElement()
 			.isInstanceOfSatisfying(SystemRequestDetails.class, request -> assertThat(request.getRequestPartitionId())

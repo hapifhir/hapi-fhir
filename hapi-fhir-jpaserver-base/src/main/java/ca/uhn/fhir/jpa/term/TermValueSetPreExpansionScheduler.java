@@ -22,7 +22,6 @@ package ca.uhn.fhir.jpa.term;
 import ca.uhn.fhir.batch2.api.IJobCoordinator;
 import ca.uhn.fhir.batch2.model.JobInstance;
 import ca.uhn.fhir.batch2.model.JobInstanceStartRequest;
-import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.batch2.jobs.term.custom.ImportCustomTerminologyJobAppCtx;
 import ca.uhn.fhir.jpa.batch2.jobs.term.icd.ImportIcdJobAppCtx;
@@ -35,7 +34,6 @@ import ca.uhn.fhir.jpa.dao.tx.IHapiTransactionService;
 import ca.uhn.fhir.jpa.entity.TermValueSet;
 import ca.uhn.fhir.jpa.entity.TermValueSetPreExpansionStatusEnum;
 import ca.uhn.fhir.jpa.model.config.PartitionSettings;
-import ca.uhn.fhir.jpa.model.entity.PartitionablePartitionId;
 import ca.uhn.fhir.jpa.model.sched.HapiJob;
 import ca.uhn.fhir.jpa.model.sched.IHasScheduledJobs;
 import ca.uhn.fhir.jpa.model.sched.ISchedulerService;
@@ -50,7 +48,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Slice;
+import org.springframework.data.domain.Sort;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -85,6 +83,7 @@ public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
 	private final IJobCoordinator myJobCoordinator;
 	private final IHapiTransactionService myTxService;
 	private int myMaxRunningJobs = MAX_RUNNING_JOBS;
+	private int myPageSize = PAGE_SIZE;
 
 	public TermValueSetPreExpansionScheduler(
 			@Nonnull JpaStorageSettings theStorageSettings,
@@ -100,7 +99,7 @@ public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
 	}
 
 	/**
-	 * Starts a pre-expansion job, on the ValueSet's partition, for each
+	 * Starts a pre-expansion job for each
 	 * {@link TermValueSetPreExpansionStatusEnum#NOT_EXPANDED NOT_EXPANDED} ValueSet that has no pre-expansion job
 	 * queued or running, oldest first, until {@link #MAX_RUNNING_JOBS} pre-expansion jobs, however started, are
 	 * queued or running. Starts none unless pre-expansion and its task are enabled, nor while a terminology upload or
@@ -113,7 +112,9 @@ public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
 		if (!myStorageSettings.isPreExpandValueSets() || !myStorageSettings.isEnableTaskPreExpandValueSets()) {
 			return 0;
 		}
-		if (!hasNotExpandedValueSet()) {
+		// Enough: each job queued or running skips at most one of them, and lowers the number of jobs to start by one
+		List<ValueSetToPreExpand> notExpandedValueSets = findNotExpandedValueSets(myMaxRunningJobs);
+		if (notExpandedValueSets.isEmpty()) {
 			return 0;
 		}
 		if (isTerminologyJobRunning()) {
@@ -129,9 +130,14 @@ public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
 			return 0;
 		}
 
+		Set<UrlAndVersion> valueSetsWithAJob = new HashSet<>(runningPreExpansionJobs);
+		List<ValueSetToPreExpand> valueSetsToPreExpand = notExpandedValueSets.stream()
+				.filter(valueSet -> !valueSetsWithAJob.contains(valueSet.urlAndVersion()))
+				.limit(jobsToStart)
+				.toList();
+
 		int started = 0;
-		for (ValueSetToPreExpand valueSet :
-				findValueSetsToPreExpand(new HashSet<>(runningPreExpansionJobs), jobsToStart)) {
+		for (ValueSetToPreExpand valueSet : valueSetsToPreExpand) {
 			if (startPreExpansionJob(valueSet)) {
 				started++;
 			}
@@ -141,12 +147,6 @@ public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
 			ourLog.info("Started {} pre-expansion jobs for ValueSets that were not pre-expanded", started);
 		}
 		return started;
-	}
-
-	private boolean hasNotExpandedValueSet() {
-		return myTxService.withSystemRequestOnDefaultPartition().readOnly().execute(() -> myTermValueSetDao
-				.findNotStagingByExpansionStatus(PageRequest.of(0, 1), TermValueSetPreExpansionStatusEnum.NOT_EXPANDED)
-				.hasContent());
 	}
 
 	/**
@@ -173,49 +173,32 @@ public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
 		List<UrlAndVersion> retVal = new ArrayList<>();
 		for (int pageIndex = 0; ; pageIndex++) {
 			List<JobInstance> instances = myJobCoordinator.getInstancesbyJobDefinitionIdAndEndedStatus(
-					PreExpandValueSetJobAppCtx.JOB_ID_PRE_EXPAND_VALUESET, false, PAGE_SIZE, pageIndex);
+					PreExpandValueSetJobAppCtx.JOB_ID_PRE_EXPAND_VALUESET, false, myPageSize, pageIndex);
 			for (JobInstance instance : instances) {
 				// A job started by ID has its URL and version filled in by its parameters validator
 				PreExpandValueSetParameters parameters = instance.getParameters(PreExpandValueSetParameters.class);
 				retVal.add(UrlAndVersion.of(parameters.getUrl(), parameters.getVersion()));
 			}
-			if (instances.size() < PAGE_SIZE) {
+			if (instances.size() < myPageSize) {
 				return retVal;
 			}
 		}
 	}
 
-	private List<ValueSetToPreExpand> findValueSetsToPreExpand(Set<UrlAndVersion> theValueSetsToSkip, int theLimit) {
-		return myTxService.withSystemRequestOnDefaultPartition().readOnly().execute(() -> {
-			List<ValueSetToPreExpand> retVal = new ArrayList<>();
-			Slice<TermValueSet> page;
-			int pageIndex = 0;
-			do {
-				page = myTermValueSetDao.findNotStagingByExpansionStatus(
-						PageRequest.of(pageIndex++, PAGE_SIZE), TermValueSetPreExpansionStatusEnum.NOT_EXPANDED);
-				for (TermValueSet valueSet : page) {
-					if (retVal.size() == theLimit) {
-						return retVal;
-					}
-					if (!theValueSetsToSkip.contains(UrlAndVersion.of(valueSet.getUrl(), valueSet.getVersion()))) {
-						retVal.add(new ValueSetToPreExpand(
-								valueSet.getResource()
-										.getIdDt()
-										.toUnqualifiedVersionless()
-										.getValue(),
-								valueSet.getUrl(),
-								valueSet.getVersion(),
-								PartitionablePartitionId.toRequestPartitionId(
-										valueSet.getPartitionId(), myPartitionSettings)));
-					}
-				}
-			} while (page.hasNext());
-			return retVal;
-		});
+	/**
+	 * @return the first {@code theCount} NOT_EXPANDED ValueSets, oldest first
+	 */
+	private List<ValueSetToPreExpand> findNotExpandedValueSets(int theCount) {
+		PageRequest oldestFirst = PageRequest.of(0, theCount, Sort.by("myId"));
+		return myTxService.withSystemRequestOnDefaultPartition().readOnly().execute(() -> myTermValueSetDao
+				.findByExpansionStatus(oldestFirst, TermValueSetPreExpansionStatusEnum.NOT_EXPANDED)
+				.map(ValueSetToPreExpand::of)
+				.getContent());
 	}
 
 	/**
-	 * Starts the job the way storing the ValueSet does, by ID and with a system request on the ValueSet's partition.
+	 * Starts the job as storing the ValueSet does: by ID, with a system request on the default partition, which holds
+	 * every ValueSet.
 	 */
 	private boolean startPreExpansionJob(ValueSetToPreExpand theValueSet) {
 		PreExpandValueSetParameters parameters = new PreExpandValueSetParameters();
@@ -231,7 +214,8 @@ public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
 				theValueSet.version());
 		try {
 			myJobCoordinator.startInstance(
-					SystemRequestDetails.forRequestPartitionId(theValueSet.partitionId()), startRequest);
+					SystemRequestDetails.forRequestPartitionId(myPartitionSettings.getDefaultRequestPartitionId()),
+					startRequest);
 			return true;
 		} catch (RuntimeException e) {
 			// One ValueSet must not keep the others from being pre-expanded. The next pass tries it again.
@@ -247,6 +231,10 @@ public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
 
 	void setMaxRunningJobsForUnitTest(int theMaxRunningJobs) {
 		myMaxRunningJobs = theMaxRunningJobs;
+	}
+
+	void setPageSizeForUnitTest(int thePageSize) {
+		myPageSize = thePageSize;
 	}
 
 	@Override
@@ -273,6 +261,20 @@ public class TermValueSetPreExpansionScheduler implements IHasScheduledJobs {
 		}
 	}
 
-	private record ValueSetToPreExpand(
-			String resourceId, String url, @Nullable String version, RequestPartitionId partitionId) {}
+	private record ValueSetToPreExpand(String resourceId, String url, @Nullable String version) {
+		static ValueSetToPreExpand of(TermValueSet theValueSet) {
+			return new ValueSetToPreExpand(
+					theValueSet
+							.getResource()
+							.getIdDt()
+							.toUnqualifiedVersionless()
+							.getValue(),
+					theValueSet.getUrl(),
+					theValueSet.getVersion());
+		}
+
+		UrlAndVersion urlAndVersion() {
+			return UrlAndVersion.of(url, version);
+		}
+	}
 }

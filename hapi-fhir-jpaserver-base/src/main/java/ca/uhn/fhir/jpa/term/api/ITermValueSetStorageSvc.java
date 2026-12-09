@@ -98,7 +98,9 @@ public interface ITermValueSetStorageSvc {
 	/**
 	 * Takes a ValueSet that is being staged (see {@link #startStagingVersion(String, String)})
 	 * and activates it so that it becomes the active version. If a CodeSystem it uses was stored while the staging
-	 * version was being expanded, the staging version is deleted instead, and the active version is kept.
+	 * version was being expanded, or the active version is otherwise no longer
+	 * {@link TermValueSetPreExpansionStatusEnum#EXPANSION_IN_PROGRESS EXPANSION_IN_PROGRESS}, the staging version is
+	 * deleted instead, and the active version is kept.
 	 *
 	 * @param theValueSetUrl The ValueSet URL
 	 * @param theStagingVersionId The staging version ID
@@ -148,7 +150,9 @@ public interface ITermValueSetStorageSvc {
 	 * CodeSystem, and of those that include it directly. This includes the staging version of a ValueSet being
 	 * pre-expanded, which {@link #activateStagingVersion(String, String)} then deletes instead of activating. Failed
 	 * ValueSets keep their expansion error. All of them are left
-	 * {@link TermValueSetPreExpansionStatusEnum#NOT_EXPANDED NOT_EXPANDED}; no pre-expansion job is started.
+	 * {@link TermValueSetPreExpansionStatusEnum#NOT_EXPANDED NOT_EXPANDED}; no pre-expansion job is started. Those
+	 * already NOT_EXPANDED are locked until the transaction ends, so that a pre-expansion starting on one meanwhile
+	 * waits for the new concepts.
 	 * Should be called whenever a CodeSystem is created or updated so that stale expansions are
 	 * not used for code validation.
 	 *

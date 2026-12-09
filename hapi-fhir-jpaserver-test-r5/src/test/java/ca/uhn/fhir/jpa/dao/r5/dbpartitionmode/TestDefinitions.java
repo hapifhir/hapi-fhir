@@ -2250,7 +2250,7 @@ abstract class TestDefinitions implements ITestDataBuilder {
 	 */
 	// Created by Claude Opus 5.5
 	@Test
-	void testScheduledPreExpansion_valueSetNotExpanded_startsItsJobOnItsPartitionAndExpandsIt() {
+	void testScheduledPreExpansion_valueSetNotExpanded_startsItsJobOnDefaultPartitionAndExpandsIt() {
 		// Setup
 		myStorageSettings.setPreExpandValueSets(true);
 		myStorageSettings.setEnableTaskPreExpandValueSets(false);
