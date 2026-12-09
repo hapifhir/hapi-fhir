@@ -64,19 +64,16 @@ described in
 
 ## Searches using `:in` or `:not-in` over large ValueSets
 
-Previously queries that returned more codes than the maximum expansion size (`JpaStorageSettings.setMaximumExpansionSize`. 
-1000 by default) would search with only the codes found upto that limit.
+Previously, a search using the `:in` or `:not-in` modifier over a ValueSet with more codes than the maximum
+expansion size (`JpaStorageSettings.setMaximumExpansionSize`, 1000 by default) searched with only the first codes up
+to that limit, with no error or warning.
 
-An `:in` search missed resources whose codes were past the limit, while a `:not-in` search
-would return resources whose code is in the ValueSet. No error or warning was given.
+An `:in` search missed resources whose code was past the limit, and a
+`:not-in` search returned resources whose code is in the ValueSet.
 
-Such queries now fail with an HTTP 501, and the message names the ValueSet and the limit.
+Such searches now fail with HTTP 501, and the message names the ValueSet and the limit. Searches over smaller
+ValueSets are unchanged.
 
-Searches over smaller ValueSets are unchanged.
-
-If a client searches over ValueSets this large, those searches will fail after the upgrade.
-
-Raising the maximum expansion size will allow these searches to work, but at an unknown performance
-cost.
-
-For now, searches over extremely large ValueSets are considered 'unsupported'.
+If a client searches over ValueSets this large, those searches fail after the upgrade. Raising the maximum expansion
+size lets them run, but every code is then listed in a single database query, and how that performs with thousands
+of codes has not been checked.

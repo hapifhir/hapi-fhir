@@ -1,8 +1,6 @@
 ---
 type: fix
 issue: 8989
-title: "Previously, ValueSet searches using `:in` or `:not-in` filters
-    would return incorrect results when there were more expanded codes
-    than the `JpaStorageSettings.setMaximumExpansionSize`.
-    Such queries will now fail instead of silently returning wrong results.
-"
+title: "Previously, a search using the `:in` or `:not-in` modifier over a ValueSet with more codes than the
+  maximum expansion size (`JpaStorageSettings.setMaximumExpansionSize`) searched with only some of its codes,
+  so it could return wrong results. Such a search now fails with HTTP 501; see the upgrade notes."
