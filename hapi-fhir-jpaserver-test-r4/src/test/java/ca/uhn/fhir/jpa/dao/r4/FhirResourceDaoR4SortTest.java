@@ -376,7 +376,6 @@ public class FhirResourceDaoR4SortTest extends BaseJpaR4Test {
 	/**
 	 * Define a composition SP for document Bundles, and sort by it.
 	 * The chain is referencing the Bundle contents.
-	 * @see https://smilecdr.com/docs/fhir_storage_relational/chained_searches_and_sorts.html#document-and-message-search-parameters
 	 */
 	@Test
 	void testSortByCompositionSP() {

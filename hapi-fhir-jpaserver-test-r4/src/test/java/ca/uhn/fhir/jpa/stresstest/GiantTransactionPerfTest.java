@@ -431,6 +431,26 @@ public class GiantTransactionPerfTest {
 		}
 
 		@Override
+		public Slice<ResourceHistoryTablePk> findIdsOfPreviousVersionsOfResourcesInPartitionIds(Pageable thePage, String theResourceName, List<Integer> thePartitionIds) {
+			throw new UnsupportedOperationException();
+		}
+
+		@Override
+		public Slice<ResourceHistoryTablePk> findIdsOfPreviousVersionsOfResourcesInPartitionIdsOrNullPartition(Pageable thePage, String theResourceName, List<Integer> thePartitionIds) {
+			throw new UnsupportedOperationException();
+		}
+
+		@Override
+		public Slice<ResourceHistoryTablePk> findIdsOfPreviousVersionsOfResourcesInPartitionIds(Pageable thePage, List<Integer> thePartitionIds) {
+			throw new UnsupportedOperationException();
+		}
+
+		@Override
+		public Slice<ResourceHistoryTablePk> findIdsOfPreviousVersionsOfResourcesInPartitionIdsOrNullPartition(Pageable thePage, List<Integer> thePartitionIds) {
+			throw new UnsupportedOperationException();
+		}
+
+		@Override
 		public void updateVersion(JpaPidFk theId, long theOldVersion, long theNewVersion) {
 			throw new UnsupportedOperationException();
 		}
