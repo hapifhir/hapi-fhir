@@ -212,7 +212,8 @@ public enum VersionEnum {
 	V8_13_0,
 	V8_14_0,
 	V9_0_0,
-	V9_0_1;
+	V9_0_1,
+	V9_0_2;
 
 	public static VersionEnum latestVersion() {
 		VersionEnum[] values = VersionEnum.values();
