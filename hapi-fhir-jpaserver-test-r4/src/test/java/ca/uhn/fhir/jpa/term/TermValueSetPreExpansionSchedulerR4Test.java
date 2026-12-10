@@ -20,6 +20,7 @@
 package ca.uhn.fhir.jpa.term;
 
 import ca.uhn.fhir.batch2.model.JobInstance;
+import ca.uhn.fhir.batch2.model.JobInstanceStartRequest;
 import ca.uhn.fhir.batch2.model.StatusEnum;
 import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
@@ -214,6 +215,60 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 		// Then the first pass starts jobs for the two oldest, and the second for the last
 		assertThat(started).isEqualTo(2);
 		assertThat(urlsStartedFirst).containsExactlyInAnyOrder(VS_URL, VS_URL_2);
+		assertThat(startedBySecondPass).isEqualTo(1);
+		for (String url : urls) {
+			assertThat(findTermValueSet(url, null).getExpansionStatus())
+				.isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED);
+		}
+	}
+
+	/**
+	 * The pass goes oldest first, so a ValueSet whose job cannot be started must not keep the others from being
+	 * pre-expanded.
+	 */
+	@Test
+	void startPreExpansionJobs_startOfOneJobFails_startsTheOthersAndReturnsTheirCount() {
+		myStorageSettings.setPreExpandValueSets(true);
+		myCodeSystemDao.create(newCodeSystemHolding(CS_URL, "A"), mySrd);
+		myBatch2JobHelper.awaitNoJobsRunning();
+
+		// Given three ValueSets stored while no job was started for them, and the start of the oldest one's job failing
+		myStorageSettings.setEnableTaskPreExpandValueSets(false);
+		List<String> urls = List.of(VS_URL, VS_URL_2, VS_URL + "3");
+		List<String> ids = new ArrayList<>();
+		for (String url : urls) {
+			ids.add(myValueSetDao
+				.create(newValueSetIncludingWholeCodeSystem(url, null), mySrd)
+				.getId()
+				.toUnqualifiedVersionless()
+				.getValue());
+		}
+		myStorageSettings.setEnableTaskPreExpandValueSets(true);
+		myInterceptorRegistry.registerAnonymousInterceptor(Pointcut.STORAGE_PRECREATE_BATCH_JOB_INSTANCE, (pointcut, params) -> {
+			PreExpandValueSetParameters parameters =
+				params.get(JobInstanceStartRequest.class).getParameters(PreExpandValueSetParameters.class);
+			if (ids.get(0).equals(parameters.getId())) {
+				throw new IllegalStateException("Job start failed");
+			}
+		});
+
+		// When a pass runs, and runs again once the start no longer fails and the jobs have ended
+		int started;
+		try {
+			started = myScheduler.startPreExpansionJobs();
+		} finally {
+			myInterceptorRegistry.unregisterAllAnonymousInterceptors();
+		}
+		List<String> urlsStartedFirst = preExpansionJobs().stream()
+			.map(job -> job.getParameters(PreExpandValueSetParameters.class).getUrl())
+			.toList();
+		myBatch2JobHelper.awaitNoJobsRunning();
+		int startedBySecondPass = myScheduler.startPreExpansionJobs();
+		myBatch2JobHelper.awaitNoJobsRunning();
+
+		// Then the first pass starts and counts the jobs of the other two, and the second starts the oldest one's
+		assertThat(started).isEqualTo(2);
+		assertThat(urlsStartedFirst).containsExactlyInAnyOrder(VS_URL_2, VS_URL + "3");
 		assertThat(startedBySecondPass).isEqualTo(1);
 		for (String url : urls) {
 			assertThat(findTermValueSet(url, null).getExpansionStatus())
