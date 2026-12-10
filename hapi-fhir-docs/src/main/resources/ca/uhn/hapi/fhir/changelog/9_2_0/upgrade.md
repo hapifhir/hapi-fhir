@@ -81,11 +81,11 @@ again:
 A new scheduled task queues a pre-expansion job for each `NOT_EXPANDED` ValueSet that has none, while fewer than
 50 pre-expansion jobs are queued or running. See [the scheduled pre-expansion](/hapi-fhir/docs/server_jpa/valueset_expansion.html#scheduled-pre-expansion).
 
-After the upgrade it also picks up the ValueSets already `NOT_EXPANDED`, such as those whose pre-expansion
+After the upgrade it also pre-expands the ValueSets already `NOT_EXPANDED`, such as those whose pre-expansion
 `CodeSystem` changes reset since HAPI FHIR 8.12.0, so a server with many of them runs pre-expansion jobs for a while.
 The task runs every 10 seconds. It waits while a terminology upload or asynchronous package install job is queued
 or running.
 
-The task does not fix ValueSets that are marked `EXPANDED` but are missing codes, because it only picks up
+The task does not fix ValueSets that are marked `EXPANDED` but are missing codes, because it only pre-expands
 ValueSets that are `NOT_EXPANDED`. To fix those, follow "Expansions Missing Codes After a CodeSystem Was Stored"
 above.

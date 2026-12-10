@@ -60,8 +60,8 @@ job depends on which resource changed:
   `expansionStatus=NOT_EXPANDED`. A terminology upload
   (`$hapi.fhir.upload-terminology.create-job`) resets them when it finishes; an `ADD` or `REMOVE` upload also
   resets them as each part of it is stored. A pre-expansion job that had already started when the `CodeSystem` was
-  stored is discarded when it finishes, so it cannot store the old codes. A job that starts during the store either
-  waits for the store to finish or is also discarded.
+  stored is discarded when it finishes, so it cannot store the old codes. A job that starts while the `CodeSystem` is
+  being stored either waits until it is stored or is also discarded.
 
   A `ValueSet` that uses the `CodeSystem` only through an included `ValueSet` keeps its status and expansion,
   unless its expansion already holds codes from the `CodeSystem`: invoke `$invalidate-expansion` on it after
@@ -81,7 +81,7 @@ job depends on which resource changed:
   It queues nothing while a terminology upload job or an asynchronous package install job is queued or running, so
   that it does not queue jobs for ValueSets the upload or install is still resetting.
 
-  It does not wait for other bulk loads, such as a synchronous package install, a bulk `$import` or a script
+  It does not wait for other large loads, such as a synchronous package install, a bulk `$import` or a script
   storing `CodeSystem`s. A job it queues during such a load can be reset by a later `CodeSystem` in the same load and
   run again. The expansions are still correct, but the load runs more pre-expansion jobs than it needs. For a long load of
   `CodeSystem`s used by many or large ValueSets, disable the pre-expansion task
