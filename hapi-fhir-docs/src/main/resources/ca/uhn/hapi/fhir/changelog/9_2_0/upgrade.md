@@ -76,8 +76,12 @@ again:
    the next. Invalidating them all at once slows other background jobs, and code validation against these ValueSets,
    until every pre-expansion has finished.
 
-## Breaking Changes
+## `:in` and `:not-in` Searches Over Large ValueSets
 
-* `:in` and `:not-in` searches over a ValueSet with more codes than the maximum expansion size now fail with
-  HTTP 501 instead of searching with only some of its codes. See
-  [JPA Server Search](/hapi-fhir/docs/server_jpa/search.html#in-not-in-large-valuesets).
+`:in` and `:not-in` searches over a ValueSet with more codes than the maximum expansion size now fail with HTTP 501
+instead of searching with only some of its codes. See
+[JPA Server Search](/hapi-fhir/docs/server_jpa/search.html#in-not-in-large-valuesets).
+
+This includes `:in` and `:not-in` searches added by
+[`SearchNarrowingInterceptor`](/hapi-fhir/docs/security/search_narrowing_interceptor.html). To narrow by a ValueSet
+this large, use [ResultSet Narrowing](/hapi-fhir/docs/security/search_narrowing_interceptor.html#resultset-narrowing).

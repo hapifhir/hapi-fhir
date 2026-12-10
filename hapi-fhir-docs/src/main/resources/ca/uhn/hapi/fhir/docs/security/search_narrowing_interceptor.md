@@ -54,7 +54,7 @@ In the example below, searches are narrowed as shown below:
 * Searches for http://localhost:8000/Observation become http://localhost:8000/Observation?code:in=http://hl7.org/fhir/ValueSet/observation-vitalsignresult
 * Searches for http://localhost:8000/Encounter become http://localhost:8000/Encounter?class:not-in=http://my-forbidden-encounter-classes
 
-Important note: ValueSet Membership rules are only applied in cases where the ValueSet expansion has a code count below a configurable threshold (default is 500). To narrow searches with a larger ValueSet expansion, it is necessary to also enable [ResultSet Narrowing](#resultset-narrowing). On a JPA server, keep this threshold (`setPostFilterLargeValueSetThreshold`) at or below the [maximum expansion size](/hapi-fhir/docs/server_jpa/search.html#in-not-in-large-valuesets): a narrowed search over a ValueSet with more codes than the maximum expansion size fails with HTTP 501.
+Important note: ValueSet Membership rules are only applied in cases where the ValueSet expansion has a code count below a configurable threshold (default is 500). To narrow searches with a larger ValueSet expansion, it is necessary to also enable [ResultSet Narrowing](#resultset-narrowing).
 
 ```java
 {{snippet:classpath:/ca/uhn/hapi/fhir/docs/AuthorizationInterceptors.java|narrowingByCode}}
@@ -79,6 +79,7 @@ However this is not always possible:
 
 * If the ValueSet expansion is too large, it is inefficient to use it in an `:in` clause and the SearchNarrowingInterceptor will not do so.
 * If the ValueSet uses a CodeSystem, or a CodeSystem version, the server does not have, the narrowed search returns an error, and `withCodeInValueSet` / `withCodeNotInValueSet` rules deny access, because membership in the ValueSet cannot be established.
+* On a JPA server, if the ValueSet has more codes than the [maximum expansion size](/hapi-fhir/docs/server_jpa/search.html#in-not-in-large-valuesets), the narrowed search fails with HTTP 501.
 * If the result in question is fetched through an `_include` or `_revinclude` parameter, it is not possible to filter it by adding URL parameters.
 * If the result in question is being returned as a result of an operation (e.g. `Patient/[id]/$expand`), it is not possible to filter it by adding URL parameters.
 

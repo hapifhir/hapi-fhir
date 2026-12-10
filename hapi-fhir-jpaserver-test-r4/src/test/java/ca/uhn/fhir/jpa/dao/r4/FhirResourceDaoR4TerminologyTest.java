@@ -24,7 +24,6 @@ import ca.uhn.fhir.jpa.validation.JpaValidationSupportChain;
 import ca.uhn.fhir.parser.IParser;
 import ca.uhn.fhir.rest.param.TokenParam;
 import ca.uhn.fhir.rest.param.TokenParamModifier;
-import ca.uhn.fhir.rest.server.exceptions.BaseServerResponseException;
 import ca.uhn.fhir.rest.server.exceptions.InternalErrorException;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.NotImplementedOperationException;
@@ -2056,8 +2055,8 @@ public class FhirResourceDaoR4TerminologyTest extends BaseJpaR4Test {
 
 		// Test & Verify
 		assertThatThrownBy(() -> toUnqualifiedVersionlessIdValues(myObservationDao.search(params, mySrd)))
-				.isInstanceOf(BaseServerResponseException.class)
-				.isNotInstanceOf(InternalErrorException.class)
+				.isInstanceOf(InvalidRequestException.class)
+				.hasMessageContaining("HAPI-4000")
 				.hasMessageContaining(expansionError);
 	}
 

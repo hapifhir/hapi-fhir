@@ -2,5 +2,6 @@
 type: fix
 issue: 8989
 title: "Previously, `:in` and `:not-in` searches over a ValueSet with more codes than the maximum expansion size
-  searched with only some of its codes, so they could return wrong results. These searches now fail with HTTP 501;
-  see the upgrade notes."
+  searched with only some of its codes: `:in` could miss matching resources, and `:not-in` could return resources
+  whose code is in the ValueSet. These searches now fail with HTTP 501, including those added by
+  [`SearchNarrowingInterceptor`](/hapi-fhir/docs/security/search_narrowing_interceptor.html)."
