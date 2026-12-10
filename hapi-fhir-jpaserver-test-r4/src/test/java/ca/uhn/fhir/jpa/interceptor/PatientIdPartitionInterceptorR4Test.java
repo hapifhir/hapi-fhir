@@ -1314,6 +1314,7 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 		myStorageSettings.setResourceServerIdStrategy(JpaStorageSettings.IdStrategyEnum.UUID);
 
 		Patient patient = buildPatientWithPreAssignedServerId();
+		String preAssignedIdPart = (String) patient.getUserData(JpaConstants.RESOURCE_ID_SERVER_ASSIGNED_VALUE);
 		patient.addIdentifier().setSystem("http://ids").setValue("A");
 		String patientFullUrl = IdType.newRandomUuid().getValue();
 
@@ -1327,6 +1328,7 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 		// Verify
 		String patientLocation = response.getEntry().get(0).getResponse().getLocation();
 		IdType createdPatientId = new IdType(patientLocation);
+		assertThat(createdPatientId.getIdPart()).isNotEqualTo(preAssignedIdPart);
 		String subject = readSubjectOfObservationAtEntry(response, 1);
 		assertThat(subject).isEqualTo(createdPatientId.toUnqualifiedVersionless().getValue());
 	}
