@@ -21,6 +21,7 @@ package ca.uhn.fhir.jpa.migrate;
 
 import ca.uhn.fhir.context.ConfigurationException;
 import ca.uhn.fhir.i18n.Msg;
+import jakarta.annotation.Nullable;
 import org.hibernate.cfg.AvailableSettings;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -81,6 +82,16 @@ public class SchemaMigrator {
 	private List<IHapiMigrationCallback> myCallbacks = Collections.emptyList();
 
 	private final HapiMigrationStorageSvc myHapiMigrationStorageSvc;
+
+	/**
+	 * See {@link HapiMigrator#setBaselineVersion(String)}
+	 */
+	private String myBaselineVersion;
+
+	/**
+	 * See {@link HapiMigrator#setExistingSchemaFromCurrentDdl(boolean)}
+	 */
+	private boolean myExistingSchemaFromCurrentDdl;
 
 	/**
 	 * Constructor
@@ -179,11 +190,34 @@ public class SchemaMigrator {
 		migrator.setCallbacks(myCallbacks);
 		migrator.setDryRun(myDryRun);
 		migrator.setRunHeavyweightSkippableTasks(myRunHeavyweightMigrationTasks);
+		migrator.setBaselineVersion(myBaselineVersion);
+		migrator.setExistingSchemaFromCurrentDdl(myExistingSchemaFromCurrentDdl);
 		return migrator;
 	}
 
 	public void setDriverType(DriverTypeEnum theDriverType) {
 		myDriverType = theDriverType;
+	}
+
+	/**
+	 * See {@link HapiMigrator#setBaselineVersion(String)}. Only needed once, for the first migration of an existing
+	 * schema whose creation the migration table does not record; {@link #migrate()} fails once the migration table
+	 * records it.
+	 *
+	 * @param theBaselineVersion the baseline version, or {@literal null} for none
+	 */
+	public void setBaselineVersion(@Nullable String theBaselineVersion) {
+		myBaselineVersion = theBaselineVersion;
+	}
+
+	/**
+	 * See {@link HapiMigrator#setExistingSchemaFromCurrentDdl(boolean)}. Unlike a baseline version, this can stay set.
+	 *
+	 * @param theExistingSchemaFromCurrentDdl whether an existing schema whose creation the migration table does not
+	 * 	record was created from the DDL script of this release
+	 */
+	public void setExistingSchemaFromCurrentDdl(boolean theExistingSchemaFromCurrentDdl) {
+		myExistingSchemaFromCurrentDdl = theExistingSchemaFromCurrentDdl;
 	}
 
 	public void setCallbacks(List<IHapiMigrationCallback> theCallbacks) {
