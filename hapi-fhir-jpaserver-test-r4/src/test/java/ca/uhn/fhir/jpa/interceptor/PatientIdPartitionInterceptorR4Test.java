@@ -1373,6 +1373,47 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 			assertThat(observations.getAllResources()).hasSize(2);
 		}
 
+		@Test
+		void testTransaction_conditionalCreatePatientWithPreAssignedServerId_sameTagMatchUrlTwice_createsOnePatient() {
+			// Setup
+			myStorageSettings.setResourceServerIdStrategy(JpaStorageSettings.IdStrategyEnum.UUID);
+
+			Patient preAssignedPatient = buildPatientWithPreAssignedServerId();
+			preAssignedPatient.getMeta().addTag("http://tags", "A", null);
+			String preAssignedPatientFullUrl = IdType.newRandomUuid().getValue();
+
+			Patient otherPatient = new Patient();
+			otherPatient.getMeta().addTag("http://tags", "A", null);
+			String otherPatientFullUrl = IdType.newRandomUuid().getValue();
+
+			Observation preAssignedPatientObservation = buildObservationWithSubject(preAssignedPatientFullUrl);
+			Observation otherPatientObservation = buildObservationWithSubject(otherPatientFullUrl);
+
+			BundleBuilder bb = new BundleBuilder(myFhirContext);
+			bb.addTransactionCreateEntry(preAssignedPatient, preAssignedPatientFullUrl)
+					.conditional("Patient?_tag=http://tags|A");
+			bb.addTransactionCreateEntry(otherPatient, otherPatientFullUrl).conditional("Patient?_tag=http://tags|A");
+			bb.addTransactionCreateEntry(preAssignedPatientObservation);
+			bb.addTransactionCreateEntry(otherPatientObservation);
+
+			// Test
+			mySystemDao.transaction(mySrd, bb.getBundleTyped());
+
+			// Verify
+			SearchParameterMap patientsWithTag =
+					SearchParameterMap.newSynchronous("_tag", new TokenParam("http://tags", "A"));
+			IBundleProvider patients = myPatientDao.search(patientsWithTag, mySrd);
+			List<IBaseResource> createdPatients = patients.getAllResources();
+			assertThat(createdPatients).hasSize(1);
+
+			IIdType createdPatientId = createdPatients.get(0).getIdElement().toUnqualifiedVersionless();
+			ReferenceParam createdPatientReference = new ReferenceParam(createdPatientId.getValue());
+			SearchParameterMap observationsOfCreatedPatient =
+					SearchParameterMap.newSynchronous("subject", createdPatientReference);
+			IBundleProvider observations = myObservationDao.search(observationsOfCreatedPatient, mySrd);
+			assertThat(observations.getAllResources()).hasSize(2);
+		}
+
 		@ParameterizedTest
 		@ValueSource(strings = {"Patient?_id=%s", "Patient?_id=%s&active=true"})
 		void testTransaction_conditionalCreatePatientWithPreAssignedServerId_matchUrlSelectsExistingPatient_doesNotUpdatePatient(
