@@ -1,0 +1,6 @@
+---
+type: fix
+issue: 8939
+title: "The `skip-versions` option of the `migrate-database` command now also skips migrations given in the format of
+  its help text and the upgrade notes, e.g. `8_8_0.20251208.10`. Before, it only skipped migrations given as e.g.
+  `8.8.0.20251208.10`, and ignored the other format without a message."
