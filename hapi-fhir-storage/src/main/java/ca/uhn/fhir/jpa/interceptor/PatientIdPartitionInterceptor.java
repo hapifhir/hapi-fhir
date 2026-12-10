@@ -62,6 +62,7 @@ import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.MethodNotAllowedException;
 import ca.uhn.fhir.rest.server.interceptor.InterceptorOrders;
 import ca.uhn.fhir.rest.server.provider.ProviderConstants;
+import ca.uhn.fhir.rest.server.util.MatchUrlUtil;
 import ca.uhn.fhir.storage.PreviousVersionReader;
 import ca.uhn.fhir.storage.TransactionBundleNormalizer;
 import ca.uhn.fhir.storage.interceptor.AutoCreatePlaceholderReferenceTargetRequest;
@@ -76,6 +77,8 @@ import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.Validate;
+import org.apache.http.NameValuePair;
+import org.hl7.fhir.instance.model.api.IAnyResource;
 import org.hl7.fhir.instance.model.api.IBase;
 import org.hl7.fhir.instance.model.api.IBaseBundle;
 import org.hl7.fhir.instance.model.api.IBaseExtension;
@@ -956,8 +959,11 @@ public class PatientIdPartitionInterceptor {
 				String newReference =
 						theMatchUrlToMintedReference.computeIfAbsent(conditionalUrl, k -> newPatientReference);
 				theIdSubstitutions.put(theFullUrl, newReference);
+				// A match on this URL can only be the Patient with the pre-assigned ID
+				boolean matchUrlSelectsPreAssignedId =
+						createHasPreAssignedId && matchUrlSelectsId(conditionalUrl, preAssignedId);
 				boolean staysConditionalCreate =
-						"POST".equals(method) && (resolution.prefetched() || createHasPreAssignedId);
+						"POST".equals(method) && (resolution.prefetched() || matchUrlSelectsPreAssignedId);
 				if (staysConditionalCreate) {
 					// The entry stays a conditional POST with the minted id stamped as server-assigned.
 					stampServerAssignedId(resource, newReference);
@@ -971,6 +977,24 @@ public class PatientIdPartitionInterceptor {
 				}
 			}
 		}
+	}
+
+	/**
+	 * Returns true if the match URL has an {@code _id} parameter whose value is the given ID, so that it can only
+	 * match the Patient with that ID.
+	 */
+	private static boolean matchUrlSelectsId(String theMatchUrl, String thePatientId) {
+		IdDt patientId = new IdDt(thePatientId);
+		List<NameValuePair> parameters = MatchUrlUtil.translateMatchUrl(theMatchUrl);
+		for (NameValuePair parameter : parameters) {
+			if (IAnyResource.SP_RES_ID.equals(parameter.getName())) {
+				IdDt selectedId = new IdDt(parameter.getValue());
+				if (patientId.getIdPart().equals(selectedId.getIdPart())) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	/**
