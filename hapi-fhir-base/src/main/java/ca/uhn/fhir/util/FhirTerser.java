@@ -1542,7 +1542,7 @@ public class FhirTerser {
 		if (canContain) {
 			for (IBaseReference next : allReferences) {
 				IBaseResource resource = next.getResource();
-				if (resource != null) {
+				if (resource != null && resource != theResource) {
 					if (resource.getIdElement().isEmpty()
 							|| resource.getIdElement().isLocal()) {
 

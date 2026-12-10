@@ -209,6 +209,34 @@ public class FhirTerserR4Test {
 	}
 
 	@Test
+	void testContainResourcesWithModify_ReferenceToItselfIsNotContained() {
+		Patient patient = new Patient();
+		patient.setActive(true);
+		Reference selfReference = patient.addLink().getOther();
+		selfReference.setReference("Patient/self-ref");
+		selfReference.setResource(patient);
+
+		myCtx.newTerser().containResources(patient, null, true);
+
+		assertThat(patient.getContained()).isEmpty();
+		assertThat(selfReference.getReference()).isEqualTo("Patient/self-ref");
+	}
+
+	@Test
+	void testEncodeResourceWithReferenceToItself() {
+		Patient patient = new Patient();
+		patient.setActive(true);
+		Reference selfReference = patient.addLink().getOther();
+		selfReference.setReference("Patient/self-ref");
+		selfReference.setResource(patient);
+
+		String encoded = myCtx.newJsonParser().encodeResourceToString(patient);
+
+		assertThat(encoded).doesNotContain("contained");
+		assertThat(encoded).contains("\"reference\":\"Patient/self-ref\"");
+	}
+
+	@Test
 	public void testContainedResourcesWithModify_DoubleLink() {
 		Substance ingredient = new Substance();
 		ingredient.getCode().addCoding().setSystem("system").setCode("code");
