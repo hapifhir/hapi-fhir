@@ -1,0 +1,6 @@
+---
+type: fix
+issue: 8937
+title: "The `installed_by` column of the migration table now records the HAPI FHIR release that ran the migration, e.g.
+  `V8_10_1`. Some patch releases recorded a later version before, e.g. 8.6.1 recorded `V8_8_0`, and 8.10.1 recorded
+  `V8_12_0`."
