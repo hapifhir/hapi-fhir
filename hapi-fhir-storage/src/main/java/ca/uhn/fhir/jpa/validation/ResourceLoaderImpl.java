@@ -19,6 +19,7 @@
  */
 package ca.uhn.fhir.jpa.validation;
 
+import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
@@ -34,8 +35,10 @@ public class ResourceLoaderImpl implements IResourceLoader {
 	DaoRegistry myDaoRegistry;
 
 	@Override
-	public <T extends IBaseResource> T load(Class<T> theType, IIdType theId) throws ResourceNotFoundException {
-		SystemRequestDetails systemRequestDetails = SystemRequestDetails.forAllPartitions();
+	public <T extends IBaseResource> T load(Class<T> theType, IIdType theId, RequestPartitionId theRequestPartitionId)
+			throws ResourceNotFoundException {
+		SystemRequestDetails systemRequestDetails =
+				new SystemRequestDetails().setRequestPartitionId(theRequestPartitionId);
 		return myDaoRegistry.getResourceDao(theType).read(theId, systemRequestDetails);
 	}
 }

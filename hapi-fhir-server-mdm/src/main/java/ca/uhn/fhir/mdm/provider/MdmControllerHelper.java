@@ -96,9 +96,14 @@ public class MdmControllerHelper {
 		return new IdDt(theId).hasVersionIdPart();
 	}
 
-	public IAnyResource getLatestGoldenResourceFromIdOrThrowException(String theParamName, String theGoldenResourceId) {
+	/**
+	 * @param theRequestPartitionId the partition(s) the caller's request may read. The golden resource is
+	 *                              loaded only from there.
+	 */
+	public IAnyResource getLatestGoldenResourceFromIdOrThrowException(
+			String theParamName, String theGoldenResourceId, RequestPartitionId theRequestPartitionId) {
 		IdDt resourceId = MdmControllerUtil.getGoldenIdDtOrThrowException(theParamName, theGoldenResourceId);
-		IAnyResource iAnyResource = loadResource(resourceId.toUnqualifiedVersionless());
+		IAnyResource iAnyResource = loadResource(resourceId.toUnqualifiedVersionless(), theRequestPartitionId);
 		if (MdmResourceUtil.isGoldenRecord(iAnyResource)) {
 			return iAnyResource;
 		} else {
@@ -107,16 +112,21 @@ public class MdmControllerHelper {
 		}
 	}
 
-	public IAnyResource getLatestSourceFromIdOrThrowException(String theParamName, String theSourceId) {
+	/**
+	 * @param theRequestPartitionId the partition(s) the caller's request may read. The source resource is
+	 *                              loaded only from there.
+	 */
+	public IAnyResource getLatestSourceFromIdOrThrowException(
+			String theParamName, String theSourceId, RequestPartitionId theRequestPartitionId) {
 		IIdType sourceId = MdmControllerUtil.getSourceIdDtOrThrowException(theParamName, theSourceId);
-		return loadResource(sourceId.toUnqualifiedVersionless());
+		return loadResource(sourceId.toUnqualifiedVersionless(), theRequestPartitionId);
 	}
 
-	protected IAnyResource loadResource(IIdType theResourceId) {
+	protected IAnyResource loadResource(IIdType theResourceId, RequestPartitionId theRequestPartitionId) {
 		Class<? extends IBaseResource> resourceClass = myFhirContext
 				.getResourceDefinition(theResourceId.getResourceType())
 				.getImplementingClass();
-		return (IAnyResource) myResourceLoader.load(resourceClass, theResourceId);
+		return (IAnyResource) myResourceLoader.load(resourceClass, theResourceId, theRequestPartitionId);
 	}
 
 	public void validateMergeResources(IAnyResource theFromGoldenResource, IAnyResource theToGoldenResource) {

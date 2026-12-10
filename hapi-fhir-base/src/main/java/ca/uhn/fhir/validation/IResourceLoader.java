@@ -19,6 +19,7 @@
  */
 package ca.uhn.fhir.validation;
 
+import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.instance.model.api.IIdType;
@@ -26,7 +27,7 @@ import org.hl7.fhir.instance.model.api.IIdType;
 public interface IResourceLoader {
 
 	/**
-	 * Load the latest version of a given resource
+	 * Load the latest version of a given resource, looking in every partition.
 	 *
 	 * @param theType
 	 *           The type of the resource to load
@@ -34,6 +35,25 @@ public interface IResourceLoader {
 	 *           The ID of the resource to load
 	 * @throws ResourceNotFoundException
 	 *            If the resource is not known
+	 * @deprecated Use {@link #load(Class, IIdType, RequestPartitionId)}, which names the partition(s) to look in.
 	 */
-	public <T extends IBaseResource> T load(Class<T> theType, IIdType theId) throws ResourceNotFoundException;
+	@Deprecated(since = "9.2.0", forRemoval = true)
+	default <T extends IBaseResource> T load(Class<T> theType, IIdType theId) throws ResourceNotFoundException {
+		return load(theType, theId, RequestPartitionId.allPartitions());
+	}
+
+	/**
+	 * Load the latest version of a given resource, looking only in the given partition(s)
+	 *
+	 * @param theType
+	 *           The type of the resource to load
+	 * @param theId
+	 *           The ID of the resource to load
+	 * @param theRequestPartitionId
+	 *           The partition(s) to look in
+	 * @throws ResourceNotFoundException
+	 *            If the resource is not known in the given partition(s)
+	 */
+	<T extends IBaseResource> T load(Class<T> theType, IIdType theId, RequestPartitionId theRequestPartitionId)
+			throws ResourceNotFoundException;
 }
