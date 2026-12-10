@@ -272,7 +272,7 @@ public abstract class BaseTokenPredicateBuilder extends BaseSearchParamPredicate
 			if (theExpanded != null && isNotBlank(theExpanded.getError())) {
 				msg += " " + theExpanded.getError();
 			}
-			throw new InvalidRequestException(Msg.code(4000) + msg);
+			throw new InvalidRequestException(Msg.code(3101) + msg);
 		}
 		int maxLimit = myStorageSettings.getMaximumExpansionSize();
 
@@ -281,7 +281,7 @@ public abstract class BaseTokenPredicateBuilder extends BaseSearchParamPredicate
 			String msg = String.format(
 					"Unable to perform \"%s\" search on ValueSet \"%s\"; more than %d codes were returned (the server's maximum expansion size). Searching with an incomplete set would give wrong results.",
 					theModifier.getValue(), defaultIfBlank(theValueSetUrl, "<unknown>"), maxLimit);
-			throw new NotImplementedOperationException(Msg.code(4001) + msg);
+			throw new NotImplementedOperationException(Msg.code(3102) + msg);
 		}
 		theCodesToReturn.addAll(codesToAdd);
 	}

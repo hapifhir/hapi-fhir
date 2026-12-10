@@ -2056,7 +2056,7 @@ public class FhirResourceDaoR4TerminologyTest extends BaseJpaR4Test {
 		// Test & Verify
 		assertThatThrownBy(() -> toUnqualifiedVersionlessIdValues(myObservationDao.search(params, mySrd)))
 				.isInstanceOf(InvalidRequestException.class)
-				.hasMessageContaining("HAPI-4000")
+				.hasMessageContaining("HAPI-3101")
 				.hasMessageContaining(expansionError);
 	}
 
