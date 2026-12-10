@@ -59,9 +59,7 @@ job depends on which resource changed:
   request. To find them, call [`$hapi.fhir.expansion-status`](#expansion-status) with
   `expansionStatus=NOT_EXPANDED`. A terminology upload
   (`$hapi.fhir.upload-terminology.create-job`) resets them when it finishes; an `ADD` or `REMOVE` upload also
-  resets them as each part of it is stored. A pre-expansion job that had already started when the `CodeSystem` was
-  stored is discarded when it finishes, so it cannot store the old codes. A job that starts while the `CodeSystem` is
-  being stored either waits until it is stored or is also discarded.
+  resets them as each part of it is stored.
 
   A `ValueSet` that uses the `CodeSystem` only through an included `ValueSet` keeps its status and expansion,
   unless its expansion already holds codes from the `CodeSystem`: invoke `$invalidate-expansion` on it after
@@ -102,9 +100,7 @@ A job that fails unexpectedly or is cancelled before its last step also ends wit
 `FAILED_TO_EXPAND`, and `EXPANSION_ERROR` then holds the error message of the batch job. The concepts
 the job had written so far are removed by a separate batch job, `PRE_EXPAND_VALUESET_CLEANUP`. A job
 that was superseded, for example because the `ValueSet` was updated while it ran, does not change the
-status set by the job that replaced it. If a `CodeSystem` the `ValueSet` includes is stored while the job
-runs and the job then fails, the job leaves the `ValueSet` `NOT_EXPANDED`, so that the scheduled
-pre-expansion queues it again.
+status set by the job that replaced it.
 
 While a terminology reindex is running, the job waits and retries until the reindex has finished.
 
