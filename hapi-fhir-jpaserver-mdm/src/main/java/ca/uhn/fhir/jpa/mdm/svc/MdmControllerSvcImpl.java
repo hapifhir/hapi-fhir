@@ -35,6 +35,7 @@ import ca.uhn.fhir.mdm.api.IMdmControllerSvc;
 import ca.uhn.fhir.mdm.api.IMdmLinkCreateSvc;
 import ca.uhn.fhir.mdm.api.IMdmLinkQuerySvc;
 import ca.uhn.fhir.mdm.api.IMdmLinkUpdaterSvc;
+import ca.uhn.fhir.mdm.api.IMdmSettings;
 import ca.uhn.fhir.mdm.api.MdmMatchResultEnum;
 import ca.uhn.fhir.mdm.api.paging.MdmPageRequest;
 import ca.uhn.fhir.mdm.api.params.MdmHistorySearchParameters;
@@ -100,6 +101,9 @@ public class MdmControllerSvcImpl implements IMdmControllerSvc {
 	IRequestPartitionHelperSvc myRequestPartitionHelperSvc;
 
 	@Autowired
+	IMdmSettings myMdmSettings;
+
+	@Autowired
 	IJobCoordinator myJobCoordinator;
 
 	@Autowired
@@ -115,24 +119,24 @@ public class MdmControllerSvcImpl implements IMdmControllerSvc {
 
 	@Override
 	public IAnyResource mergeGoldenResources(MdmMergeGoldenResourcesParams theParams) {
-		if (theParams.getFromGoldenResource() == null) {
-			theParams.setFromGoldenResource(myMdmControllerHelper.getLatestGoldenResourceFromIdOrThrowException(
-					ProviderConstants.MDM_MERGE_GR_FROM_GOLDEN_RESOURCE_ID,
-					theParams.getFromGoldenResourceId(),
-					determineReadPartition(
-							theParams.getRequestDetails(), ProviderConstants.MDM_MERGE_GOLDEN_RESOURCES)));
+		if (theParams.getFromGoldenResource() == null || theParams.getToGoldenResource() == null) {
+			RequestPartitionId readPartition =
+					determineReadPartition(theParams.getRequestDetails(), ProviderConstants.MDM_MERGE_GOLDEN_RESOURCES);
+			if (theParams.getFromGoldenResource() == null) {
+				theParams.setFromGoldenResource(myMdmControllerHelper.getLatestGoldenResourceFromIdOrThrowException(
+						ProviderConstants.MDM_MERGE_GR_FROM_GOLDEN_RESOURCE_ID,
+						theParams.getFromGoldenResourceId(),
+						readPartition));
+			}
+			if (theParams.getToGoldenResource() == null) {
+				theParams.setToGoldenResource(myMdmControllerHelper.getLatestGoldenResourceFromIdOrThrowException(
+						ProviderConstants.MDM_MERGE_GR_TO_GOLDEN_RESOURCE_ID,
+						theParams.getToGoldenResourceId(),
+						readPartition));
+			}
 		}
 
 		IAnyResource fromGoldenResource = theParams.getFromGoldenResource();
-
-		if (theParams.getToGoldenResource() == null) {
-			theParams.setToGoldenResource(myMdmControllerHelper.getLatestGoldenResourceFromIdOrThrowException(
-					ProviderConstants.MDM_MERGE_GR_TO_GOLDEN_RESOURCE_ID,
-					theParams.getToGoldenResourceId(),
-					determineReadPartition(
-							theParams.getRequestDetails(), ProviderConstants.MDM_MERGE_GOLDEN_RESOURCES)));
-		}
-
 		IAnyResource toGoldenResource = theParams.getToGoldenResource();
 		myMdmControllerHelper.validateMergeResources(fromGoldenResource, toGoldenResource);
 		myMdmControllerHelper.validateSameVersion(fromGoldenResource, theParams.getFromGoldenResourceId());
@@ -280,19 +284,20 @@ public class MdmControllerSvcImpl implements IMdmControllerSvc {
 	}
 
 	private void convertAndValidateParameters(MdmCreateOrUpdateParams theParams, String theOperationName) {
-		if (theParams.getGoldenResource() == null) {
-			IAnyResource goldenResource = myMdmControllerHelper.getLatestGoldenResourceFromIdOrThrowException(
-					ProviderConstants.MDM_UPDATE_LINK_GOLDEN_RESOURCE_ID,
-					theParams.getGoldenResourceId(),
-					determineReadPartition(theParams.getRequestDetails(), theOperationName));
-			theParams.setGoldenResource(goldenResource);
-		}
-		if (theParams.getSourceResource() == null) {
-			IAnyResource source = myMdmControllerHelper.getLatestSourceFromIdOrThrowException(
-					ProviderConstants.MDM_UPDATE_LINK_RESOURCE_ID,
-					theParams.getResourceId(),
-					determineReadPartition(theParams.getRequestDetails(), theOperationName));
-			theParams.setSourceResource(source);
+		if (theParams.getGoldenResource() == null || theParams.getSourceResource() == null) {
+			RequestPartitionId readPartition = determineReadPartition(theParams.getRequestDetails(), theOperationName);
+			if (theParams.getGoldenResource() == null) {
+				IAnyResource goldenResource = myMdmControllerHelper.getLatestGoldenResourceFromIdOrThrowException(
+						ProviderConstants.MDM_UPDATE_LINK_GOLDEN_RESOURCE_ID,
+						theParams.getGoldenResourceId(),
+						readPartition);
+				theParams.setGoldenResource(goldenResource);
+			}
+			if (theParams.getSourceResource() == null) {
+				IAnyResource source = myMdmControllerHelper.getLatestSourceFromIdOrThrowException(
+						ProviderConstants.MDM_UPDATE_LINK_RESOURCE_ID, theParams.getResourceId(), readPartition);
+				theParams.setSourceResource(source);
+			}
 		}
 		myMdmControllerHelper.validateSameVersion(theParams.getGoldenResource(), theParams.getGoldenResourceId());
 		myMdmControllerHelper.validateSameVersion(theParams.getSourceResource(), theParams.getResourceId());
@@ -445,19 +450,23 @@ public class MdmControllerSvcImpl implements IMdmControllerSvc {
 
 	@Override
 	public void unduplicateGoldenResource(MdmUnduplicateGoldenResourceParams theParams) {
-		if (theParams.getGoldenResource() == null) {
-			IAnyResource goldenResource = myMdmControllerHelper.getLatestGoldenResourceFromIdOrThrowException(
-					ProviderConstants.MDM_UPDATE_LINK_GOLDEN_RESOURCE_ID,
-					theParams.getGoldenResourceId(),
-					determineReadPartition(theParams.getRequestDetails(), ProviderConstants.MDM_NOT_DUPLICATE));
-			theParams.setGoldenResource(goldenResource);
-		}
-		if (theParams.getTargetGoldenResource() == null) {
-			IAnyResource target = myMdmControllerHelper.getLatestGoldenResourceFromIdOrThrowException(
-					ProviderConstants.MDM_UPDATE_LINK_RESOURCE_ID,
-					theParams.getTargetGoldenResourceId(),
-					determineReadPartition(theParams.getRequestDetails(), ProviderConstants.MDM_NOT_DUPLICATE));
-			theParams.setTargetGoldenResource(target);
+		if (theParams.getGoldenResource() == null || theParams.getTargetGoldenResource() == null) {
+			RequestPartitionId readPartition =
+					determineReadPartition(theParams.getRequestDetails(), ProviderConstants.MDM_NOT_DUPLICATE);
+			if (theParams.getGoldenResource() == null) {
+				IAnyResource goldenResource = myMdmControllerHelper.getLatestGoldenResourceFromIdOrThrowException(
+						ProviderConstants.MDM_QUERY_LINKS_GOLDEN_RESOURCE_ID,
+						theParams.getGoldenResourceId(),
+						readPartition);
+				theParams.setGoldenResource(goldenResource);
+			}
+			if (theParams.getTargetGoldenResource() == null) {
+				IAnyResource target = myMdmControllerHelper.getLatestGoldenResourceFromIdOrThrowException(
+						ProviderConstants.MDM_QUERY_LINKS_RESOURCE_ID,
+						theParams.getTargetGoldenResourceId(),
+						readPartition);
+				theParams.setTargetGoldenResource(target);
+			}
 		}
 
 		myIMdmLinkUpdaterSvc.unduplicateGoldenResource(theParams);
@@ -479,12 +488,17 @@ public class MdmControllerSvcImpl implements IMdmControllerSvc {
 	}
 
 	/**
-	 * The partition(s) the request may read for the given operation. A resource named by an ID in the
-	 * request is loaded only from there, which stops a caller from reaching the MDM data of a partition
-	 * its request does not cover.
+	 * The partition(s) to look in for a resource named by an ID in the request. These are the partition(s) the
+	 * request may read for the given operation, which stops a caller from reaching the MDM data of a partition
+	 * its request does not cover. When MDM is set to search all partitions for matches (see
+	 * {@link IMdmSettings#getSearchAllPartitionForMatch()}), links span partitions by design and the resource is
+	 * looked for in every partition, whichever partition the request is for.
 	 */
 	private RequestPartitionId determineReadPartition(
 			@Nullable RequestDetails theRequestDetails, String theOperationName) {
+		if (myMdmSettings.getSearchAllPartitionForMatch()) {
+			return RequestPartitionId.allPartitions();
+		}
 		return myRequestPartitionHelperSvc.determineReadPartitionForRequestForServerOperation(
 				theRequestDetails, theOperationName);
 	}
