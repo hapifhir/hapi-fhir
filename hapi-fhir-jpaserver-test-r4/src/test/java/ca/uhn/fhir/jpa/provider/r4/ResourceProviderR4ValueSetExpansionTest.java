@@ -7,6 +7,7 @@ import ca.uhn.fhir.jpa.entity.TermValueSet;
 import ca.uhn.fhir.jpa.provider.ValueSetOperationProvider;
 import ca.uhn.fhir.jpa.search.DatabaseBackedPagingProvider;
 import ca.uhn.fhir.jpa.term.api.ITermDeferredStorageSvc;
+import ca.uhn.fhir.jpa.term.api.ITermValueSetStorageSvc;
 import ca.uhn.fhir.jpa.test.BaseJpaR4Test;
 import ca.uhn.fhir.jpa.test.config.TestHSearchAddInConfig;
 import ca.uhn.fhir.jpa.test.config.TestR4Config;
@@ -33,6 +34,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import java.util.List;
 import java.util.Optional;
 
+import static ca.uhn.fhir.jpa.entity.TermValueSetPreExpansionStatusEnum.EXPANSION_IN_PROGRESS;
 import static ca.uhn.fhir.jpa.entity.TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND;
 import static ca.uhn.fhir.jpa.provider.ValueSetOperationProvider.PARAM_COUNT;
 import static ca.uhn.fhir.jpa.provider.ValueSetOperationProvider.PARAM_EXPANSION_STATUS;
@@ -81,6 +83,9 @@ public class ResourceProviderR4ValueSetExpansionTest extends BaseJpaR4Test {
 
 	@Autowired
 	private ITermDeferredStorageSvc myTerminologyDeferredStorageSvc;
+
+	@Autowired
+	private ITermValueSetStorageSvc myTermValueSetStorageSvc;
 
 	@SuppressWarnings("JUnitMalformedDeclaration")
 	@RegisterExtension
@@ -204,6 +209,32 @@ public class ResourceProviderR4ValueSetExpansionTest extends BaseJpaR4Test {
 			.toList();
 		assertThat(returnedUrls).doesNotContain("http://example.org/vs/es-filter-not-expanded")
 			.contains("http://example.org/vs/es-filter-failed");
+	}
+
+	/**
+	 * A ValueSet being pre-expanded has a staging version, the row its job writes the codes to. That row is not a
+	 * ValueSet of its own.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void expansionStatus_valueSetWithAStagingVersion_countsAndListsTheValueSetOnce() {
+		String url = "http://example.org/vs/es-staging";
+		myStorageSettings.setEnableTaskPreExpandValueSets(false);
+		try {
+			createAndStoreTermValueSet(url, "Staging VS");
+		} finally {
+			myStorageSettings.setEnableTaskPreExpandValueSets(true);
+		}
+		myTermValueSetStorageSvc.startStagingVersion(url, null, "job-instance-1");
+
+		Parameters response = fetchExpansionStatus("url:exact=" + url);
+
+		assertThat(getReturnedValueSetUrls(response)).containsExactly(url);
+		Optional<String> inProgressCount = response.getParameter(SUMMARY).getPart().stream()
+			.filter(p -> EXPANSION_IN_PROGRESS.name().equals(p.getName()))
+			.map(p -> p.getValue().primitiveValue())
+			.findFirst();
+		assertThat(inProgressCount).contains("1");
 	}
 
 	@Test

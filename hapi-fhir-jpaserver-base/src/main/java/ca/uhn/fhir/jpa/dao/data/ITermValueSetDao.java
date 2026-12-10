@@ -37,6 +37,13 @@ import java.util.Optional;
 public interface ITermValueSetDao extends JpaRepository<TermValueSet, IdAndPartitionId>, IHapiFhirJpaRepository {
 
 	/**
+	 * Leaves out staging versions (see {@link TermValueSet#isStagingVersion()}) from a query whose TermValueSet is
+	 * {@code vs}. Every status query here uses it, except {@link #findByExpansionStatusInAndUsingCodeSystem}.
+	 */
+	String NOT_STAGING_VERSION =
+			"(vs.myIntendedVersionId IS NULL OR vs.myVersion IS NULL OR vs.myVersion = vs.myIntendedVersionId)";
+
+	/**
 	 * There should generally be only one TermValueSet per resource under normal operation, but
 	 * more than one is possible given that there is no unique constraint on {@link TermValueSet#getResource()}.
 	 * The typical case for multiple TermValueSets for the same resource is when the resource
@@ -52,7 +59,7 @@ public interface ITermValueSetDao extends JpaRepository<TermValueSet, IdAndParti
 	@Query("SELECT vs FROM TermValueSet vs WHERE vs.myUrl = :url")
 	Optional<TermValueSet> findByUrl(@Param("url") String theUrl);
 
-	@Query("SELECT vs FROM TermValueSet vs WHERE vs.myExpansionStatus = :expansion_status")
+	@Query("SELECT vs FROM TermValueSet vs WHERE vs.myExpansionStatus = :expansion_status AND " + NOT_STAGING_VERSION)
 	Slice<TermValueSet> findByExpansionStatus(
 			Pageable pageable, @Param("expansion_status") TermValueSetPreExpansionStatusEnum theExpansionStatus);
 
@@ -119,34 +126,39 @@ public interface ITermValueSetDao extends JpaRepository<TermValueSet, IdAndParti
 	List<TermValueSet> findStagingVersions(
 			@Nonnull @Param("url") String theUrl, @Nonnull @Param("intended_version") String theIntendedVersionId);
 
-	@Query("SELECT vs.myExpansionStatus, COUNT(vs) FROM TermValueSet vs GROUP BY vs.myExpansionStatus")
+	@Query("SELECT vs.myExpansionStatus, COUNT(vs) FROM TermValueSet vs WHERE " + NOT_STAGING_VERSION
+			+ " GROUP BY vs.myExpansionStatus")
 	List<Object[]> countByExpansionStatus();
 
-	@Query("SELECT vs FROM TermValueSet vs WHERE vs.myExpansionStatus IN :statuses")
+	@Query("SELECT vs FROM TermValueSet vs WHERE vs.myExpansionStatus IN :statuses AND " + NOT_STAGING_VERSION)
 	Slice<TermValueSet> findByExpansionStatusIn(
 			Pageable pageable, @Param("statuses") Collection<TermValueSetPreExpansionStatusEnum> theStatuses);
 
 	@Query(
-			"SELECT vs FROM TermValueSet vs WHERE vs.myExpansionStatus IN :statuses AND LOWER(vs.myUrl) LIKE LOWER(:urlPattern)")
+			"SELECT vs FROM TermValueSet vs WHERE vs.myExpansionStatus IN :statuses AND LOWER(vs.myUrl) LIKE LOWER(:urlPattern) "
+					+ "AND " + NOT_STAGING_VERSION)
 	Slice<TermValueSet> findByExpansionStatusInAndUrlLike(
 			Pageable pageable,
 			@Param("statuses") Collection<TermValueSetPreExpansionStatusEnum> theStatuses,
 			@Param("urlPattern") String theUrlPattern);
 
 	@Query(
-			"SELECT vs FROM TermValueSet vs WHERE vs.myExpansionStatus IN :statuses AND LOWER(vs.myName) LIKE LOWER(:namePattern)")
+			"SELECT vs FROM TermValueSet vs WHERE vs.myExpansionStatus IN :statuses AND LOWER(vs.myName) LIKE LOWER(:namePattern) "
+					+ "AND " + NOT_STAGING_VERSION)
 	Slice<TermValueSet> findByExpansionStatusInAndNameLike(
 			Pageable pageable,
 			@Param("statuses") Collection<TermValueSetPreExpansionStatusEnum> theStatuses,
 			@Param("namePattern") String theNamePattern);
 
-	@Query("SELECT vs FROM TermValueSet vs WHERE vs.myExpansionStatus IN :statuses AND vs.myUrl = :url")
+	@Query("SELECT vs FROM TermValueSet vs WHERE vs.myExpansionStatus IN :statuses AND vs.myUrl = :url AND "
+			+ NOT_STAGING_VERSION)
 	Slice<TermValueSet> findByExpansionStatusInAndUrlEquals(
 			Pageable pageable,
 			@Param("statuses") Collection<TermValueSetPreExpansionStatusEnum> theStatuses,
 			@Param("url") String theUrl);
 
-	@Query("SELECT vs FROM TermValueSet vs WHERE vs.myExpansionStatus IN :statuses AND vs.myName = :name")
+	@Query("SELECT vs FROM TermValueSet vs WHERE vs.myExpansionStatus IN :statuses AND vs.myName = :name AND "
+			+ NOT_STAGING_VERSION)
 	Slice<TermValueSet> findByExpansionStatusInAndNameEquals(
 			Pageable pageable,
 			@Param("statuses") Collection<TermValueSetPreExpansionStatusEnum> theStatuses,
