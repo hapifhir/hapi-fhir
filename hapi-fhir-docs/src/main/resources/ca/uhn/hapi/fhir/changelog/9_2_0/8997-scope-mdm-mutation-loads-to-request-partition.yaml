@@ -1,0 +1,7 @@
+---
+type: security
+issue: 8997
+title: "Previously, with partitioning enabled, operations `$mdm-merge-golden-resources`, `$mdm-update-link`,
+  `$mdm-create-link` and `$mdm-not-duplicate` loaded resources specified in the request from any partition. These
+  operations now resolve resources only in the partition of the request. Invocation with a resource from another
+  partition is rejected with HTTP 404 Not Found."
