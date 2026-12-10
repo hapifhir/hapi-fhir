@@ -187,8 +187,9 @@ public abstract class BaseTokenPredicateBuilder extends BaseSearchParamPredicate
 			if (modifier == TokenParamModifier.IN || modifier == TokenParamModifier.NOT_IN) {
 				if (myContext.getVersion().getVersion().isNewerThan(FhirVersionEnum.DSTU2)) {
 					ValueSetExpansionOptions valueSetExpansionOptions = new ValueSetExpansionOptions();
-					// +1 so that we know if there are more than max expansion size
-					valueSetExpansionOptions.setCount(myStorageSettings.getMaximumExpansionSize() + 1);
+					// One code past the limit shows that the ValueSet is larger than the limit
+					valueSetExpansionOptions.setCount(
+							(int) Math.min(Integer.MAX_VALUE, (long) myStorageSettings.getMaximumExpansionSize() + 1));
 					IValidationSupport.ValueSetExpansionOutcome expanded = myValidationSupport.expandValueSet(
 							new ValidationSupportContext(myValidationSupport), valueSetExpansionOptions, code);
 					addExpandedCodes(expanded, modifier, code, codes);
@@ -265,11 +266,7 @@ public abstract class BaseTokenPredicateBuilder extends BaseSearchParamPredicate
 			TokenParamModifier theModifier,
 			String theValueSetUrl,
 			List<FhirVersionIndependentConcept> theCodesToReturn) {
-		/*
-		 * Realistically, theExpanded will never be null (it throws in ValidationSupportChain.expandValueSet).
-		 * But the API allows null, so we should handle it.
-		 * The real check we need here is if the ValueSet attached is null.
-		 */
+		// An outcome with no ValueSet means the expansion failed; fail the search with the expansion's error, if any
 		if (theExpanded == null || theExpanded.getValueSet() == null) {
 			String msg = "Could not service request. Expansion returned no valid results.";
 			if (theExpanded != null && isNotBlank(theExpanded.getError())) {

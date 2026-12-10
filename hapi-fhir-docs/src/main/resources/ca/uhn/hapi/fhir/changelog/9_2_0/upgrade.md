@@ -76,18 +76,8 @@ again:
    the next. Invalidating them all at once slows other background jobs, and code validation against these ValueSets,
    until every pre-expansion has finished.
 
-## Searches using `:in` or `:not-in` over large ValueSets
+## Breaking Changes
 
-Previously, a search using the `:in` or `:not-in` modifier over a ValueSet with more codes than the maximum
-expansion size (`JpaStorageSettings.setMaximumExpansionSize`, 1000 by default) searched with only the first codes up
-to that limit, with no error or warning.
-
-An `:in` search missed resources whose code was past the limit, and a
-`:not-in` search returned resources whose code is in the ValueSet.
-
-Such searches now fail with HTTP 501, and the message names the ValueSet and the limit. Searches over smaller
-ValueSets are unchanged.
-
-If a client searches over ValueSets this large, those searches fail after the upgrade. Raising the maximum expansion
-size lets them run, but every code is then listed in a single database query, and how that performs with thousands
-of codes has not been checked.
+* `:in` and `:not-in` searches over a ValueSet with more codes than the maximum expansion size now fail with
+  HTTP 501 instead of searching with only some of its codes. See
+  [JPA Server Search](/hapi-fhir/docs/server_jpa/search.html#in-not-in-large-valuesets).

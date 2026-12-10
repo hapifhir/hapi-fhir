@@ -60,6 +60,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 
@@ -75,7 +76,6 @@ import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -90,9 +90,15 @@ public class FhirResourceDaoR4TerminologyTest extends BaseJpaR4Test {
 	@Autowired
 	private JpaValidationSupportChain myJpaValidationSupportChain;
 
+	private IValidationSupport myAddedValidationSupport;
+
 
 	@AfterEach
 	public void after() {
+		if (myAddedValidationSupport != null) {
+			myJpaValidationSupportChain.removeValidationSupport(myAddedValidationSupport);
+			myAddedValidationSupport = null;
+		}
 		setUseCurrentVersionForUnknownCodeSystemVersion(new JpaStorageSettings().isUseCurrentVersionForUnknownCodeSystemVersion());
 		myStorageSettings.setMaximumExpansionSize(new JpaStorageSettings().getMaximumExpansionSize());
 		myStorageSettings.setPreExpandValueSets(new JpaStorageSettings().isPreExpandValueSets());
@@ -1916,18 +1922,20 @@ public class FhirResourceDaoR4TerminologyTest extends BaseJpaR4Test {
 	}
 
 	/**
-	 * A {@code :in} search over a ValueSet with more codes than the maximum expansion size fails, rather than
-	 * searching with only the codes up to the limit and missing resources whose code is past it.
+	 * A {@code :in} or {@code :not-in} search over a ValueSet with more codes than the maximum expansion size fails,
+	 * rather than searching with only the codes up to the limit: {@code :in} would miss resources whose code is past
+	 * it, and {@code :not-in} would return resources whose code is in the ValueSet past it.
 	 */
 	// Created by Claude Opus 5.5
-	@ParameterizedTest(name = "preExpanded={0}")
-	@ValueSource(booleans = {true, false})
-	void search_tokenInOverAValueSetLargerThanTheMaximumExpansionSize_fails(boolean thePreExpanded) {
+	@ParameterizedTest(name = "modifier={0}, preExpanded={1}")
+	@CsvSource({"IN, true", "IN, false", "NOT_IN, true", "NOT_IN, false"})
+	void search_tokenInOrNotInOverAValueSetLargerThanTheMaximumExpansionSize_fails(
+			TokenParamModifier theModifier, boolean thePreExpanded) {
 		// Setup
 		LargeValueSetFixture fixture = createValueSetWithAnObservationPerCode(thePreExpanded, LARGE_VALUE_SET_CODE_COUNT);
 
 		SearchParameterMap params = SearchParameterMap.newSynchronous();
-		params.add(Observation.SP_CODE, new TokenParam(null, fixture.valueSetUrl()).setModifier(TokenParamModifier.IN));
+		params.add(Observation.SP_CODE, new TokenParam(null, fixture.valueSetUrl()).setModifier(theModifier));
 
 		// Test & Verify
 		assertThatThrownBy(() -> toUnqualifiedVersionlessIdValues(myObservationDao.search(params, mySrd)))
@@ -1938,25 +1946,31 @@ public class FhirResourceDaoR4TerminologyTest extends BaseJpaR4Test {
 	}
 
 	/**
-	 * A {@code :not-in} search over a ValueSet with more codes than the maximum expansion size fails, rather than
-	 * searching with only the codes up to the limit and returning resources whose code is in the ValueSet past it.
+	 * With the maximum expansion size set to {@link Integer#MAX_VALUE}, {@code :in} and {@code :not-in} searches
+	 * still run and match on every code of the ValueSet.
 	 */
 	// Created by Claude Opus 5.5
 	@ParameterizedTest(name = "preExpanded={0}")
 	@ValueSource(booleans = {true, false})
-	void search_tokenNotInOverAValueSetLargerThanTheMaximumExpansionSize_fails(boolean thePreExpanded) {
+	void search_tokenInAndNotInWithTheLargestMaximumExpansionSize_matchOnEveryCodeOfTheValueSet(boolean thePreExpanded) {
 		// Setup
 		LargeValueSetFixture fixture = createValueSetWithAnObservationPerCode(thePreExpanded, LARGE_VALUE_SET_CODE_COUNT);
+		myStorageSettings.setMaximumExpansionSize(Integer.MAX_VALUE);
+		myValidationSupport.invalidateCaches();
 
-		SearchParameterMap params = SearchParameterMap.newSynchronous();
-		params.add(Observation.SP_CODE, new TokenParam(null, fixture.valueSetUrl()).setModifier(TokenParamModifier.NOT_IN));
+		SearchParameterMap inParams = SearchParameterMap.newSynchronous();
+		inParams.add(Observation.SP_CODE, new TokenParam(null, fixture.valueSetUrl()).setModifier(TokenParamModifier.IN));
+		SearchParameterMap notInParams = SearchParameterMap.newSynchronous();
+		notInParams.add(
+				Observation.SP_CODE, new TokenParam(null, fixture.valueSetUrl()).setModifier(TokenParamModifier.NOT_IN));
 
-		// Test & Verify
-		assertThatThrownBy(() -> toUnqualifiedVersionlessIdValues(myObservationDao.search(params, mySrd)))
-			.isInstanceOf(NotImplementedOperationException.class)
-			.hasMessageContaining(fixture.valueSetUrl())
-			.hasMessageContaining("maximum expansion size")
-			.hasMessageContaining("Unable to perform");
+		// Test
+		List<String> foundIn = toUnqualifiedVersionlessIdValues(myObservationDao.search(inParams, mySrd));
+		List<String> foundNotIn = toUnqualifiedVersionlessIdValues(myObservationDao.search(notInParams, mySrd));
+
+		// Verify
+		assertThat(foundIn).containsExactlyInAnyOrderElementsOf(fixture.idsInValueSet());
+		assertThat(foundNotIn).containsExactly(fixture.idOutsideValueSet());
 	}
 
 	/**
@@ -2002,7 +2016,8 @@ public class FhirResourceDaoR4TerminologyTest extends BaseJpaR4Test {
 
 		// Test & Verify
 		assertThatThrownBy(() -> toUnqualifiedVersionlessIdValues(myObservationDao.search(params, mySrd)))
-				.isInstanceOf(NotImplementedOperationException.class);
+				.isInstanceOf(NotImplementedOperationException.class)
+				.hasMessageContaining(fixture.valueSetUrl());
 	}
 
 	/**
@@ -2036,16 +2051,14 @@ public class FhirResourceDaoR4TerminologyTest extends BaseJpaR4Test {
 		SearchParameterMap params = SearchParameterMap.newSynchronous();
 		params.add(Observation.SP_CODE, new TokenParam(null, vsUrl).setModifier(TokenParamModifier.IN));
 
+		myAddedValidationSupport = failingExpansion;
 		myJpaValidationSupportChain.addValidationSupport(0, failingExpansion);
-		try {
-			// Test & Verify
-			assertThatThrownBy(() -> toUnqualifiedVersionlessIdValues(myObservationDao.search(params, mySrd)))
-					.isInstanceOf(BaseServerResponseException.class)
-					.isNotInstanceOf(InternalErrorException.class)
-					.hasMessageContaining(expansionError);
-		} finally {
-			myJpaValidationSupportChain.removeValidationSupport(failingExpansion);
-		}
+
+		// Test & Verify
+		assertThatThrownBy(() -> toUnqualifiedVersionlessIdValues(myObservationDao.search(params, mySrd)))
+				.isInstanceOf(BaseServerResponseException.class)
+				.isNotInstanceOf(InternalErrorException.class)
+				.hasMessageContaining(expansionError);
 	}
 
 	/**

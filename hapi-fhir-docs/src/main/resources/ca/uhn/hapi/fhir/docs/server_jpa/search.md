@@ -59,6 +59,14 @@ GET /Patient?_compartmentLastUpdated=ge2024-01-01&_compartmentLastUpdated=le2024
 * This parameter is only supported for Patient searches. Using it on other resource types will result in an error.
 * Deleted compartment resources are not detected.
 
+<a id="in-not-in-large-valuesets"></a>
+
+### :in and :not-in over large ValueSets
+
+A token search using the `:in` or `:not-in` modifier expands the ValueSet and searches with its codes. If the ValueSet has more codes than the maximum expansion size (`JpaStorageSettings.setMaximumExpansionSize`, 1000 by default), the search fails with HTTP 501 rather than searching with only some of its codes.
+
+To search over a larger ValueSet, raise the maximum expansion size to at least the number of codes in the ValueSet. Every code is then listed in the database query, so check how these searches perform before raising it in production.
+
 <a id="uplifted-refchains"></a>
 
 # Uplifted Refchains and Chaining Performance
