@@ -54,7 +54,7 @@ In the example below, searches are narrowed as shown below:
 * Searches for http://localhost:8000/Observation become http://localhost:8000/Observation?code:in=http://hl7.org/fhir/ValueSet/observation-vitalsignresult
 * Searches for http://localhost:8000/Encounter become http://localhost:8000/Encounter?class:not-in=http://my-forbidden-encounter-classes
 
-Important note: ValueSet Membership rules are only applied in cases where the ValueSet expansion has a code count below a configurable threshold (default is 500). To narrow searches with a larger ValueSet expansion, it is necessary to also enable [ResultSet Narrowing](#resultset-narrowing).
+Important note: when a validation support module is set on the interceptor (`setValidationSupport(...)`), ValueSet Membership rules are only applied in cases where the ValueSet expansion has a code count below a configurable threshold (default is 500). To narrow searches with a larger ValueSet expansion, it is necessary to also enable [ResultSet Narrowing](#resultset-narrowing). On a JPA server, keep this threshold (`setPostFilterLargeValueSetThreshold`) at or below the [maximum expansion size](/hapi-fhir/docs/server_jpa/search.html#in-not-in-large-valuesets).
 
 ```java
 {{snippet:classpath:/ca/uhn/hapi/fhir/docs/AuthorizationInterceptors.java|narrowingByCode}}

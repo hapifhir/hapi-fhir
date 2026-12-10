@@ -98,4 +98,6 @@ instead of searching with only some of its codes. See
 
 This includes `:in` and `:not-in` searches added by
 [`SearchNarrowingInterceptor`](/hapi-fhir/docs/security/search_narrowing_interceptor.html). To narrow by a ValueSet
-this large, use [ResultSet Narrowing](/hapi-fhir/docs/security/search_narrowing_interceptor.html#resultset-narrowing).
+this large, call `setValidationSupport(...)` on the interceptor, keep `setPostFilterLargeValueSetThreshold` at or below
+the maximum expansion size (and not `-1`), and enable
+[ResultSet Narrowing](/hapi-fhir/docs/security/search_narrowing_interceptor.html#resultset-narrowing).
