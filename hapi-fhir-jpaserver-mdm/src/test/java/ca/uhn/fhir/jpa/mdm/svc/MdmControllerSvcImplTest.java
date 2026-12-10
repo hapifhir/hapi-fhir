@@ -54,6 +54,7 @@ import org.hl7.fhir.r4.model.Practitioner;
 import org.hl7.fhir.r4.model.StringType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatcher;
@@ -92,6 +93,7 @@ import static org.mockito.Mockito.verify;
 
 public class MdmControllerSvcImplTest extends BaseLinkR4Test {
 	private static final Logger ourLog = LoggerFactory.getLogger(MdmControllerSvcImplTest.class);
+	private static final String PARTITION_GOLDEN = "PARTITION-GOLDEN";
 
 	@Autowired
 	IMdmControllerSvc myMdmControllerSvc;
@@ -389,6 +391,244 @@ public class MdmControllerSvcImplTest extends BaseLinkR4Test {
 		assertThat(myMdmLinkDaoSvc.findMdmLinksBySourceResource(targetGoldenOnPartition2))
 			.extracting(IMdmLink::getMatchResult)
 			.containsExactly(MdmMatchResultEnum.NO_MATCH);
+	}
+
+	@Test
+	void testUpdateLink_sourceInAnotherPartition_isRefused() {
+		Patient goldenOnPartition1 =
+			createPatientOnPartition(new Patient(), true, false, RequestPartitionId.fromPartitionId(1));
+		Patient sourceOnPartition2 = createPatientOnPartition(
+			buildPatientWithNameAndId("PatientGiven", "ID.PatientGiven.123"), true, false,
+			RequestPartitionId.fromPartitionId(2));
+
+		assertThatThrownBy(() -> myMdmProvider.updateLink(
+			idParam(goldenOnPartition1), idParam(sourceOnPartition2), NO_MATCH_RESULT, requestForTenant(PARTITION_1)))
+			.isInstanceOf(ResourceNotFoundException.class)
+			.hasMessageContaining(toVersionlessId(sourceOnPartition2));
+	}
+
+	@Test
+	void testCreateLink_sourceInAnotherPartition_isRefusedAndNoLinkIsCreated() {
+		Patient goldenOnPartition1 =
+			createPatientOnPartition(new Patient(), true, false, RequestPartitionId.fromPartitionId(1));
+		Patient sourceOnPartition2 = createPatientOnPartition(
+			buildPatientWithNameAndId("PatientGiven", "ID.PatientGiven.123"), true, false,
+			RequestPartitionId.fromPartitionId(2));
+
+		assertThatThrownBy(() -> myMdmProvider.createLink(
+			idParam(goldenOnPartition1), idParam(sourceOnPartition2), MATCH_RESULT, requestForTenant(PARTITION_1)))
+			.isInstanceOf(ResourceNotFoundException.class)
+			.hasMessageContaining(toVersionlessId(sourceOnPartition2));
+
+		assertThat(myMdmLinkDaoSvc.findMdmLinksBySourceResource(sourceOnPartition2)).isEmpty();
+	}
+
+	@Test
+	void testMergeGoldenResources_toGoldenResourceInAnotherPartition_isRefusedAndNothingIsMerged() {
+		Patient fromGoldenOnPartition1 =
+			createPatientOnPartition(new Patient(), true, false, RequestPartitionId.fromPartitionId(1));
+		Patient toGoldenOnPartition2 =
+			createPatientOnPartition(new Patient(), true, false, RequestPartitionId.fromPartitionId(2));
+
+		assertThatThrownBy(() -> myMdmProvider.mergeGoldenResources(
+			idParam(fromGoldenOnPartition1), idParam(toGoldenOnPartition2), null, requestForTenant(PARTITION_1)))
+			.isInstanceOf(ResourceNotFoundException.class)
+			.hasMessageContaining(toVersionlessId(toGoldenOnPartition2));
+
+		Patient storedFromGolden = myPatientDao.read(
+			fromGoldenOnPartition1.getIdElement().toUnqualifiedVersionless(), SystemRequestDetails.forAllPartitions());
+		assertThat(MdmResourceUtil.isGoldenRecordRedirected(storedFromGolden)).isFalse();
+	}
+
+	@Test
+	void testNotDuplicate_targetGoldenResourceInAnotherPartition_isRefused() {
+		Patient goldenOnPartition1 =
+			createPatientOnPartition(new Patient(), true, false, RequestPartitionId.fromPartitionId(1));
+		Patient targetGoldenOnPartition2 =
+			createPatientOnPartition(new Patient(), true, false, RequestPartitionId.fromPartitionId(2));
+
+		assertThatThrownBy(() -> myMdmProvider.notDuplicate(
+			idParam(goldenOnPartition1), idParam(targetGoldenOnPartition2), requestForTenant(PARTITION_1)))
+			.isInstanceOf(ResourceNotFoundException.class)
+			.hasMessageContaining(toVersionlessId(targetGoldenOnPartition2));
+	}
+
+	@Test
+	void testUpdateLink_resolvesTheReadPartitionOfTheRequestOnce() {
+		Patient patientOnPartition2 =
+			createPatientAndUpdateLinksOnPartition(buildFrankPatient(), RequestPartitionId.fromPartitionId(2));
+		Patient goldenOnPartition2 = getGoldenResourceFromTargetResource(patientOnPartition2);
+
+		myMdmProvider.updateLink(
+			idParam(goldenOnPartition2), idParam(patientOnPartition2), NO_MATCH_RESULT, requestForTenant(PARTITION_2));
+
+		verify(myRequestPartitionHelperSvc, times(1))
+			.determineReadPartitionForRequestForServerOperation(any(), eq(ProviderConstants.MDM_UPDATE_LINK));
+	}
+
+	@Test
+	void testMergeGoldenResources_resolvesTheReadPartitionOfTheRequestOnce() {
+		RequestPartitionId requestPartitionId2 = RequestPartitionId.fromPartitionId(2);
+		Patient fromGoldenOnPartition2 = createPatientOnPartition(new Patient(), true, false, requestPartitionId2);
+		Patient toGoldenOnPartition2 = createPatientOnPartition(new Patient(), true, false, requestPartitionId2);
+
+		myMdmProvider.mergeGoldenResources(
+			idParam(fromGoldenOnPartition2), idParam(toGoldenOnPartition2), null, requestForTenant(PARTITION_2));
+
+		verify(myRequestPartitionHelperSvc, times(1))
+			.determineReadPartitionForRequestForServerOperation(
+				any(), eq(ProviderConstants.MDM_MERGE_GOLDEN_RESOURCES));
+	}
+
+	@Test
+	void testNotDuplicate_resolvesTheReadPartitionOfTheRequestOnce() {
+		RequestPartitionId requestPartitionId2 = RequestPartitionId.fromPartitionId(2);
+		Patient goldenOnPartition2 = createPatientOnPartition(new Patient(), true, false, requestPartitionId2);
+		Patient targetGoldenOnPartition2 = createPatientOnPartition(new Patient(), true, false, requestPartitionId2);
+		myMdmLinkSvc.updateLink(
+			goldenOnPartition2, targetGoldenOnPartition2, MdmMatchOutcome.POSSIBLE_DUPLICATE, MdmLinkSourceEnum.AUTO,
+			createContextForCreate("Patient"));
+
+		myMdmProvider.notDuplicate(
+			idParam(goldenOnPartition2), idParam(targetGoldenOnPartition2), requestForTenant(PARTITION_2));
+
+		verify(myRequestPartitionHelperSvc, times(1))
+			.determineReadPartitionForRequestForServerOperation(any(), eq(ProviderConstants.MDM_NOT_DUPLICATE));
+	}
+
+	/**
+	 * With {@link MdmSettings#setSearchAllPartitionForMatch(boolean)} enabled, MDM matches and links resources
+	 * across partitions, and a golden resource can be in another partition than its source resources. The
+	 * operations that merge golden resources and that create, update or unduplicate links then look up the
+	 * resources named in the request in every partition, whichever partition the request is for. A caller whose
+	 * request covers one partition can therefore run these operations on resources in any partition.
+	 */
+	@Nested
+	class SearchAllPartitionForMatchEnabled {
+
+		@BeforeEach
+		void enableSearchAllPartitionForMatch() {
+			myMdmSettings.setSearchAllPartitionForMatch(true);
+		}
+
+		@AfterEach
+		void restoreMdmSettings() {
+			myMdmSettings.setSearchAllPartitionForMatch(false);
+			myMdmSettings.setGoldenResourcePartitionName("");
+		}
+
+		@Test
+		void testUpdateLink_resourcesInAnotherPartition_updatesLink() {
+			Patient patientOnPartition2 =
+				createPatientAndUpdateLinksOnPartition(buildFrankPatient(), RequestPartitionId.fromPartitionId(2));
+			Patient goldenOnPartition2 = getGoldenResourceFromTargetResource(patientOnPartition2);
+
+			myMdmProvider.updateLink(
+				idParam(goldenOnPartition2), idParam(patientOnPartition2), NO_MATCH_RESULT, requestForTenant(PARTITION_1));
+
+			assertThat(myMdmLinkDaoSvc.findMdmLinksBySourceResource(patientOnPartition2))
+				.extracting(IMdmLink::getMatchResult)
+				.contains(MdmMatchResultEnum.NO_MATCH);
+		}
+
+		@Test
+		void testCreateLink_resourcesInAnotherPartition_createsLink() {
+			RequestPartitionId requestPartitionId2 = RequestPartitionId.fromPartitionId(2);
+			Patient goldenOnPartition2 = createPatientOnPartition(new Patient(), true, false, requestPartitionId2);
+			Patient sourceOnPartition2 = createPatientOnPartition(
+				buildPatientWithNameAndId("PatientGiven", "ID.PatientGiven.123"), true, false, requestPartitionId2);
+
+			myMdmProvider.createLink(
+				idParam(goldenOnPartition2), idParam(sourceOnPartition2), MATCH_RESULT, requestForTenant(PARTITION_1));
+
+			assertThat(myMdmLinkDaoSvc.findMdmLinksBySourceResource(sourceOnPartition2))
+				.extracting(IMdmLink::getMatchResult)
+				.containsExactly(MdmMatchResultEnum.MATCH);
+		}
+
+		@Test
+		void testMergeGoldenResources_resourcesInAnotherPartition_merges() {
+			RequestPartitionId requestPartitionId2 = RequestPartitionId.fromPartitionId(2);
+			Patient fromGoldenOnPartition2 = createPatientOnPartition(new Patient(), true, false, requestPartitionId2);
+			Patient toGoldenOnPartition2 = createPatientOnPartition(new Patient(), true, false, requestPartitionId2);
+
+			myMdmProvider.mergeGoldenResources(
+				idParam(fromGoldenOnPartition2), idParam(toGoldenOnPartition2), null, requestForTenant(PARTITION_1));
+
+			Patient storedFromGolden = myPatientDao.read(
+				fromGoldenOnPartition2.getIdElement().toUnqualifiedVersionless(), SystemRequestDetails.forAllPartitions());
+			assertThat(MdmResourceUtil.isGoldenRecordRedirected(storedFromGolden)).isTrue();
+		}
+
+		@Test
+		void testNotDuplicate_resourcesInAnotherPartition_marksLinkAsNoMatch() {
+			RequestPartitionId requestPartitionId2 = RequestPartitionId.fromPartitionId(2);
+			Patient goldenOnPartition2 = createPatientOnPartition(new Patient(), true, false, requestPartitionId2);
+			Patient targetGoldenOnPartition2 = createPatientOnPartition(new Patient(), true, false, requestPartitionId2);
+			myMdmLinkSvc.updateLink(
+				goldenOnPartition2, targetGoldenOnPartition2, MdmMatchOutcome.POSSIBLE_DUPLICATE, MdmLinkSourceEnum.AUTO,
+				createContextForCreate("Patient"));
+
+			myMdmProvider.notDuplicate(
+				idParam(goldenOnPartition2), idParam(targetGoldenOnPartition2), requestForTenant(PARTITION_1));
+
+			assertThat(myMdmLinkDaoSvc.findMdmLinksBySourceResource(targetGoldenOnPartition2))
+				.extracting(IMdmLink::getMatchResult)
+				.containsExactly(MdmMatchResultEnum.NO_MATCH);
+		}
+
+		@Test
+		void testCreateLink_requestForAllPartitions_linksResourcesInDifferentPartitions() {
+			Patient goldenOnPartition1 =
+				createPatientOnPartition(new Patient(), true, false, RequestPartitionId.fromPartitionId(1));
+			Patient sourceOnPartition2 = createPatientOnPartition(
+				buildPatientWithNameAndId("PatientGiven", "ID.PatientGiven.123"), true, false,
+				RequestPartitionId.fromPartitionId(2));
+
+			myMdmProvider.createLink(
+				idParam(goldenOnPartition1), idParam(sourceOnPartition2), MATCH_RESULT,
+				requestForTenant(ProviderConstants.ALL_PARTITIONS_TENANT_NAME));
+
+			assertThat(myMdmLinkDaoSvc.findMdmLinksBySourceResource(sourceOnPartition2))
+				.extracting(IMdmLink::getMatchResult)
+				.containsExactly(MdmMatchResultEnum.MATCH);
+		}
+
+		@Test
+		void testUpdateLink_goldenResourceInDedicatedPartition_requestForSourcePartition_updatesLink() {
+			myPartitionLookupSvc.createPartition(new PartitionEntity().setId(3).setName(PARTITION_GOLDEN), null);
+			myMdmSettings.setGoldenResourcePartitionName(PARTITION_GOLDEN);
+			Patient sourceOnPartition1 =
+				createPatientAndUpdateLinksOnPartition(buildFrankPatient(), RequestPartitionId.fromPartitionId(1));
+			Patient goldenOnGoldenPartition = getGoldenResourceFromTargetResource(sourceOnPartition1);
+
+			myMdmProvider.updateLink(
+				idParam(goldenOnGoldenPartition), idParam(sourceOnPartition1), NO_MATCH_RESULT,
+				requestForTenant(PARTITION_1));
+
+			assertThat(myMdmLinkDaoSvc.findMdmLinksBySourceResource(sourceOnPartition1))
+				.extracting(IMdmLink::getMatchResult)
+				.contains(MdmMatchResultEnum.NO_MATCH);
+		}
+
+		@Test
+		void testCreateLink_goldenResourceInDedicatedPartition_requestForSourcePartition_createsLink() {
+			myPartitionLookupSvc.createPartition(new PartitionEntity().setId(3).setName(PARTITION_GOLDEN), null);
+			myMdmSettings.setGoldenResourcePartitionName(PARTITION_GOLDEN);
+			Patient goldenOnGoldenPartition =
+				createPatientOnPartition(new Patient(), true, false, RequestPartitionId.fromPartitionId(3));
+			Patient sourceOnPartition1 = createPatientOnPartition(
+				buildPatientWithNameAndId("PatientGiven", "ID.PatientGiven.123"), true, false,
+				RequestPartitionId.fromPartitionId(1));
+
+			myMdmProvider.createLink(
+				idParam(goldenOnGoldenPartition), idParam(sourceOnPartition1), MATCH_RESULT,
+				requestForTenant(PARTITION_1));
+
+			assertThat(myMdmLinkDaoSvc.findMdmLinksBySourceResource(sourceOnPartition1))
+				.extracting(IMdmLink::getMatchResult)
+				.containsExactly(MdmMatchResultEnum.MATCH);
+		}
 	}
 
 	private static StringType idParam(Patient thePatient) {
