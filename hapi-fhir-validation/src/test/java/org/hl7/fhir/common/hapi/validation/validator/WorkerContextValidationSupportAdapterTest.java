@@ -14,12 +14,12 @@ import ca.uhn.fhir.fhirpath.BaseValidationTestWithInlineMocks;
 import org.hl7.fhir.r4.model.CodeSystem;
 import org.hl7.fhir.r4.model.Enumerations;
 import org.hl7.fhir.r4.model.StructureDefinition;
-import org.hl7.fhir.r5.model.Coding;
-import org.hl7.fhir.r5.model.OperationOutcome;
-import org.hl7.fhir.r5.model.PackageInformation;
-import org.hl7.fhir.r5.model.Resource;
-import org.hl7.fhir.r5.model.ValueSet;
-import org.hl7.fhir.r5.terminologies.utilities.ValidationResult;
+import org.hl7.fhir.model.core.Coding;
+import org.hl7.fhir.model.core.OperationOutcome;
+import org.hl7.fhir.model.core.PackageInformation;
+import org.hl7.fhir.model.core.Resource;
+import org.hl7.fhir.model.core.ValueSet;
+import org.hl7.fhir.services.terminology.ValidationResult;
 import org.hl7.fhir.utilities.validation.ValidationOptions;
 import org.junit.jupiter.api.Test;
 
@@ -54,6 +54,40 @@ public class WorkerContextValidationSupportAdapterTest extends BaseValidationTes
 	private IValidationSupport myValidationSupport;
 	private ValidationSupportContext myValidationSupportContext;
 	private WorkerContextValidationSupportAdapter myWorkerContextWrapper;
+
+	@Test
+	void fetchResourcesByType_conceptMap_returnsConformanceConceptMapsInValidatorModel() {
+		// setup
+		setupValidation();
+		org.hl7.fhir.r4.model.ConceptMap conceptMap = new org.hl7.fhir.r4.model.ConceptMap();
+		conceptMap.setUrl("http://example.com/ConceptMap/cm");
+		org.hl7.fhir.r4.model.ValueSet valueSet = new org.hl7.fhir.r4.model.ValueSet();
+		valueSet.setUrl("http://example.com/ValueSet/vs");
+		when(myValidationSupport.fetchAllConformanceResources()).thenReturn(List.of(conceptMap, valueSet));
+
+		// execute
+		List<org.hl7.fhir.model.core.ConceptMap> conceptMaps =
+				myWorkerContextWrapper.fetchResourcesByType(org.hl7.fhir.model.core.ConceptMap.class);
+
+		// verify
+		assertThat(conceptMaps)
+				.extracting(org.hl7.fhir.model.core.ConceptMap::getUrl)
+				.containsExactly("http://example.com/ConceptMap/cm");
+	}
+
+	@Test
+	void fetchResourcesByType_conceptMapWithNoConformanceResources_returnsEmptyList() {
+		// setup
+		setupValidation();
+		when(myValidationSupport.fetchAllConformanceResources()).thenReturn(null);
+
+		// execute
+		List<org.hl7.fhir.model.core.ConceptMap> conceptMaps =
+				myWorkerContextWrapper.fetchResourcesByType(org.hl7.fhir.model.core.ConceptMap.class);
+
+		// verify
+		assertThat(conceptMaps).isEmpty();
+	}
 
 	public void setupValidationForBinary() {
 		myValidationSupport = mockValidationSupportWithTwoBinaries();
@@ -97,7 +131,7 @@ public class WorkerContextValidationSupportAdapterTest extends BaseValidationTes
 		// setup
 		setupValidation();
 
-		org.hl7.fhir.r5.model.ValueSet valueSet = new ValueSet();
+		ValueSet valueSet = new ValueSet();
 		valueSet.getCompose().addInclude().setSystem("http://codesystems.com/system").addConcept().setCode("code0");
 		valueSet.getCompose().addInclude().setSystem("http://codesystems.com/system2").addConcept().setCode("code2");
 		when(myValidationSupport.validateCodeInValueSet(any(), any(), any(), any(), any(), any())).thenReturn(new CodeValidationResult().setCode("code0"));
@@ -250,7 +284,7 @@ public class WorkerContextValidationSupportAdapterTest extends BaseValidationTes
 	public void validateCode_codeNotInValueSet_doesNotResolveSystem() {
 		setupValidation();
 
-		org.hl7.fhir.r5.model.ValueSet valueSet = new org.hl7.fhir.r5.model.ValueSet();
+		ValueSet valueSet = new ValueSet();
 		valueSet.getCompose().addInclude().setSystem("http://codesystems.com/system").addConcept().setCode("code0");
 		valueSet.getCompose().addInclude().setSystem("http://codesystems.com/system2").addConcept().setCode("code2");
 
@@ -346,7 +380,7 @@ public class WorkerContextValidationSupportAdapterTest extends BaseValidationTes
 		List<ForkJoinTask<?>> futures = new ArrayList<>();
 		for(int i=0; i<1000; i++) {
 			ForkJoinTask<?> f = pool.submit(() -> {
-				org.hl7.fhir.r5.model.ValueSet valueSet = new ValueSet();
+				ValueSet valueSet = new ValueSet();
 				valueSet.getCompose().addInclude().setSystem(system).addConcept().setCode("code0");
 				valueSet.getCompose().addInclude().setSystem("http://codesystems.com/system2").addConcept().setCode("code2");
 
@@ -406,7 +440,7 @@ public class WorkerContextValidationSupportAdapterTest extends BaseValidationTes
 		when(myValidationSupportContext.getRootValidationSupport().fetchResource(isNull(), eq("http://foo"))).thenReturn(expected);
 
 		// Test
-		org.hl7.fhir.r5.model.StructureDefinition actual = (org.hl7.fhir.r5.model.StructureDefinition) myWorkerContextWrapper.fetchResource(Resource.class, "http://foo");
+		org.hl7.fhir.model.core.StructureDefinition actual = (org.hl7.fhir.model.core.StructureDefinition) myWorkerContextWrapper.fetchResource(Resource.class, "http://foo");
 
 		// Verify
 		assertThat(actual.getSnapshot().getElementFirstRep().getId()).isEqualTo("FOO");
@@ -424,7 +458,7 @@ public class WorkerContextValidationSupportAdapterTest extends BaseValidationTes
 		when(myValidationSupportContext.getRootValidationSupport().fetchResource(any(), eq("http://foo"))).thenReturn(expected);
 
 		// Test
-		org.hl7.fhir.r5.model.StructureDefinition actual = myWorkerContextWrapper.fetchResource(org.hl7.fhir.r5.model.StructureDefinition.class, "http://foo");
+		org.hl7.fhir.model.core.StructureDefinition actual = myWorkerContextWrapper.fetchResource(org.hl7.fhir.model.core.StructureDefinition.class, "http://foo");
 
 		// Verify
 		assertThat(actual.getSnapshot().getElementFirstRep().getId()).isEqualTo("FOO");
@@ -448,7 +482,7 @@ public class WorkerContextValidationSupportAdapterTest extends BaseValidationTes
 		when(myValidationSupport.fetchCodeSystem(anyString())).thenReturn(csV1);
 
 		// execute
-		org.hl7.fhir.r5.model.CodeSystem codeSystem = myWorkerContextWrapper.fetchCodeSystem(systemUrl, version, null);
+		org.hl7.fhir.model.core.CodeSystem codeSystem = myWorkerContextWrapper.fetchCodeSystem(systemUrl, version, null);
 
 		// Verify
 		verify(myValidationSupport, times(1)).fetchCodeSystem(systemUrl + "|" + version);

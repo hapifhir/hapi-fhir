@@ -857,6 +857,21 @@
         ]
       },
       {
+        "id": "ContactPoint.use.extension:TelecomTypeCodelist",
+        "path": "ContactPoint.use.extension",
+        "sliceName": "TelecomTypeCodelist",
+        "short": "TelecomTypeCodelist",
+        "alias": [
+          "TelecomSoortCodelijst"
+        ],
+        "type": [
+          {
+            "code": "Extension",
+            "profile": "http://nictiz.nl/fhir/StructureDefinition/code-specification"
+          }
+        ]
+      },
+      {
         "id": "ContactPoint.use.extension:TelecomTypeCodelist.valueCodeableConcept:valueCodeableConcept",
         "path": "ContactPoint.use.extension.valueCodeableConcept",
         "sliceName": "valueCodeableConcept",

@@ -13,15 +13,16 @@ import org.hl7.fhir.common.hapi.validation.support.PrePopulatedValidationSupport
 import org.hl7.fhir.common.hapi.validation.support.ValidationSupportChain;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.exceptions.FHIRException;
-import org.hl7.fhir.r5.fhirpath.FHIRPathEngine;
+import org.hl7.fhir.services.fhirpath.FHIRPathEngine;
 import org.hl7.fhir.r5.model.ElementDefinition;
 import org.hl7.fhir.r5.model.Enumerations;
-import org.hl7.fhir.r5.model.Identifier;
+import org.hl7.fhir.model.Base;
+import org.hl7.fhir.model.core.Identifier;
 import org.hl7.fhir.r5.model.Patient;
-import org.hl7.fhir.r5.model.Practitioner;
+import org.hl7.fhir.model.core.Practitioner;
 import org.hl7.fhir.r5.model.Reference;
 import org.hl7.fhir.r5.model.StructureDefinition;
-import org.hl7.fhir.r5.utils.validation.constants.BestPracticeWarningLevel;
+import org.hl7.fhir.services.validation.constants.BestPracticeWarningLevel;
 import org.hl7.fhir.utilities.validation.ValidationMessage;
 import org.junit.jupiter.api.Test;
 
@@ -64,7 +65,7 @@ class HostApplicationServicesTest {
 
 		WorkerContextValidationSupportAdapter workerContext =
 			WorkerContextValidationSupportAdapter.newVersionSpecificWorkerContextWrapper(validationSupport);
-		workerContext.setExpansionParameters(new org.hl7.fhir.r5.model.Parameters());
+		workerContext.setExpansionParameters(new org.hl7.fhir.model.core.Parameters());
 
 		RecordingHostServices hostServices = new RecordingHostServices();
 		ValidatorWrapper validatorWrapper = new ValidatorWrapper()
@@ -154,8 +155,8 @@ class HostApplicationServicesTest {
 		private final AtomicBoolean myResolveCalled = new AtomicBoolean(false);
 
 		@Override
-		public org.hl7.fhir.r5.model.Base resolveReference(
-			FHIRPathEngine engine, Object appContext, String url, Identifier identifier, org.hl7.fhir.r5.model.Base refContext)
+		public Base resolveReference(
+			FHIRPathEngine engine, Object appContext, String url, Identifier identifier, Base refContext)
 			throws FHIRException {
 			myResolveCalled.set(true);
 			return new Practitioner().setId(url);
