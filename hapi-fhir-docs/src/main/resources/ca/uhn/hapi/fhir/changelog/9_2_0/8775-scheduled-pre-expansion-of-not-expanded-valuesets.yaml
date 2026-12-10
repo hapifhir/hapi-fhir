@@ -1,6 +1,7 @@
 ---
 type: fix
 issue: 8775
-title: "Previously, a `ValueSet` whose pre-expansion a `CodeSystem` change reset was never pre-expanded again. It was
-  expanded in memory instead, where `$expand` fails above the maximum expansion size (1000 codes by default). A
-  scheduled task now pre-expands these ValueSets."
+title: "Previously, when a `CodeSystem` change reset the pre-expansion of a `ValueSet`, it was not pre-expanded again
+  until it was updated or `$invalidate-expansion` was called on it. Until then it was expanded in memory, where
+  `$expand` fails above the maximum expansion size (1000 codes by default). A scheduled task now pre-expands these
+  ValueSets."

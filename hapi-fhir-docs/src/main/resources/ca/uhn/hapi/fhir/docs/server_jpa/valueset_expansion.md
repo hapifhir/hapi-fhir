@@ -60,8 +60,8 @@ job depends on which resource changed:
   `expansionStatus=NOT_EXPANDED`. A terminology upload
   (`$hapi.fhir.upload-terminology.create-job`) resets them when it finishes; an `ADD` or `REMOVE` upload also
   resets them as each part of it is stored. A pre-expansion job that had already started when the `CodeSystem` was
-  stored is discarded when it finishes, so it cannot store the old codes. A job that starts while the `CodeSystem`
-  is being stored waits until it is stored, or is discarded too.
+  stored is discarded when it finishes, so it cannot store the old codes. A job that starts during the store either
+  waits for the store to finish or is also discarded.
 
   A `ValueSet` that uses the `CodeSystem` only through an included `ValueSet` keeps its status and expansion,
   unless its expansion already holds codes from the `CodeSystem`: invoke `$invalidate-expansion` on it after
@@ -70,12 +70,13 @@ job depends on which resource changed:
 - **Calling [`$invalidate-expansion`](#invalidate-expansion)** on a `ValueSet` explicitly queues a
   pre-expansion job for it, regardless of its current status.
 - <a id="scheduled-pre-expansion"></a>**The scheduled pre-expansion** runs every 10 seconds, on one server of a cluster
-  at a time. It queues a pre-expansion job for each `NOT_EXPANDED` `ValueSet` that has none queued or running, such
-  as one whose pre-expansion a `CodeSystem` change reset or one stored while pre-expansion was disabled, oldest
-  first. It queues jobs only while fewer than 50 pre-expansion jobs are queued or running, however they were
-  started. It does not retry a `FAILED_TO_EXPAND` `ValueSet`. Storing a `CodeSystem` it includes resets it to
-  `NOT_EXPANDED`, so a later pass queues it; updating the `ValueSet` or calling `$invalidate-expansion` on it queues
-  a job directly.
+  at a time. It queues a pre-expansion job for each `NOT_EXPANDED` `ValueSet` that has no job queued or running,
+  oldest first. These include ValueSets reset by a `CodeSystem` change and ValueSets stored while pre-expansion was
+  disabled. It stops when 50 pre-expansion jobs are queued or running, however they were started.
+
+  It skips `FAILED_TO_EXPAND` ValueSets. A failed `ValueSet` is pre-expanded again when it is updated, when
+  `$invalidate-expansion` is called on it, or after a `CodeSystem` it includes is stored, which resets it to
+  `NOT_EXPANDED`.
 
   It queues nothing while a terminology upload job or an asynchronous package install job is queued or running, so
   that it does not queue jobs for ValueSets the upload or install is still resetting.
