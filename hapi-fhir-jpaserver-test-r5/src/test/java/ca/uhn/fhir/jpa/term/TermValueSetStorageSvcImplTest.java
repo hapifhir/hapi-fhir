@@ -27,6 +27,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -695,6 +696,45 @@ public class TermValueSetStorageSvcImplTest extends BaseJpaR5Test {
 	}
 
 	/**
+	 * A CodeSystem was stored while the job ran and reset the active version, its staging version or both to
+	 * NOT_EXPANDED: storing it resets each row that holds codes of the CodeSystem, and the active version still holds
+	 * the codes of its earlier expansion while the job runs. The ValueSet needs a new expansion whatever the job's
+	 * outcome, so it is left NOT_EXPANDED for the scheduled pre-expansion, not marked as failed.
+	 */
+	// Created by Claude Opus 5.5
+	@ParameterizedTest
+	@CsvSource({
+		"NOT_EXPANDED,          NOT_EXPANDED",
+		"EXPANSION_IN_PROGRESS, NOT_EXPANDED",
+		"NOT_EXPANDED,          EXPANSION_IN_PROGRESS"
+	})
+	void markValueSetAsFailedToExpandIfStaged_resetByStoringACodeSystem_leavesTheValueSetNotExpanded(
+			TermValueSetPreExpansionStatusEnum theActiveStatus, TermValueSetPreExpansionStatusEnum theStagingStatus) {
+		// Setup
+		createValueSetResource("1.0");
+		String stagingVersion = mySvc.startStagingVersion(VS_URI, "1.0", "job-instance-1");
+		runInTransaction(() -> {
+			TermValueSet stagingValueSet = myTermValueSetDao.findTermValueSetByUrlAndVersion(VS_URI, stagingVersion).orElseThrow();
+			stagingValueSet.setExpansionStatus(theStagingStatus);
+			myTermValueSetDao.save(stagingValueSet);
+			TermValueSet valueSet = myTermValueSetDao.findTermValueSetByUrlAndVersion(VS_URI, "1.0").orElseThrow();
+			valueSet.setExpansionStatus(theActiveStatus);
+			myTermValueSetDao.save(valueSet);
+		});
+
+		// Test
+		boolean marked = mySvc.markValueSetAsFailedToExpandIfStaged(VS_URI, "1.0", stagingVersion, "the failure");
+
+		// Verify
+		assertThat(marked).isFalse();
+		runInTransaction(() -> {
+			TermValueSet valueSet = myTermValueSetDao.findTermValueSetByUrlAndVersion(VS_URI, "1.0").orElseThrow();
+			assertThat(valueSet.getExpansionStatus()).isEqualTo(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED);
+			assertThat(valueSet.getExpansionError()).isNull();
+		});
+	}
+
+	/**
 	 * Activation renames the staging row to the real version and keeps its intended version, so the live row
 	 * of an expanded ValueSet has an intended version too. It is still not a staging version.
 	 */
@@ -994,6 +1034,79 @@ public class TermValueSetStorageSvcImplTest extends BaseJpaR5Test {
 			});
 		} finally {
 			commitInvalidation.countDown();
+			executor.shutdownNow();
+		}
+	}
+
+	/**
+	 * Storing a CodeSystem can be under way, not yet committed, when a pre-expansion starts on a ValueSet that is
+	 * already NOT_EXPANDED, such as one the scheduled pre-expansion picks up. The pre-expansion must wait for that
+	 * commit, so that it reads the new concepts.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void startStagingVersion_notExpandedValueSetLockedByACodeSystemStore_waitsUntilTheStoreCommits() throws Exception {
+		// Setup
+		disablePreExpansionOnStore();
+		createValueSetResourceIncludingTheCodeSystem("1.0");
+
+		CountDownLatch commitInvalidation = new CountDownLatch(1);
+		ExecutorService executor = Executors.newFixedThreadPool(2);
+		try {
+			Future<?> invalidation = startTransactionAndHoldIt(
+				executor, () -> mySvc.invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(CS_URL), commitInvalidation);
+
+			// Test
+			Future<String> staging = executor.submit(() -> mySvc.startStagingVersion(VS_URI, "1.0", "job-instance-1"));
+			awaitACallWaitingForTheOpenTransaction();
+			commitInvalidation.countDown();
+			invalidation.get(30, TimeUnit.SECONDS);
+
+			// Verify
+			assertThat(staging.get(30, TimeUnit.SECONDS)).isEqualTo("job-instance-1");
+		} finally {
+			commitInvalidation.countDown();
+			executor.shutdownNow();
+		}
+	}
+
+	/**
+	 * A pre-expansion can create its staging version while storing a CodeSystem is looking for the rows to reset, so
+	 * that the store misses the staging version and resets only the active version. activateStagingVersion must then
+	 * delete the staging version, whose concepts may be the old ones.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void activateStagingVersion_stagingVersionCreatedWhileACodeSystemStoreResetTheActiveVersion_dropsIt() throws Exception {
+		// Setup - a pre-expansion holds its staging transaction open while a CodeSystem store waits for it
+		disablePreExpansionOnStore();
+		createValueSetResourceIncludingTheCodeSystem("1.0");
+
+		CountDownLatch commitStaging = new CountDownLatch(1);
+		ExecutorService executor = Executors.newFixedThreadPool(2);
+		try {
+			Future<?> staging = startTransactionAndHoldIt(
+				executor, () -> mySvc.startStagingVersion(VS_URI, "1.0", "job-instance-1"), commitStaging);
+			Future<Integer> invalidation =
+				executor.submit(() -> mySvc.invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(CS_URL));
+			awaitACallWaitingForTheOpenTransaction();
+			commitStaging.countDown();
+			staging.get(30, TimeUnit.SECONDS);
+			assertThat(invalidation.get(30, TimeUnit.SECONDS)).isEqualTo(1);
+			addConceptToStagingVersion("job-instance-1", "CODE0");
+
+			// Test
+			mySvc.activateStagingVersion(VS_URI, "job-instance-1");
+
+			// Verify
+			runInTransaction(() -> {
+				assertThat(myTermValueSetDao.findAll()).extracting(TermValueSet::getVersion).containsExactly("1.0");
+				TermValueSet valueSet = myTermValueSetDao.findTermValueSetByUrlAndVersion(VS_URI, "1.0").orElseThrow();
+				assertThat(valueSet.getExpansionStatus()).isEqualTo(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED);
+				assertThat(myTermValueSetConceptDao.findAll()).isEmpty();
+			});
+		} finally {
+			commitStaging.countDown();
 			executor.shutdownNow();
 		}
 	}
@@ -1358,6 +1471,21 @@ public class TermValueSetStorageSvcImplTest extends BaseJpaR5Test {
 		vs.setUrl(VS_URI);
 		vs.setVersion(version);
 		vs.setName(theName);
+		myValueSetDao.update(vs, newSrd());
+	}
+
+	/**
+	 * Stores a ValueSet whose compose includes {@link #CS_URL}, so that storing that CodeSystem finds it through the
+	 * ValueSet {@code reference} search parameter, even while it holds no concepts.
+	 */
+	// Created by Claude Opus 5.5
+	private void createValueSetResourceIncludingTheCodeSystem(String theVersion) {
+		org.hl7.fhir.r5.model.ValueSet vs = new org.hl7.fhir.r5.model.ValueSet();
+		vs.setId(VS_ID);
+		vs.setUrl(VS_URI);
+		vs.setVersion(theVersion);
+		vs.setName(THE_VALUE_SET_NAME);
+		vs.getCompose().addInclude().setSystem(CS_URL);
 		myValueSetDao.update(vs, newSrd());
 	}
 
