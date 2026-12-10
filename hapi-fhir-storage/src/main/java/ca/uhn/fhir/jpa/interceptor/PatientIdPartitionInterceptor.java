@@ -154,6 +154,15 @@ public class PatientIdPartitionInterceptor {
 			PatientIdPartitionInterceptor.class.getName() + "_rewrittenOutcomes";
 
 	/**
+	 * Resource user data key holding the ID part that {@link #stampServerAssignedId} set as the Patient's
+	 * {@link JpaConstants#RESOURCE_ID_SERVER_ASSIGNED_VALUE}. A
+	 * {@link JpaConstants#RESOURCE_ID_SERVER_ASSIGNED_VALUE} equal to this value was set by this interceptor,
+	 * and is not a pre-assigned ID.
+	 */
+	private static final String STAMPED_ID_PART_KEY =
+			PatientIdPartitionInterceptor.class.getName() + "_STAMPED_ID_PART";
+
+	/**
 	 * How a Patient entry's verb was rewritten, so the original outcome code can be restored once the rewritten verb
 	 * has been processed.
 	 */
@@ -875,8 +884,8 @@ public class PatientIdPartitionInterceptor {
 	 * conditional update needs the minted id on its body, and a match URL the pre-fetch never attempted has an
 	 * unknowable match state here. Substitutions and minted references accumulate in the supplied maps.
 	 * <p>
-	 * NOTE: a new Patient whose create entry an earlier interceptor assigned an ID
-	 * ({@link JpaConstants#RESOURCE_ID_SERVER_ASSIGNED_VALUE}) keeps that ID instead of getting a minted one.
+	 * NOTE: a create entry whose Patient has a pre-assigned ID ({@link #getPreAssignedId}) keeps that ID
+	 * instead of getting a minted one.
 	 */
 	// Created by Claude Fable 5
 	private void resolvePlaceholderPatientEntry(
@@ -908,10 +917,10 @@ public class PatientIdPartitionInterceptor {
 		} else if ("PUT".equals(method) && url != null && url.contains("?")) {
 			matchUrl = url;
 		}
-		// Only a create keeps an ID that an earlier interceptor assigned
-		String preAssignedReference = getPreAssignedReference(resource);
-		boolean createHasPreAssignedId = "POST".equals(method) && preAssignedReference != null;
-		String newPatientReference = createHasPreAssignedId ? preAssignedReference : mintPatientReference();
+		// Only a create keeps a pre-assigned ID
+		String preAssignedId = getPreAssignedId(resource);
+		boolean createHasPreAssignedId = "POST".equals(method) && preAssignedId != null;
+		String newPatientReference = createHasPreAssignedId ? preAssignedId : mintPatientReference();
 
 		if (isBlank(matchUrl)) {
 			if ("POST".equals(method)) {
@@ -965,13 +974,21 @@ public class PatientIdPartitionInterceptor {
 	}
 
 	/**
-	 * Returns the reference to the ID that an earlier interceptor assigned to the Patient
-	 * ({@link JpaConstants#RESOURCE_ID_SERVER_ASSIGNED_VALUE}), or null if none was assigned.
+	 * Returns the Patient's pre-assigned ID as {@code Patient/id}, or null if it has none.
+	 * <p>
+	 * A pre-assigned ID is a {@link JpaConstants#RESOURCE_ID_SERVER_ASSIGNED_VALUE} that this interceptor
+	 * did not set.
 	 */
 	@Nullable
-	private static String getPreAssignedReference(IBaseResource thePatient) {
+	private static String getPreAssignedId(IBaseResource thePatient) {
 		String preAssignedIdPart = (String) thePatient.getUserData(JpaConstants.RESOURCE_ID_SERVER_ASSIGNED_VALUE);
 		if (preAssignedIdPart == null) {
+			return null;
+		}
+
+		String stampedIdPart = (String) thePatient.getUserData(STAMPED_ID_PART_KEY);
+		if (preAssignedIdPart.equals(stampedIdPart)) {
+			// This interceptor set the value, so it is not a pre-assigned ID
 			return null;
 		}
 		IdDt preAssignedId = new IdDt(PATIENT_STR, preAssignedIdPart);
@@ -985,7 +1002,18 @@ public class PatientIdPartitionInterceptor {
 	 */
 	// Created by Claude Fable 5
 	private static void stampServerAssignedId(IBaseResource theResource, String theNewReference) {
-		theResource.setUserData(JpaConstants.RESOURCE_ID_SERVER_ASSIGNED_VALUE, new IdDt(theNewReference).getIdPart());
+		IdDt newId = new IdDt(theNewReference);
+		String newIdPart = newId.getIdPart();
+
+		String preAssignedIdPart = (String) theResource.getUserData(JpaConstants.RESOURCE_ID_SERVER_ASSIGNED_VALUE);
+		boolean keepsPreAssignedId = newIdPart.equals(preAssignedIdPart);
+		if (keepsPreAssignedId) {
+			// The new ID is the Patient's pre-assigned ID, so there is nothing to stamp
+			return;
+		}
+
+		theResource.setUserData(JpaConstants.RESOURCE_ID_SERVER_ASSIGNED_VALUE, newIdPart);
+		theResource.setUserData(STAMPED_ID_PART_KEY, newIdPart);
 	}
 
 	/** Replaces every in-bundle reference that matches a substitution key with its concrete reference. */
