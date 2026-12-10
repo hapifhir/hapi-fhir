@@ -44,6 +44,12 @@ public enum TemporalPrecisionEnum {
 			return DateUtils.addDays(theInput, theAmount);
 		}
 	},
+	HOUR(Calendar.HOUR) {
+		@Override
+		public Date add(Date theInput, int theAmount) {
+			return DateUtils.addHours(theInput, theAmount);
+		}
+	},
 	MINUTE(Calendar.MINUTE) {
 		@Override
 		public Date add(Date theInput, int theAmount) {
@@ -78,7 +84,7 @@ public enum TemporalPrecisionEnum {
 	}
 
 	/**
-	 * Given the standard string representation - YYYY-DD-MMTHH:NN:SS.SSS - how long is the string for the stated precision?
+	 * Given the standard string representation - YYYY-MM-DDTHH:NN:SS.SSS - how long is the string for the stated precision?
 	 */
 	public int stringLength() {
 		switch (this) {
@@ -88,6 +94,8 @@ public enum TemporalPrecisionEnum {
 				return 7;
 			case DAY:
 				return 10;
+			case HOUR:
+				return 13;
 			case MINUTE:
 				return 16;
 			case SECOND:
