@@ -831,7 +831,8 @@ public class PatientIdPartitionInterceptor {
 	 * Once {@code preFetch} has resolved every conditional URL and reference target, resolve each Patient entry to a
 	 * concrete ID and substitute all in-bundle references to it. This makes compartment placement independent of the
 	 * order entries are processed in: a matched conditional Patient reuses the existing resource's ID; a new Patient
-	 * gets a minted UUID stamped as its server-assigned id ({@link JpaConstants#RESOURCE_ID_SERVER_ASSIGNED_VALUE}).
+	 * keeps its pre-assigned ID if it has one, and otherwise gets a minted UUID stamped as its server-assigned id
+	 * ({@link JpaConstants#RESOURCE_ID_SERVER_ASSIGNED_VALUE}).
 	 */
 	// Created by Claude Opus 4.7
 	@Hook(Pointcut.STORAGE_TRANSACTION_WRITE_AFTER_PREFETCH)
