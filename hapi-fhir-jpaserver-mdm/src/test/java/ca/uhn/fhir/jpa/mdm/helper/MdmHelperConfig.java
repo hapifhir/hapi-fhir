@@ -25,11 +25,18 @@ public class MdmHelperConfig {
 	@Value("${mdm.prevent_multiple_eids:true}")
 	boolean myPreventMultipleEids;
 
+	@Value("${module.mdm.config.script.file}")
+	Resource myRulesFile;
+
+	@Value("${mdm.concurrent_consumers:" + IMdmSettings.MDM_DEFAULT_CONCURRENT_CONSUMERS + "}")
+	int myConcurrentConsumers;
+
 	@Primary
 	@Bean
 	IMdmSettings mdmSettings(MdmRuleValidator theMdmRuleValidator) throws IOException {
 		DefaultResourceLoader resourceLoader = new DefaultResourceLoader();
-		Resource resource = resourceLoader.getResource("mdm/mdm-rules.json");
+		Resource resource = (myRulesFile == null || !myRulesFile.exists())
+			? resourceLoader.getResource("mdm/mdm-rules.json") : myRulesFile;
 		String json = IOUtils.toString(resource.getInputStream(), Charsets.UTF_8);
 
 		// Set Enabled to true, and set strict mode.
@@ -37,6 +44,7 @@ public class MdmHelperConfig {
 			.setEnabled(true)
 			.setScriptText(json)
 			.setPreventEidUpdates(myPreventEidUpdates)
-			.setPreventMultipleEids(myPreventMultipleEids);
+			.setPreventMultipleEids(myPreventMultipleEids)
+			.setConcurrentConsumers(myConcurrentConsumers);
 	}
 }

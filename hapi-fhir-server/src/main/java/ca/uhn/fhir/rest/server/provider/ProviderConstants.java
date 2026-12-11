@@ -103,6 +103,9 @@ public class ProviderConstants {
 	public static final String OPERATION_MDM_CLEAR = "$mdm-clear";
 	public static final String OPERATION_MDM_CLEAR_RESOURCE_NAME = "resourceType";
 	public static final String OPERATION_MDM_BATCH_SIZE = "batchSize";
+	public static final String OPERATION_MDM_CLEAR_OUT_PARAM_STATUS = "status";
+	public static final String OPERATION_MDM_CLEAR_OUT_PARAM_RESOURCES_CLEARED = "resourcesCleared";
+	public static final String OPERATION_MDM_CLEAR_OUT_PARAM_MESSAGE = "message";
 	public static final String OPERATION_MDM_SUBMIT = "$mdm-submit";
 	public static final String OPERATION_MDM_SUBMIT_OUT_PARAM_SUBMITTED = "submitted";
 	public static final String MDM_BATCH_RUN_CRITERIA = "criteria";
@@ -202,9 +205,24 @@ public class ProviderConstants {
 
 	/**
 	 * Operation name for the $invalidate-expansion operation
+	 * Note that this operation does not have the <code>$hapi.fhir</code>
+	 * prefix because it predates this convention. The companion
+	 * {@link #OPERATION_INVALIDATE_EXPANSION_POLL_FOR_STATUS} operation
+	 * does use the prefix.
 	 */
 	public static final String OPERATION_INVALIDATE_EXPANSION = "$invalidate-expansion";
 
+	/**
+	 * Operation name for the $hapi.fhir.invalidate-expansion.poll-for-status
+	 * @see #OPERATION_INVALIDATE_EXPANSION
+	 */
+	public static final String OPERATION_INVALIDATE_EXPANSION_POLL_FOR_STATUS =
+			"$hapi.fhir.invalidate-expansion.poll-for-status";
+
+	/**
+	 * Operation name for the $hapi.fhir.expansion-status operation
+	 */
+	public static final String OPERATION_EXPANSION_STATUS = "$hapi.fhir.expansion-status";
 	/**
 	 * url of resources to delete for the $delete-expunge operation
 	 */

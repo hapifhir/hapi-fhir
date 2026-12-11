@@ -1,6 +1,7 @@
 # Rules
 
-HAPI MDM rules are defined in a single json document.
+HAPI MDM rules are defined in a json document. The `$match` and `$mdm-match` operations can use a separate,
+optional document; see [Separate Rules for $match and $mdm-match](#separate-rules-for-match-and-mdm-match).
 
 Note that in all of the following configurations, valid options for `resourceType` include any supported resource, such as `Organization`, `Patient`, `Practitioner`, and `*`. Use `*` if the criteria is identical across both resource types and you would like to apply it to all resources.
 
@@ -698,6 +699,45 @@ The external EID systems that the HAPI MDM system can expect to see on incoming 
 that an EID is valid for all managed resource types. The values must be valid URIs, and the keys must be valid resource types, or `*`.
 See [MDM EID](/hapi-fhir/docs/server_jpa_mdm/mdm_eid.html) for details on how EIDs are managed by HAPI MDM.
 
+A resource type may be identified by more than one EID system. Where that is the case, list the systems
+as an array. A single system may still be given as a bare string.
+
+```json
+{
+   "eidSystems": {
+      "Patient": [
+         "http://example.com/mrn",
+         "http://example.com/npi"
+      ],
+      "Practitioner": "http://example.com/npi"
+   }
+}
+```
+
+An incoming resource is linked to a golden resource if **any** of its EIDs match, so listing several
+systems widens the set of records that can be resolved directly rather than probabilistically.
+
+Order matters. The list is a priority order: the first system listed for a resource type is treated as
+its primary one, and it is the system used when a single EID has to be chosen for the resource, such as
+for the subscription message key. If the resource carries no EID for that system, the next listed system
+is tried, and so on until a value is found.
+
 <p class="helpInfoCalloutBox">
     Note that this field used to be called `eidSystem`. While that field is deprecated, it will continue to work. In the background, it effectively sets the eid for resource type `*`.
 </p>
+
+## Separate Rules for `$match` and `$mdm-match`
+
+MDM uses the MDM rules to link source resources to Golden Resources, so these rules have to be strict. The `$match`
+and `$mdm-match` operations only return matching resources to the caller and never create links, so they can use
+their own, less strict rules. For example, the operations can then find a resource whose name is misspelled or that
+is missing some demographics.
+
+The rules for these operations are a json document in the same format as the MDM rules described on this page, and
+are used both to search for candidates and to score them. To configure them, set
+[setMatchOnlyMdmRules(MdmRulesJson)](/hapi-fhir/apidocs/hapi-fhir-server-mdm/ca/uhn/fhir/mdm/rules/config/MdmSettings.html#setMatchOnlyMdmRules(ca.uhn.fhir.mdm.rules.json.MdmRulesJson))
+on the [MdmSettings](/hapi-fhir/apidocs/hapi-fhir-server-mdm/ca/uhn/fhir/mdm/rules/config/MdmSettings.html) bean.
+MDM links are always created with the MDM rules set by
+[setMdmRules(MdmRulesJson)](/hapi-fhir/apidocs/hapi-fhir-server-mdm/ca/uhn/fhir/mdm/rules/config/MdmSettings.html#setMdmRules(ca.uhn.fhir.mdm.rules.json.MdmRulesJson)).
+
+If no rules are set for these operations, `$match` and `$mdm-match` use the MDM rules.

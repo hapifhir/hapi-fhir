@@ -57,6 +57,17 @@ public class StorageSettings {
 	private static final boolean DEFAULT_PREVENT_INVALIDATING_CONDITIONAL_MATCH_CRITERIA = false;
 
 	public static final int DEFAULT_BUNDLE_BATCH_MAX_POOL_SIZE = 100; // 1 for single thread
+
+	/**
+	 * Value for {@link #setBindIdListAsJsonAboveSize(int)} which always binds one parameter per ID.
+	 */
+	public static final int BIND_ID_LIST_AS_JSON_DISABLED = -1;
+
+	/**
+	 * Default value for {@link #setBindIdListAsJsonAboveSize(int)}.
+	 */
+	public static final int DEFAULT_BIND_ID_LIST_AS_JSON_ABOVE_SIZE = 800;
+
 	/**
 	 * Default {@link #getTreatReferencesAsLogical() logical URL bases}. Includes the following
 	 * values:
@@ -112,6 +123,11 @@ public class StorageSettings {
 	private Set<String> myTreatReferencesAsLogical = new HashSet<>(DEFAULT_LOGICAL_BASE_URLS);
 	private boolean myDefaultSearchParamsCanBeOverridden = true;
 	private boolean myAutoCreatePlaceholderReferenceTargets;
+	/**
+	 * update setter javadoc if default changes
+	 */
+	private boolean myAllowInlineMatchUrlReferences = true;
+
 	private Integer myBundleBatchPoolSize = DEFAULT_BUNDLE_BATCH_POOL_SIZE;
 	private Integer myBundleBatchMaxPoolSize = DEFAULT_BUNDLE_BATCH_MAX_POOL_SIZE;
 	private boolean myMassIngestionMode;
@@ -170,6 +186,12 @@ public class StorageSettings {
 	 * @since 7.4.0
 	 */
 	private boolean myIndexStorageOptimized = false;
+
+	/**
+	 * The number of resource IDs above which a search predicate renders its ID list as a single
+	 * JSON array bind variable instead of one bind variable per ID.
+	 */
+	private int myBindIdListAsJsonAboveSize = DEFAULT_BIND_ID_LIST_AS_JSON_ABOVE_SIZE;
 
 	/**
 	 * Constructor
@@ -231,6 +253,30 @@ public class StorageSettings {
 	 */
 	public void setAutoCreatePlaceholderReferenceTargets(boolean theAutoCreatePlaceholderReferenceTargets) {
 		myAutoCreatePlaceholderReferenceTargets = theAutoCreatePlaceholderReferenceTargets;
+	}
+
+	/**
+	 * @see #setAllowInlineMatchUrlReferences(boolean)
+	 */
+	public boolean isAllowInlineMatchUrlReferences() {
+		return myAllowInlineMatchUrlReferences;
+	}
+
+	/**
+	 * Should references containing match URLs be resolved and replaced in create and update operations. For
+	 * example, if this property is set to true and a resource is created containing a reference
+	 * to "Patient?identifier=12345", this reference match URL will be resolved and replaced according
+	 * to the usual match URL rules.
+	 * <p>
+	 * Default is {@literal true} beginning in HAPI FHIR 2.4, since this
+	 * feature is now specified in the FHIR specification. (Previously it
+	 * was an experimental/proposed feature)
+	 * </p>
+	 *
+	 * @since 1.5
+	 */
+	public void setAllowInlineMatchUrlReferences(boolean theAllowInlineMatchUrlReferences) {
+		myAllowInlineMatchUrlReferences = theAllowInlineMatchUrlReferences;
 	}
 
 	/**
@@ -469,6 +515,12 @@ public class StorageSettings {
 	 * If set to true, attempt to map terminology for bulk export jobs using the
 	 * logic in
 	 * {@link ResponseTerminologyTranslationSvc}. Default is <code>false</code>.
+	 * <p>
+	 * This setting applies to every bulk export job on the server. A single job can also ask for
+	 * terminology mapping through
+	 * {@link ca.uhn.fhir.rest.api.server.bulk.BulkExportJobParameters#setNormalizeTerminology(Boolean)},
+	 * whatever the value of this setting.
+	 * </p>
 	 *
 	 * @since 6.3.0
 	 */
@@ -480,6 +532,12 @@ public class StorageSettings {
 	 * If set to true, attempt to map terminology for bulk export jobs using the
 	 * logic in
 	 * {@link ResponseTerminologyTranslationSvc}. Default is <code>false</code>.
+	 * <p>
+	 * This setting applies to every bulk export job on the server. A single job can also ask for
+	 * terminology mapping through
+	 * {@link ca.uhn.fhir.rest.api.server.bulk.BulkExportJobParameters#setNormalizeTerminology(Boolean)},
+	 * whatever the value of this setting.
+	 * </p>
 	 *
 	 * @since 6.3.0
 	 */
@@ -1296,6 +1354,46 @@ public class StorageSettings {
 	 */
 	public void setValidateResourceStatusForPackageUpload(boolean theValidateResourceStatusForPackageUpload) {
 		myValidateResourceStatusForPackageUpload = theValidateResourceStatusForPackageUpload;
+	}
+
+	/**
+	 * The number of IDs above which a resource ID list is bound as a single JSON array string instead
+	 * of one bind variable per ID.
+	 *
+	 * @see #setBindIdListAsJsonAboveSize(int)
+	 * @since 8.14.0
+	 */
+	public int getBindIdListAsJsonAboveSize() {
+		return myBindIdListAsJsonAboveSize;
+	}
+
+	/**
+	 * A search containing some filter by resource ID (eg. directly with "_id" or by reference such as
+	 * "subject=") uses one database bind variable per ID. When many IDs are included, the database
+	 * bind parameter limits can be exceeded
+	 * (65,535 on PostgreSQL, 2,100 on SQL Server, and 1,000 expressions on Oracle).
+	 * To avoid this, the list of IDs is bound as a single JSON array string which the database unpacks with
+	 * its own JSON function. This setting configures the threshold at which a search will use a single JSON
+	 * array.
+	 * <p>
+	 * This applies to PostgreSQL, Oracle and SQL Server (database compatibility level 130 or higher) only.
+	 * Other databases always use one bind variable per ID.
+	 * </p>
+	 * @param theBindIdListAsJsonAboveSize The number of IDs in a search above which the SQL query
+	 *                                     will use a json array rather than a parameter for each ID.
+	 *                                     A value of 0 always uses a json array; {@link #BIND_ID_LIST_AS_JSON_DISABLED}
+	 *                                     (-1) always uses one parameter per ID.
+	 *                                     Defaults to 800.
+	 *
+	 * @since 8.14.0
+	 */
+	public void setBindIdListAsJsonAboveSize(int theBindIdListAsJsonAboveSize) {
+		Validate.isTrue(
+				theBindIdListAsJsonAboveSize >= BIND_ID_LIST_AS_JSON_DISABLED,
+				"Bind ID list as JSON above size must not be less than %d but was: %d",
+				BIND_ID_LIST_AS_JSON_DISABLED,
+				theBindIdListAsJsonAboveSize);
+		myBindIdListAsJsonAboveSize = theBindIdListAsJsonAboveSize;
 	}
 
 	private static void validateTreatBaseUrlsAsLocal(String theUrl) {

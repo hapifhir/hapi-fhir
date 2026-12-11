@@ -127,6 +127,9 @@ public class HapiExtensions {
 	public static final String EXT_SP_COMBO_DATE_RANGED =
 			"http://hapifhir.io/fhir/StructureDefinition/sp-combo-date-ranged";
 
+	public static final String EXT_SP_COMBO_COMPONENT_FILTER_ALLOWLIST =
+			"http://hapifhir.io/fhir/StructureDefinition/sp-combo-component-filter-allowlist";
+
 	public static final String EXT_SP_COMBO_UPLIFT_CHAIN =
 			"http://hapifhir.io/fhir/StructureDefinition/sp-combo-uplift-chain";
 
@@ -258,6 +261,13 @@ public class HapiExtensions {
 	 */
 	public static final String EXT_PATIENT_COMPARTMENT =
 			"http://hapifhir.io/fhir/StructureDefinition/patient-compartment";
+
+	/**
+	 * Extension on a Provenance resource that groups the Provenances a single operation created, so they can be
+	 * found and processed together. First used by the $merge operation, so that $undo-merge can find and revert
+	 * them as a unit. Its <code>string</code> value identifies the group.
+	 */
+	public static final String EXT_PROVENANCE_GROUP = "http://hapifhir.io/fhir/StructureDefinition/provenance-group";
 
 	/**
 	 * Non instantiable

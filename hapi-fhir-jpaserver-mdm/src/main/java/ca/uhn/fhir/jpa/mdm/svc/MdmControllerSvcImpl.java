@@ -43,6 +43,7 @@ import ca.uhn.fhir.mdm.batch2.clear.MdmClearAppCtx;
 import ca.uhn.fhir.mdm.batch2.clear.MdmClearJobParameters;
 import ca.uhn.fhir.mdm.batch2.submit.MdmSubmitAppCtx;
 import ca.uhn.fhir.mdm.batch2.submit.MdmSubmitJobParameters;
+import ca.uhn.fhir.mdm.model.MdmClearOutcome;
 import ca.uhn.fhir.mdm.model.MdmCreateOrUpdateParams;
 import ca.uhn.fhir.mdm.model.MdmMergeGoldenResourcesParams;
 import ca.uhn.fhir.mdm.model.MdmTransactionContext;
@@ -106,6 +107,9 @@ public class MdmControllerSvcImpl implements IMdmControllerSvc {
 
 	@Autowired
 	private HapiTransactionService myTxService;
+
+	@Autowired
+	private MdmSyncClearSvc myMdmSyncClearSvc;
 
 	public MdmControllerSvcImpl() {}
 
@@ -199,6 +203,11 @@ public class MdmControllerSvcImpl implements IMdmControllerSvc {
 	@Override
 	public List<MdmLinkWithRevisionJson> queryLinkHistory(
 			MdmHistorySearchParameters theMdmHistorySearchParameters, RequestDetails theRequestDetails) {
+		RequestPartitionId readPartitionId =
+				myRequestPartitionHelperSvc.determineReadPartitionForRequestForServerOperation(
+						theRequestDetails, ProviderConstants.MDM_LINK_HISTORY);
+		theMdmHistorySearchParameters.setRequestPartitionId(readPartitionId);
+
 		return myTxService
 				.withRequest(theRequestDetails)
 				.execute(() -> myMdmLinkQuerySvc.queryLinkHistory(theMdmHistorySearchParameters));
@@ -331,24 +340,38 @@ public class MdmControllerSvcImpl implements IMdmControllerSvc {
 		Batch2JobStartResponse response = myJobCoordinator.startInstance(theRequestDetails, request);
 		String id = response.getInstanceId();
 
+		callMdmClearHook(
+				theResourceNames, hasBatchSize ? theBatchSize.getValue().longValue() : null, theRequestDetails);
+
+		IBaseParameters retVal = ParametersUtil.newInstance(myFhirContext);
+		ParametersUtil.addParameterToParametersString(
+				myFhirContext, retVal, ProviderConstants.OPERATION_BATCH_RESPONSE_JOB_ID, id);
+		return retVal;
+	}
+
+	@Override
+	public MdmClearOutcome clearMdmLinksSynchronously(
+			@Nonnull List<String> theResourceNames, int theWaitSeconds, RequestDetails theRequestDetails) {
+		RequestPartitionId requestPartition =
+				myRequestPartitionHelperSvc.determineReadPartitionForRequestForServerOperation(
+						theRequestDetails, ProviderConstants.OPERATION_MDM_CLEAR);
+		MdmClearOutcome outcome = myMdmSyncClearSvc.clear(theResourceNames, requestPartition, theWaitSeconds);
+		callMdmClearHook(theResourceNames, null, theRequestDetails);
+		return outcome;
+	}
+
+	private void callMdmClearHook(
+			List<String> theResourceNames, @Nullable Long theBatchSize, RequestDetails theRequestDetails) {
 		if (myInterceptorBroadcaster.hasHooks(Pointcut.MDM_CLEAR)) {
-			// MDM_CLEAR hook:
 			MdmClearEvent event = new MdmClearEvent();
 			event.setResourceTypes(theResourceNames);
-			if (hasBatchSize) {
-				event.setBatchSize(theBatchSize.getValue().longValue());
-			}
+			event.setBatchSize(theBatchSize);
 
 			HookParams hookParams = new HookParams();
 			hookParams.add(RequestDetails.class, theRequestDetails);
 			hookParams.add(MdmClearEvent.class, event);
 			myInterceptorBroadcaster.callHooks(Pointcut.MDM_CLEAR, hookParams);
 		}
-
-		IBaseParameters retVal = ParametersUtil.newInstance(myFhirContext);
-		ParametersUtil.addParameterToParametersString(
-				myFhirContext, retVal, ProviderConstants.OPERATION_BATCH_RESPONSE_JOB_ID, id);
-		return retVal;
 	}
 
 	@Override
@@ -361,7 +384,8 @@ public class MdmControllerSvcImpl implements IMdmControllerSvc {
 		if (hasBatchSize) {
 			params.setBatchSize(theBatchSize.getValue().intValue());
 		}
-		RequestPartitionId partitionId = RequestPartitionId.allPartitions();
+		RequestPartitionId partitionId = myRequestPartitionHelperSvc.determineReadPartitionForRequestForServerOperation(
+				theRequestDetails, ProviderConstants.OPERATION_MDM_SUBMIT);
 		theUrls.forEach(
 				url -> params.addPartitionedUrl(new PartitionedUrl().setUrl(url).setRequestPartitionId(partitionId)));
 

@@ -69,7 +69,7 @@ class SubscriptionTopicPartitionR5IT extends BaseSubscriptionsR5Test {
 
 		myStorageSettings.setExpungeEnabled(true);
 		myStorageSettings.setAllowMultipleDelete(true);
-		myDaoRegistry.getSystemDao().expunge(new ExpungeOptions().setExpungeEverything(true), null);
+		myDaoRegistry.getSystemDao().expunge(new ExpungeOptions().setExpungeEverything(true), SystemRequestDetails.forAllPartitions());
 		myStorageSettings.setExpungeEnabled(new JpaStorageSettings().isExpungeEnabled());
 		myStorageSettings.setAllowMultipleDelete(new JpaStorageSettings().isAllowMultipleDelete());
 	}

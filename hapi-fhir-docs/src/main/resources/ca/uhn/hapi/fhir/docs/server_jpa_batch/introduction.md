@@ -26,16 +26,17 @@ The Batch Job Coordinator will then store two records in the database:
 
 A Scheduled Job runs periodically (once a minute).  For each Job Instance in the database, it:
 
-1. Calculates job progress (% of work chunks in `COMPLETE` status). If the job is finished, purges any left over work chunks still in the database.
+1. Calculates job progress (% of work chunks in `COMPLETED` status). If the job is finished, purges any left over work chunks still in the database.
 1. Moves all `POLL_WAITING` work chunks to `READY` if their `nextPollTime` has expired.
-1. Calculates job progress (% of work chunks in `COMPLETE` status). If the job is finished, purges any leftover work chunks still in the database.
+1. Calculates job progress (% of work chunks in `COMPLETED` status). If the job is finished, purges any leftover work chunks still in the database.
 1. Cleans up any complete, failed, or cancelled jobs that need to be removed.
-1. When the current step is complete, moves any gated jobs onto their next step and updates all chunks in `GATE_WAITING` to `READY`. If the the job is being moved to its final reduction step, chunks are moved from `GATE_WAITING` to `REDUCTION_READY`.
-1. If the final step of a gated job is a reduction step, a reduction step execution will be triggered. All workchunks for the job in `REDUCTION_READY` will be consumed at this point.
+1. When the current step is complete, moves any gated jobs onto their next step and updates all chunks in `GATE_WAITING` to `READY`. If the job is being moved to its final reduction step, chunks are moved from `GATE_WAITING` to `REDUCTION_READY` and a 'driver' chunk is created in the `READY` state.
 1. Moves all `READY` work chunks into the `QUEUED` state and publishes a message to the Batch Notification Message Channel to inform worker threads that a work chunk is now ready for processing. \*
+1. If the final step of a gated job is a reduction step:
+   - the driver chunk is consumed by a worker and a reduction execution is triggered (all `REDUCTION_READY` chunks are consumed).
+   - all `REDUCTION_READY` chunks, the driver chunk, and the job are all transitioned to `COMPLETED`
 
-\* An exception is for the final reduction step, where work chunks are not published to the Batch Notification Message Channel,
-but instead processed inline.
+\* NB: `REDUCTION_READY` chunks are never sent to the queue, but are consumed directly.
 
 ### Batch Notification Message Handler
 
@@ -50,6 +51,17 @@ When a notification message arrives, the handler does the following:
 1. If the step succeeds, the work chunk status is changed from `IN_PROGRESS` to `COMPLETED`, and the data it contained is deleted.
 1. If the step throws a `RetryChunkLaterException`, the work chunk status is changed from `IN_PROGRESS` to `POLL_WAITING`, and a `nextPollTime` value will be set.
 1. If the step fails, the work chunk status is changed from `IN_PROGRESS` to either `ERRORED` or `FAILED`, depending on the severity of the error.
+1. If the step is a reduction step, the job routes to a reducer service (and the heartbeat is updated).
+
+### Exceptions Thrown by Job Steps
+
+A job step tells the batch2 framework how to handle its work chunk or job by throwing one of the following exceptions. Each of them implements the marker interface `ca.uhn.fhir.batch2.api.IBatch2FrameworkException`:
+
+- `RetryChunkLaterException`: the work chunk is moved to `POLL_WAITING` and is tried again after the requested delay.
+- `JobExecutionFailedException`: the work chunk is moved to `FAILED` immediately, without being retried.
+- `ReductionStepFailureException`: thrown by a reduction step to move the job to `FAILED`, optionally with a report.
+
+Code that runs in a job step, or below it, and catches a broad exception type such as `Exception`, `RuntimeException` or `Throwable`, must rethrow any exception that implements `IBatch2FrameworkException` unchanged. Swallowing one of these exceptions, or wrapping it in a different exception, hides it from the framework, so the work chunk or job is not handled the way the step intended. For example, if a `RetryChunkLaterException` is swallowed, the work chunk is not deferred and polled again later.
 
 ### First Step
 
@@ -70,6 +82,10 @@ If a Job Definition is set to having Gated Execution, then all work chunks for a
 ### Job Instance Completion
 
 A Batch Job Maintenance Service runs every minute to monitor the status of all Job Instances and the Job Instance is transitioned to either `COMPLETED`, `ERRORED` or `FAILED` according to the status of all outstanding work chunks for that job instance. If the job instance is still `IN_PROGRESS` this maintenance service also estimates the time remaining to complete the job.
+
+## Customizing the Spring Configuration
+
+You can customize the batch framework by extending `JpaBatch2Config`, or `BaseBatch2Config` if you provide your own job persistence. A subclass that declares or inherits the `IJobPersistence` bean must not autowire that bean into its own fields, or the application context can fail to start with `BeanCurrentlyInCreationException`. Autowire an `ObjectProvider<IJobPersistence>` instead, and call `getObject()` where the bean is needed.
 
 ## Logging
 

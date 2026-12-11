@@ -27,6 +27,7 @@ import ca.uhn.fhir.jpa.api.model.PersistentIdToForcedIdMap;
 import ca.uhn.fhir.jpa.api.svc.IIdHelperService;
 import ca.uhn.fhir.jpa.api.svc.ResolveIdentityMode;
 import ca.uhn.fhir.jpa.dao.data.IResourceTableDao;
+import ca.uhn.fhir.jpa.dao.tx.HapiTransactionService;
 import ca.uhn.fhir.jpa.dao.tx.IHapiTransactionService;
 import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.cross.IResourceLookup;
@@ -36,6 +37,7 @@ import ca.uhn.fhir.jpa.model.entity.PartitionablePartitionId;
 import ca.uhn.fhir.jpa.model.entity.ResourceTable;
 import ca.uhn.fhir.jpa.search.builder.SearchBuilder;
 import ca.uhn.fhir.jpa.util.MemoryCacheService;
+import ca.uhn.fhir.jpa.util.PartitionedPidInClause;
 import ca.uhn.fhir.jpa.util.QueryChunker;
 import ca.uhn.fhir.rest.api.server.storage.BaseResourcePersistentId;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
@@ -229,13 +231,7 @@ public class IdHelperService implements IIdHelperService<JpaPid> {
 
 		// We still haven't found IDs, let's look them up in the DB
 		if (!ids.isEmpty()) {
-			myTransactionService
-					.withSystemRequest()
-					.withRequestPartitionId(requestPartitionId)
-					.executeWithoutResult(partition -> {
-						resolveResourceIdentitiesForFhirIdsUsingDatabase(partition, ids, idToLookup);
-						return null;
-					});
+			createTransactionAndResolveResourceIdentitiesForFhirIdsUsingDatabase(requestPartitionId, ids, idToLookup);
 		}
 
 		// Convert the multimap into a simple map
@@ -275,6 +271,19 @@ public class IdHelperService implements IIdHelperService<JpaPid> {
 		}
 
 		return retVal;
+	}
+
+	protected void createTransactionAndResolveResourceIdentitiesForFhirIdsUsingDatabase(
+			RequestPartitionId theRequestPartitionId,
+			Collection<IIdType> theIdsToResolve,
+			ListMultimap<IIdType, IResourceLookup<JpaPid>> theMapToPopulate) {
+		myTransactionService
+				.withSystemRequest()
+				.withRequestPartitionId(theRequestPartitionId)
+				.executeWithoutResult(partition -> {
+					resolveResourceIdentitiesForFhirIdsUsingDatabase(partition, theIdsToResolve, theMapToPopulate);
+					return null;
+				});
 	}
 
 	/**
@@ -328,6 +337,7 @@ public class IdHelperService implements IIdHelperService<JpaPid> {
 			RequestPartitionId theRequestPartitionId,
 			Collection<IIdType> theIdsToResolve,
 			ListMultimap<IIdType, IResourceLookup<JpaPid>> theMapToPopulate) {
+		HapiTransactionService.requireTransaction();
 
 		/*
 		 * If we have more than a threshold of IDs, we need to chunk the execution to
@@ -346,12 +356,12 @@ public class IdHelperService implements IIdHelperService<JpaPid> {
 		CriteriaBuilder cb = myEntityManager.getCriteriaBuilder();
 		CriteriaQuery<Tuple> criteriaQuery = cb.createTupleQuery();
 		Root<ResourceTable> from = criteriaQuery.from(ResourceTable.class);
-		criteriaQuery.multiselect(
+		criteriaQuery.select(cb.tuple(
 				from.get("myPid"),
 				from.get("myResourceType"),
 				from.get("myFhirId"),
 				from.get("myDeleted"),
-				from.get("myPartitionIdValue"));
+				from.get("myPartitionIdValue")));
 
 		List<Predicate> outerAndPredicates = new ArrayList<>(2);
 		if (!theRequestPartitionId.isAllPartitions()) {
@@ -524,8 +534,14 @@ public class IdHelperService implements IIdHelperService<JpaPid> {
 		List<JpaPid> remainingPids =
 				theResourceIds.stream().filter(t -> !retVal.containsKey(t)).collect(Collectors.toList());
 
+		boolean groupByPartition = myPartitionSettings.isDatabasePartitionMode();
 		QueryChunker.chunk(remainingPids, t -> {
-			List<ResourceTable> resourceEntities = myResourceTableDao.findAllById(t);
+			PartitionedPidInClause pidClause = PartitionedPidInClause.forPids(
+					groupByPartition, "r.myPid", "r.myPartitionIdValue", "r.myResourceId", t);
+			TypedQuery<ResourceTable> query = myEntityManager.createQuery(
+					"SELECT r FROM ResourceTable r WHERE " + pidClause.getWhereClause(), ResourceTable.class);
+			pidClause.bindTo(query);
+			List<ResourceTable> resourceEntities = query.getResultList();
 
 			for (ResourceTable nextResourceEntity : resourceEntities) {
 				JpaPid nextResourcePid = nextResourceEntity.getPersistentId();

@@ -8,6 +8,7 @@ import ca.uhn.fhir.jpa.api.dao.IFhirResourceDaoPatient;
 import ca.uhn.fhir.jpa.api.model.DaoMethodOutcome;
 import ca.uhn.fhir.jpa.api.svc.IIdHelperService;
 import ca.uhn.fhir.jpa.entity.MdmLink;
+import ca.uhn.fhir.jpa.mdm.config.MdmCommonConfig;
 import ca.uhn.fhir.jpa.mdm.config.MdmConsumerConfig;
 import ca.uhn.fhir.jpa.mdm.config.MdmSubmitterConfig;
 import ca.uhn.fhir.jpa.mdm.config.TestMdmConfigR4;
@@ -31,6 +32,7 @@ import ca.uhn.fhir.mdm.api.MdmMatchResultEnum;
 import ca.uhn.fhir.mdm.dao.IMdmLinkDao;
 import ca.uhn.fhir.mdm.model.MdmTransactionContext;
 import ca.uhn.fhir.mdm.rules.config.MdmSettings;
+import ca.uhn.fhir.mdm.rules.json.MdmRulesJson;
 import ca.uhn.fhir.mdm.rules.svc.MdmResourceMatcherSvc;
 import ca.uhn.fhir.mdm.util.EIDHelper;
 import ca.uhn.fhir.mdm.util.MdmResourceUtil;
@@ -50,6 +52,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 
@@ -105,6 +110,9 @@ abstract public class BaseMdmR4Test extends BaseResourceProviderR4Test {
 	@Autowired
 	protected MdmResourceMatcherSvc myMdmResourceMatcherSvc;
 	@Autowired
+	@Qualifier(MdmCommonConfig.MATCH_ONLY_MDM_RESOURCE_MATCHER_SVC)
+	protected MdmResourceMatcherSvc myMatchOnlyMdmResourceMatcherSvc;
+	@Autowired
 	protected IMdmLinkDao<JpaPid, MdmLink> myMdmLinkDao;
 	@Autowired
 	protected MdmLinkDaoSvc<JpaPid, MdmLink> myMdmLinkDaoSvc;
@@ -136,6 +144,8 @@ abstract public class BaseMdmR4Test extends BaseResourceProviderR4Test {
 	@BeforeEach
 	public void beforeSetRequestDetails() {
 		myRequestDetails = new ServletRequestDetails(myInterceptorBroadcaster);
+		myRequestDetails.setServletRequest(new MockHttpServletRequest());
+		myRequestDetails.setServletResponse(new MockHttpServletResponse());
 	}
 
 	@Override
@@ -147,6 +157,16 @@ abstract public class BaseMdmR4Test extends BaseResourceProviderR4Test {
 	public void after() throws IOException {
 		myMdmLinkDao.deleteAll();
 		assertEquals(0, myMdmLinkDao.count());
+	}
+
+	/**
+	 * Sets the match only rules on the settings and on the matcher that scores with them.
+	 *
+	 * @param theMatchOnlyMdmRules the match only rules, or {@code null} to fall back to the linking rules
+	 */
+	protected void setMatchOnlyMdmRules(MdmRulesJson theMatchOnlyMdmRules) {
+		myMdmSettings.setMatchOnlyMdmRules(theMatchOnlyMdmRules);
+		myMatchOnlyMdmResourceMatcherSvc.setMdmRulesJson(myMdmSettings.getMatchOnlyMdmRules());
 	}
 
 	protected void saveLink(MdmLink theMdmLink) {
@@ -417,14 +437,48 @@ abstract public class BaseMdmR4Test extends BaseResourceProviderR4Test {
 		return (T) resourceDao.readByPid(theMdmLink.getGoldenResourcePersistenceId());
 	}
 
+	/**
+	 * Adds an EID from the first EID system configured for Patient, or with no system at all where the
+	 * rule set configures none.
+	 */
 	protected Patient addExternalEID(Patient thePatient, String theEID) {
-		thePatient.addIdentifier().setSystem(myMdmSettings.getMdmRules().getEnterpriseEIDSystemForResourceType("Patient")).setValue(theEID);
+		List<String> eidSystems = patientEidSystems();
+		return addExternalEID(thePatient, eidSystems.isEmpty() ? null : eidSystems.get(0), theEID);
+	}
+
+	/**
+	 * Adds an EID from a specific EID system, for rule sets that configure more than one for Patient.
+	 */
+	protected Patient addExternalEID(Patient thePatient, String theEidSystem, String theEID) {
+		thePatient.addIdentifier().setSystem(theEidSystem).setValue(theEID);
 		return thePatient;
 	}
 
 	protected Patient clearExternalEIDs(Patient thePatient) {
-		thePatient.getIdentifier().removeIf(theIdentifier -> theIdentifier.getSystem().equalsIgnoreCase(myMdmSettings.getMdmRules().getEnterpriseEIDSystemForResourceType("Patient")));
+		List<String> eidSystems = patientEidSystems();
+		thePatient.getIdentifier().removeIf(theIdentifier -> eidSystems.stream()
+			.anyMatch(eidSystem -> eidSystem.equalsIgnoreCase(theIdentifier.getSystem())));
 		return thePatient;
+	}
+
+	protected List<String> patientEidSystems() {
+		return myMdmSettings.getMdmRules().getEnterpriseEIDSystemsForResourceType("Patient");
+	}
+
+	/**
+	 * The first EID system configured for Patient. Named for the medical record number the multi-EID rule
+	 * sets put there, and the only system the single-EID rule sets configure.
+	 */
+	protected String mrnSystem() {
+		return patientEidSystems().get(0);
+	}
+
+	/**
+	 * The second EID system configured for Patient, named for the national provider identifier the
+	 * multi-EID rule sets put there. Only rule sets configuring more than one EID system have it.
+	 */
+	protected String npiSystem() {
+		return patientEidSystems().get(1);
 	}
 
 	protected Patient createPatientAndUpdateLinks(Patient thePatient) {
@@ -480,6 +534,16 @@ abstract public class BaseMdmR4Test extends BaseResourceProviderR4Test {
 		ourLog.info("About to update links...");
 		myMdmMatchLinkSvc.updateMdmLinksForMdmSource(thePatient, createContextForUpdate(thePatient.getIdElement().getResourceType()));
 		return thePatient;
+	}
+
+	protected Practitioner createPractitionerOnPartition(Practitioner thePractitioner, RequestPartitionId theRequestPartitionId) {
+		thePractitioner.setActive(true);
+		SystemRequestDetails systemRequestDetails = new SystemRequestDetails();
+		systemRequestDetails.setRequestPartitionId(theRequestPartitionId);
+		DaoMethodOutcome daoMethodOutcome = myPractitionerDao.create(thePractitioner, systemRequestDetails);
+		thePractitioner.setId(daoMethodOutcome.getId());
+		thePractitioner.setUserData(Constants.RESOURCE_PARTITION_ID, theRequestPartitionId);
+		return thePractitioner;
 	}
 
 	protected Practitioner createPractitionerAndUpdateLinks(Practitioner thePractitioner) {

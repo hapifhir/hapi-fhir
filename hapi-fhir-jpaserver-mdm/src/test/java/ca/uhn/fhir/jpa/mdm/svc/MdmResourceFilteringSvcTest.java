@@ -3,15 +3,27 @@ package ca.uhn.fhir.jpa.mdm.svc;
 import ca.uhn.fhir.jpa.mdm.BaseMdmR4Test;
 import org.hl7.fhir.r4.model.BooleanType;
 import org.hl7.fhir.r4.model.Patient;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
+import java.io.IOException;
+
+import static ca.uhn.fhir.util.HapiExtensions.EXT_RESOURCE_PLACEHOLDER;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MdmResourceFilteringSvcTest extends BaseMdmR4Test {
 
 	@Autowired
 	private MdmResourceFilteringSvc myMdmResourceFilteringSvc;
+
+	@Override
+	@AfterEach
+	public void after() throws IOException {
+		myMdmSettings.setIgnorePlaceholderResources(false);
+		super.after();
+	}
 
 	@Test
 	public void testFilterResourcesWhichHaveNoRelevantAttributes() {
@@ -21,7 +33,7 @@ class MdmResourceFilteringSvcTest extends BaseMdmR4Test {
 		//SUT
 		boolean shouldBeProcessed = myMdmResourceFilteringSvc.shouldBeProcessed(patient);
 
-		assertEquals(false, shouldBeProcessed);
+		assertFalse(shouldBeProcessed);
 	}
 
 	@Test
@@ -32,6 +44,20 @@ class MdmResourceFilteringSvcTest extends BaseMdmR4Test {
 		//SUT
 		boolean shouldBeProcessed = myMdmResourceFilteringSvc.shouldBeProcessed(patient);
 
-		assertEquals(true, shouldBeProcessed);
+		assertTrue(shouldBeProcessed);
+	}
+
+	@Test
+	void shouldBeProcessed_withPlaceholderResource_skipsUnfilledProcessesFilled() {
+		myMdmSettings.setIgnorePlaceholderResources(true);
+
+		Patient placeholder = new Patient();
+		placeholder.addExtension(EXT_RESOURCE_PLACEHOLDER, new BooleanType(true));
+		placeholder.addIdentifier().setValue("123");
+		assertFalse(myMdmResourceFilteringSvc.shouldBeProcessed(placeholder));
+
+		Patient filledIn = new Patient();   // no extension — the update replaces the body
+		filledIn.addIdentifier().setValue("123");
+		assertTrue(myMdmResourceFilteringSvc.shouldBeProcessed(filledIn));
 	}
 }

@@ -3,11 +3,13 @@ package ca.uhn.fhir.batch2.coordinator;
 import ca.uhn.fhir.batch2.api.IJobDataSink;
 import ca.uhn.fhir.batch2.api.IJobPersistence;
 import ca.uhn.fhir.batch2.api.IJobStepExecutionServices;
+import ca.uhn.fhir.batch2.api.IReductionStepExecutorService;
 import ca.uhn.fhir.batch2.api.IJobStepWorker;
 import ca.uhn.fhir.batch2.api.ILastJobStepWorker;
 import ca.uhn.fhir.batch2.api.IReductionStepWorker;
 import ca.uhn.fhir.batch2.api.JobExecutionFailedException;
 import ca.uhn.fhir.batch2.api.JobStepFailedException;
+import ca.uhn.fhir.batch2.api.ReductionStepFailureException;
 import ca.uhn.fhir.batch2.api.RunOutcome;
 import ca.uhn.fhir.batch2.api.StepExecutionDetails;
 import ca.uhn.fhir.batch2.api.VoidModel;
@@ -44,6 +46,8 @@ import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -214,6 +218,16 @@ public class WorkChunkProcessorTest {
 
 		verify(myJobPersistence)
 			.onWorkChunkFailed(anyString(), anyString());
+	}
+
+	@Test
+	public void doExecute_stepWorkerThrowsReductionStepFailureException_marksWorkChunkAsFailedWithoutRetry() {
+		runExceptionThrowingTest(new ReductionStepFailureException("Report failure", new VoidModel()));
+
+		verify(myJobPersistence)
+			.onWorkChunkFailed(eq("chunkId"), contains("Report failure"));
+		verify(myJobPersistence, never())
+			.onWorkChunkError(any(WorkChunkErrorEvent.class));
 	}
 
 	@Test
@@ -434,7 +448,7 @@ public class WorkChunkProcessorTest {
 	private class TestWorkChunkProcessor extends WorkChunkProcessor {
 
 		public TestWorkChunkProcessor(IJobPersistence thePersistence, BatchJobSender theSender) {
-			super(thePersistence, theSender, new NonTransactionalHapiTransactionService(), mock(IJobStepExecutionServices.class));
+			super(thePersistence, theSender, new NonTransactionalHapiTransactionService(), mock(IJobStepExecutionServices.class), mock(IReductionStepExecutorService.class));
 		}
 
 		@Override

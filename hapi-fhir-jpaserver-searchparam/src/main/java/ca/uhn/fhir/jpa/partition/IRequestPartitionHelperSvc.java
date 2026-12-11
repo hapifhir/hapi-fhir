@@ -23,6 +23,7 @@ import ca.uhn.fhir.interceptor.model.ReadPartitionIdRequestDetails;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
+import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.storage.IResourcePersistentId;
 import jakarta.annotation.Nonnull;
@@ -136,14 +137,19 @@ public interface IRequestPartitionHelperSvc {
 
 	/**
 	 * Determine partition to use when performing the history operation based on a resource type and resource instance.
+	 * <p>
+	 * A null resource type denotes a system-level history operation. The
+	 * {@link ca.uhn.fhir.interceptor.api.Pointcut#STORAGE_PARTITION_SELECTED} hook is still invoked for it,
+	 * with a null {@link ca.uhn.fhir.context.RuntimeResourceDefinition}.
+	 * </p>
 	 * @param theRequest the request details from the context of the call
-	 * @param theResourceType the resource type
-	 * @param theIdType the id of the resource instance
+	 * @param theResourceType the resource type, or {@literal null} for a system-level history operation
+	 * @param theIdType the id of the resource, or {@literal null} for a type- or system-level history operation
 	 * @return the partition id which should be used for the history operation
 	 */
 	@Nonnull
 	default RequestPartitionId determineReadPartitionForRequestForHistory(
-			@Nullable RequestDetails theRequest, String theResourceType, IIdType theIdType) {
+			@Nullable RequestDetails theRequest, @Nullable String theResourceType, @Nullable IIdType theIdType) {
 		ReadPartitionIdRequestDetails details = ReadPartitionIdRequestDetails.forHistory(theResourceType, theIdType);
 		return determineReadPartitionForRequest(theRequest, details);
 	}
@@ -154,6 +160,28 @@ public interface IRequestPartitionHelperSvc {
 	@Nonnull
 	RequestPartitionId determineCreatePartitionForRequest(
 			@Nullable RequestDetails theRequest, @Nonnull IBaseResource theResource, @Nonnull String theResourceType);
+
+	/**
+	 * Same as {@link #determineCreatePartitionForRequest(RequestDetails, IBaseResource, String)}, except that the
+	 * partition cached in the resource's {@link Constants#RESOURCE_PARTITION_ID} user data is ignored, so the
+	 * partition is always recomputed from the resource's current content. The cached value is restored afterward.
+	 *
+	 * @param theRequest the request details from the context of the call
+	 * @param theResource the resource whose partition should be recomputed
+	 * @param theResourceType the resource type
+	 * @return the partition computed from the resource's current content
+	 */
+	@Nonnull
+	default RequestPartitionId determineCreatePartitionForRequestIgnoringCachedPartition(
+			@Nullable RequestDetails theRequest, @Nonnull IBaseResource theResource, @Nonnull String theResourceType) {
+		Object cachedPartition = theResource.getUserData(Constants.RESOURCE_PARTITION_ID);
+		try {
+			theResource.setUserData(Constants.RESOURCE_PARTITION_ID, null);
+			return determineCreatePartitionForRequest(theRequest, theResource, theResourceType);
+		} finally {
+			theResource.setUserData(Constants.RESOURCE_PARTITION_ID, cachedPartition);
+		}
+	}
 
 	@Nonnull
 	Set<Integer> toReadPartitions(@Nonnull RequestPartitionId theRequestPartitionId);

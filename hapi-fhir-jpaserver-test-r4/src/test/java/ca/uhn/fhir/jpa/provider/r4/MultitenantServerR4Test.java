@@ -14,15 +14,19 @@ import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.model.entity.ResourceTable;
 import ca.uhn.fhir.jpa.model.util.JpaConstants;
 import ca.uhn.fhir.jpa.partition.IRequestPartitionHelperSvc;
+import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import ca.uhn.fhir.jpa.test.Batch2JobHelper;
 import ca.uhn.fhir.jpa.test.BulkExportJobHelper;
 import ca.uhn.fhir.jpa.util.MemoryCacheService;
 import ca.uhn.fhir.model.api.Include;
+import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.MethodOutcome;
 import ca.uhn.fhir.rest.api.RestOperationTypeEnum;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
+import ca.uhn.fhir.rest.param.TokenParam;
 import ca.uhn.fhir.rest.server.RestfulServer;
+import ca.uhn.fhir.rest.server.exceptions.BaseServerResponseException;
 import ca.uhn.fhir.rest.server.exceptions.InternalErrorException;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.MethodNotAllowedException;
@@ -62,7 +66,6 @@ import org.mockito.Captor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -82,6 +85,7 @@ import static ca.uhn.fhir.rest.api.Constants.HEADER_PREFER;
 import static ca.uhn.fhir.rest.api.Constants.HEADER_PREFER_RESPOND_ASYNC;
 import static ca.uhn.fhir.rest.server.provider.ProviderConstants.OPERATION_EXPORT;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -996,7 +1000,7 @@ public class MultitenantServerR4Test extends BaseMultitenantResourceProviderR4Te
 		@ValueSource(strings = {
 			TENANT_A, TENANT_B, JpaConstants.DEFAULT_PARTITION_NAME
 		})
-		public void testBulkExportForDifferentPartitions(String theTenantName) throws IOException {
+		public void testBulkExportForDifferentPartitions(String theTenantName) {
 			setBulkDataExportProvider();
 			testBulkExport(theTenantName);
 		}
@@ -1163,6 +1167,170 @@ public class MultitenantServerR4Test extends BaseMultitenantResourceProviderR4Te
 				});
 			ourLog.info("Counts: {}", counts);
 			return counts;
+		}
+	}
+
+	/**
+	 * The <code>_pid</code> search parameter matches a resource by its internal database id. These tests require a match URL that uses <code>_pid</code> to match only
+	 * resources in the partition of the request.
+	 */
+	// Created by Claude Fable 5.2
+	@Nested
+	class PidMatchUrl {
+
+		private static final String FAMILY_STORED_IN_TENANT_B = "StoredInTenantB";
+		private static final String FAMILY_SENT_BY_TENANT_A = "SentByTenantA";
+
+		private record ResourceIdAndPid(IIdType id, long pid) {}
+
+		@Test
+		void testConditionalUpdate_pidOfResourceInOtherTenant_isRejectedAndChangesNothing() {
+			ResourceIdAndPid patientInTenantB = createPatientInTenantB();
+
+			Patient body = new Patient();
+			body.addName().setFamily(FAMILY_SENT_BY_TENANT_A);
+
+			// A conditional update with no match creates the resource, but a new Patient could never
+			// have the requested id. The request is rejected and tenant A stays empty.
+			myTenantClientInterceptor.setTenantId(TENANT_A);
+			assertThatThrownBy(() -> myClient
+							.update()
+							.resource(body)
+							.conditionalByUrl("Patient?_pid=" + patientInTenantB.pid())
+							.execute())
+					.isInstanceOf(InvalidRequestException.class);
+
+			Bundle patientsInTenantA = myClient
+					.search()
+					.forResource(Patient.class)
+					.returnBundle(Bundle.class)
+					.execute();
+			assertThat(patientsInTenantA.getEntry()).isEmpty();
+			assertPatientInTenantBIsUnchanged(patientInTenantB);
+		}
+
+		@Test
+		void testConditionalPatch_pidOfResourceInOtherTenant_isNotFound() {
+			ResourceIdAndPid patientInTenantB = createPatientInTenantB();
+
+			Parameters patch = new Parameters();
+			Parameters.ParametersParameterComponent operation = patch.addParameter().setName("operation");
+			operation.addPart().setName("type").setValue(new CodeType("replace"));
+			operation.addPart().setName("path").setValue(new StringType("Patient.name.family"));
+			operation.addPart().setName("value").setValue(new StringType(FAMILY_SENT_BY_TENANT_A));
+
+			// A patch response carries the patched resource. If the match URL resolved tenant B's Patient,
+			// tenant A would both change it and read it.
+			myTenantClientInterceptor.setTenantId(TENANT_A);
+			assertThatThrownBy(() -> myClient
+							.patch()
+							.withFhirPatch(patch)
+							.conditionalByUrl("Patient?_pid=" + patientInTenantB.pid())
+							.execute())
+					.isInstanceOf(ResourceNotFoundException.class);
+
+			assertPatientInTenantBIsUnchanged(patientInTenantB);
+		}
+
+		@Test
+		void testConditionalDelete_pidOfResourceInOtherTenant_leavesThatResourceInPlace() {
+			ResourceIdAndPid patientInTenantB = createPatientInTenantB();
+
+			myTenantClientInterceptor.setTenantId(TENANT_A);
+			myClient.delete()
+					.resourceConditionalByUrl("Patient?_pid=" + patientInTenantB.pid())
+					.execute();
+
+			assertPatientInTenantBIsUnchanged(patientInTenantB);
+		}
+
+		@Test
+		void testConditionalCreate_pidOfResourceInOtherTenant_answersLikePidThatNoResourceHas() {
+			ResourceIdAndPid patientInTenantB = createPatientInTenantB();
+			long pidNoResourceHas = patientInTenantB.pid() + 1_000_000L;
+
+			myTenantClientInterceptor.setTenantId(TENANT_A);
+			int statusForPidInOtherTenant = statusCodeOfRejectedConditionalCreate(patientInTenantB.pid());
+			int statusForPidNoResourceHas = statusCodeOfRejectedConditionalCreate(pidNoResourceHas);
+
+			// If the two answers differed, tenant A could learn which ids exist in other tenants by
+			// sending If-None-Exist requests, without leaving any trace in those tenants.
+			assertThat(statusForPidInOtherTenant).isEqualTo(statusForPidNoResourceHas);
+		}
+
+		@Test
+		void testSearch_pidOfResourceInOtherTenant_findsNothing() {
+			ResourceIdAndPid patientInTenantB = createPatientInTenantB();
+			SearchParameterMap searchByPid = SearchParameterMap.newSynchronous(
+					Constants.PARAM_PID, new TokenParam(Long.toString(patientInTenantB.pid())));
+
+			List<String> foundInTenantA =
+					toUnqualifiedVersionlessIdValues(myPatientDao.search(searchByPid, systemRequestFor(TENANT_A)));
+			List<String> foundInTenantB =
+					toUnqualifiedVersionlessIdValues(myPatientDao.search(searchByPid, systemRequestFor(TENANT_B)));
+
+			assertThat(foundInTenantA).isEmpty();
+			assertThat(foundInTenantB).containsExactly(patientInTenantB.id().getValue());
+		}
+
+		@Test
+		void testConditionalUpdate_pidOfResourceInOwnTenant_updatesThatResource() {
+			IIdType tenantAPatientId = createPatient(withTenant(TENANT_A), withFamily("StoredInTenantA"))
+					.toUnqualifiedVersionless();
+			Patient body = new Patient();
+			body.addName().setFamily(FAMILY_SENT_BY_TENANT_A);
+
+			myTenantClientInterceptor.setTenantId(TENANT_A);
+			MethodOutcome outcome = myClient
+					.update()
+					.resource(body)
+					.conditionalByUrl("Patient?_pid=" + tenantAPatientId.getIdPartAsLong())
+					.execute();
+
+			assertThat(outcome.getId().toUnqualifiedVersionless().getValue()).isEqualTo(tenantAPatientId.getValue());
+			Patient stored =
+					myClient.read().resource(Patient.class).withId(tenantAPatientId).execute();
+			assertThat(stored.getIdElement().getVersionIdPart()).isEqualTo("2");
+			assertThat(stored.getNameFirstRep().getFamily()).isEqualTo(FAMILY_SENT_BY_TENANT_A);
+		}
+
+		private int statusCodeOfRejectedConditionalCreate(long thePid) {
+			Patient body = new Patient();
+			body.addName().setFamily(FAMILY_SENT_BY_TENANT_A);
+			try {
+				myClient
+						.create()
+						.resource(body)
+						.conditionalByUrl("Patient?_pid=" + thePid)
+						.execute();
+			} catch (BaseServerResponseException e) {
+				return e.getStatusCode();
+			}
+			return fail("Conditional create with _pid=" + thePid + " should have been rejected");
+		}
+
+		private ResourceIdAndPid createPatientInTenantB() {
+			IIdType id = createPatient(withTenant(TENANT_B), withFamily(FAMILY_STORED_IN_TENANT_B))
+					.toUnqualifiedVersionless();
+			return new ResourceIdAndPid(id, id.getIdPartAsLong());
+		}
+
+		private void assertPatientInTenantBIsUnchanged(ResourceIdAndPid thePatientInTenantB) {
+			myTenantClientInterceptor.setTenantId(TENANT_B);
+			Patient stored = myClient
+					.read()
+					.resource(Patient.class)
+					.withId(thePatientInTenantB.id())
+					.execute();
+
+			assertThat(stored.getIdElement().getVersionIdPart()).isEqualTo("1");
+			assertThat(stored.getNameFirstRep().getFamily()).isEqualTo(FAMILY_STORED_IN_TENANT_B);
+		}
+
+		private static SystemRequestDetails systemRequestFor(String theTenantName) {
+			SystemRequestDetails requestDetails = new SystemRequestDetails();
+			requestDetails.setTenantId(theTenantName);
+			return requestDetails;
 		}
 	}
 }

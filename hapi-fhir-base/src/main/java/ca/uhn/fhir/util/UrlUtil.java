@@ -19,7 +19,9 @@
  */
 package ca.uhn.fhir.util;
 
+import ca.uhn.fhir.context.BaseRuntimeChildDefinition;
 import ca.uhn.fhir.context.FhirContext;
+import ca.uhn.fhir.context.FhirVersionEnum;
 import ca.uhn.fhir.context.RuntimeResourceDefinition;
 import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.model.primitive.IdDt;
@@ -31,6 +33,7 @@ import com.google.common.net.PercentEscaper;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
+import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.instance.model.api.IPrimitiveType;
 
 import java.net.MalformedURLException;
@@ -56,6 +59,8 @@ import static org.apache.commons.lang3.StringUtils.defaultString;
 import static org.apache.commons.lang3.StringUtils.endsWith;
 import static org.apache.commons.lang3.StringUtils.isBlank;
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
+import static org.apache.commons.lang3.StringUtils.substringAfter;
+import static org.apache.commons.lang3.StringUtils.substringBefore;
 
 @SuppressWarnings("JavadocLinkAsPlainText")
 public class UrlUtil {
@@ -628,49 +633,121 @@ public class UrlUtil {
 	 * Parses a versioned or unversioned canonical URL (e.g. <code>http://foo</code> or <code>http://foo|123</code>)
 	 * into its constituent parts.
 	 *
+	 * @param theUrl The URL to parse (may be null, in which case an empty {@link CanonicalUrlParts} is returned)
 	 * @since 8.12.0
 	 */
-	public static CanonicalUrlParts parseCanonicalUrl(String theUrl) {
+	@Nonnull
+	public static CanonicalUrlParts parseCanonicalUrl(@Nullable String theUrl) {
 		return parseCanonicalUrl(theUrl, null);
 	}
 
 	/**
 	 * Parses a versioned or unversioned canonical URL (e.g. <code>http://foo</code> or <code>http://foo|123</code>)
 	 * into its constituent parts. An optional version ID can also be provided, for scenarios where the version can be
-	 * provided either in the URL or in a separate parameter. If both are provided, the version from the parameter
-	 * takes precedence.
+	 * provided either in the URL or in a separate parameter. If both are provided and they agree, that version is
+	 * returned; if they disagree, neither is chosen and the call fails.
+	 *
+	 * @param theUrl The URL to parse (may be null, in which case an empty {@link CanonicalUrlParts} is returned and any value in {@literal theVersion} is ignored)
+	 * @throws InvalidRequestException If the URL carries a version which does not match {@literal theVersion}
 	 *
 	 * @since 8.12.0
 	 */
 	@Nonnull
-	public static CanonicalUrlParts parseCanonicalUrl(@Nonnull String theUrl, @Nullable String theVersion) {
-		int separatorStart = theUrl.indexOf('|');
-		int separatorEnd;
-		if (separatorStart != -1) {
-			separatorEnd = separatorStart;
-		} else {
-			separatorStart = theUrl.indexOf("%7C");
-			if (separatorStart != -1) {
-				separatorEnd = separatorStart + 2;
-			} else {
-				separatorEnd = -1;
-			}
+	public static CanonicalUrlParts parseCanonicalUrl(@Nullable String theUrl, @Nullable String theVersion) {
+		if (isBlank(theUrl)) {
+			return new CanonicalUrlParts(null, Optional.empty());
 		}
 
-		if (separatorStart == -1) {
-			return new CanonicalUrlParts(theUrl, Optional.ofNullable(theVersion));
-		} else {
-			String url = theUrl.substring(0, separatorStart);
-			String versionId = theUrl.substring(separatorEnd + 1);
-			if (isBlank(versionId)) {
-				return new CanonicalUrlParts(url, Optional.ofNullable(theVersion));
-			} else if (isNotBlank(theVersion) && !versionId.equals(theVersion)) {
-				throw new InvalidRequestException(Msg.code(2952) + "Version in URL[" + sanitizeUrlPart(theUrl)
-						+ " does not match expected version: " + theVersion);
-			}
-
-			return new CanonicalUrlParts(url, Optional.of(versionId));
+		// the encoded separator is used only when the URL has no plain one
+		String separator = theUrl.contains("|") ? "|" : "%7C";
+		String url = substringBefore(theUrl, separator);
+		String versionId = substringAfter(theUrl, separator);
+		if (isBlank(versionId)) {
+			return new CanonicalUrlParts(url, theVersion);
 		}
+		if (isNotBlank(theVersion) && !versionId.equals(theVersion)) {
+			throw new InvalidRequestException(Msg.code(2952) + "Version in URL[" + sanitizeUrlPart(theUrl)
+					+ " does not match expected version: " + theVersion);
+		}
+		return new CanonicalUrlParts(url, versionId);
+	}
+
+	/**
+	 * Parses a canonical URL whose version may be packed into it, given beside it (as a Coding gives its system's
+	 * version), or given separately (as an operation parameter does). Every version that is given must agree.
+	 *
+	 * @param theUrl        The URL to parse, which may carry a version as <code>url|version</code>
+	 * @param theUrlVersion The version given beside the URL, or <code>null</code>
+	 * @param theVersion    The version given separately, or <code>null</code>
+	 * @return The URL and the version, which is empty if none is given
+	 * @throws InvalidRequestException If two of the versions given differ
+	 * @since 8.14.0
+	 */
+	// Created by Claude Opus 5.5
+	@Nonnull
+	public static CanonicalUrlParts parseCanonicalUrl(
+			@Nullable String theUrl, @Nullable String theUrlVersion, @Nullable String theVersion) {
+		return parseCanonicalUrl(toCanonicalUrl(theUrl, theUrlVersion), theVersion);
+	}
+
+	/**
+	 * Joins a canonical URL and a version into the canonical form <code>url|version</code>, the inverse of
+	 * {@link #parseCanonicalUrl(String, String)}.
+	 * <p>
+	 * The URL is returned unchanged if no version is given, and a version already carried by the URL is kept
+	 * rather than appended a second time. A version given both in the URL and in {@literal theVersion} which
+	 * does not agree is an error, and throws as {@link #parseCanonicalUrl(String, String)} does.
+	 * </p>
+	 *
+	 * @param theUrl     The canonical URL, which may already be of the form <code>url|version</code>
+	 * @param theVersion The version, or <code>null</code> to return the URL unchanged
+	 * @return The versioned canonical URL, or <code>null</code> if {@literal theUrl} is blank
+	 * @throws ca.uhn.fhir.rest.server.exceptions.InvalidRequestException If the URL carries a version which does not match {@literal theVersion}
+	 * @since 8.14.0
+	 */
+	// Created by Claude Opus 5
+	@Nullable
+	public static String toCanonicalUrl(@Nullable String theUrl, @Nullable String theVersion) {
+		return parseCanonicalUrl(theUrl, theVersion).toCanonicalUrl();
+	}
+
+	/**
+	 * Reads the canonical URL of a resource from its <code>url</code> and <code>version</code> elements, for any
+	 * FHIR version and any resource type which has them, such as ValueSet, CodeSystem or StructureDefinition.
+	 *
+	 * @param theFhirContext A context, used when it is of the resource's FHIR version
+	 * @param theResource    The resource to read
+	 * @return The URL and version, either of which is empty if the resource has no such element or no value in it
+	 * @since 8.14.0
+	 */
+	// Created by Claude Opus 5.5
+	@Nonnull
+	public static CanonicalUrlParts getCanonicalUrl(
+			@Nonnull FhirContext theFhirContext, @Nonnull IBaseResource theResource) {
+		// a resource of another FHIR version is read with a context of its own version, so that its classes are
+		// not scanned into the caller's context
+		FhirVersionEnum resourceVersion = theResource.getStructureFhirVersionEnum();
+		FhirContext context = resourceVersion == theFhirContext.getVersion().getVersion()
+				? theFhirContext
+				: FhirContext.forCached(resourceVersion);
+		RuntimeResourceDefinition resourceDefinition = context.getResourceDefinition(theResource);
+		String url = getPrimitiveChildValue(resourceDefinition, theResource, "url");
+		String version = getPrimitiveChildValue(resourceDefinition, theResource, "version");
+		return new CanonicalUrlParts(defaultIfBlank(url, null), Optional.ofNullable(defaultIfBlank(version, null)));
+	}
+
+	@Nullable
+	private static String getPrimitiveChildValue(
+			RuntimeResourceDefinition theResourceDefinition, IBaseResource theResource, String theChildName) {
+		BaseRuntimeChildDefinition child = theResourceDefinition.getChildByName(theChildName);
+		if (child == null) {
+			return null;
+		}
+		return child.getAccessor()
+				.getFirstValueOrNull(theResource)
+				.filter(IPrimitiveType.class::isInstance)
+				.map(value -> ((IPrimitiveType<?>) value).getValueAsString())
+				.orElse(null);
 	}
 
 	private static void throwInvalidRequestExceptionForNotValidUri(String theUri, Exception theCause) {
@@ -717,5 +794,51 @@ public class UrlUtil {
 		}
 	}
 
-	public record CanonicalUrlParts(String url, Optional<String> versionId) {}
+	public record CanonicalUrlParts(@Nullable String url, Optional<String> versionId) {
+
+		/**
+		 * Constructor
+		 */
+		public CanonicalUrlParts(@Nonnull String theUrl, @Nullable String theVersion) {
+			this(theUrl, Optional.ofNullable(defaultIfBlank(theVersion, null)));
+		}
+
+		/**
+		 * If a version is present, returns the complete versioned canonical URL (e.g.
+		 * <code>http://loinc.org|2.69</code>). Otherwise, returns {@link #url()} (e.g.
+		 * <code>http://loinc.org</code>). With no URL there is no canonical to return, and a version alone is
+		 * not one, so the empty string is returned.
+		 *
+		 * @since 8.12.0
+		 */
+		@Nonnull
+		@Override
+		public String toString() {
+			return defaultString(toCanonicalUrl());
+		}
+
+		/**
+		 * Joins the parts into the canonical form <code>url|version</code>, or the URL on its own if there is
+		 * no version.
+		 *
+		 * @return The canonical URL, or <code>null</code> if there is no URL
+		 * @since 8.14.0
+		 */
+		// Created by Claude Opus 5.5
+		@Nullable
+		public String toCanonicalUrl() {
+			if (url() == null) {
+				return null;
+			}
+			return versionId().map(version -> url() + "|" + version).orElse(url());
+		}
+
+		/**
+		 * Does the URL have a version?
+		 * @since 8.12.0
+		 */
+		public boolean hasVersion() {
+			return versionId().isPresent();
+		}
+	}
 }

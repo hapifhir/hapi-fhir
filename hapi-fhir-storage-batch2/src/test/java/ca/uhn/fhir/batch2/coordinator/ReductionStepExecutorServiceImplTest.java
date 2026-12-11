@@ -8,6 +8,7 @@ import ca.uhn.fhir.batch2.api.IReductionStepWorker;
 import ca.uhn.fhir.batch2.api.RunOutcome;
 import ca.uhn.fhir.batch2.api.StepExecutionDetails;
 import ca.uhn.fhir.batch2.api.VoidModel;
+import ca.uhn.fhir.batch2.maintenance.WorkChunkHeartbeatService;
 import ca.uhn.fhir.batch2.model.ChunkOutcome;
 import ca.uhn.fhir.batch2.model.JobDefinition;
 import ca.uhn.fhir.batch2.model.JobDefinitionStep;
@@ -33,6 +34,8 @@ import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static ca.uhn.fhir.batch2.coordinator.WorkChunkProcessorTest.INSTANCE_ID;
 import static ca.uhn.fhir.batch2.coordinator.WorkChunkProcessorTest.JOB_DEFINITION_ID;
@@ -44,6 +47,7 @@ import static ca.uhn.fhir.batch2.coordinator.WorkChunkProcessorTest.createWorkCh
 import static ca.uhn.fhir.batch2.coordinator.WorkChunkProcessorTest.getTestJobInstance;
 import static ca.uhn.fhir.batch2.model.StatusEnum.ERRORED;
 import static ca.uhn.fhir.batch2.model.StatusEnum.IN_PROGRESS;
+import static org.awaitility.Awaitility.await;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -53,14 +57,13 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
-public class ReductionStepExecutorServiceImplTest {
+class ReductionStepExecutorServiceImplTest {
 
 	private final IHapiTransactionService myTransactionService = new NonTransactionalHapiTransactionService();
 	@Mock
@@ -71,12 +74,19 @@ public class ReductionStepExecutorServiceImplTest {
 	private IReductionStepWorker<TestJobParameters, StepInputData, StepOutputData> myReductionStepWorker;
 	@Mock
 	private IInterceptorService myInterceptorService;
+	@Mock
+	private WorkChunkHeartbeatService myWorkChunkHeartbeatService;
+	@Mock
+	private JobWorkCursor<TestJobParameters, StepInputData, StepOutputData> workCursor;
+	@Mock
+	private IJobStepWorker<TestJobParameters, VoidModel, StepInputData> myStepWorker;
+
 	private ReductionStepExecutorServiceImpl mySvc;
 	private final JobDefinitionRegistry myJobDefinitionRegistry = new JobDefinitionRegistry();
 
 	@BeforeEach
-	public void before() {
-		mySvc = new ReductionStepExecutorServiceImpl(myJobPersistence, myTransactionService, myJobDefinitionRegistry, myJobStepExecutionServices , myInterceptorService);
+	void before() {
+		mySvc = new ReductionStepExecutorServiceImpl(myJobPersistence, myTransactionService, myJobDefinitionRegistry, myJobStepExecutionServices , myInterceptorService, myWorkChunkHeartbeatService);
 	}
 
 	// QUEUED, IN_PROGRESS are supported because of backwards compatibility
@@ -84,7 +94,7 @@ public class ReductionStepExecutorServiceImplTest {
 	@SuppressWarnings({"unchecked", "rawtypes"})
 	@ParameterizedTest
 	@EnumSource(value = WorkChunkStatusEnum.class, names = { "REDUCTION_READY", "QUEUED", "IN_PROGRESS" })
-	public void doExecution_reductionWithChunkFailed_marksAllFutureChunksAsFailedButPreviousAsSuccess() {
+	void doExecution_reductionWithChunkFailed_marksAllFutureChunksAsFailedButPreviousAsSuccess() {
 		// setup
 		List<String> chunkIds = Arrays.asList("chunk1", "chunk2");
 		List<WorkChunk> chunks = new ArrayList<>();
@@ -95,14 +105,13 @@ public class ReductionStepExecutorServiceImplTest {
 		}
 		JobInstance jobInstance = getTestJobInstance();
 		jobInstance.setStatus(StatusEnum.IN_PROGRESS);
-		JobWorkCursor<TestJobParameters, StepInputData, StepOutputData> workCursor = mock(JobWorkCursor.class);
 
 		// when
 		when(workCursor.getCurrentStep()).thenReturn((JobDefinitionStep<TestJobParameters, StepInputData, StepOutputData>) createJobDefinition().getSteps().get(1));
 		when(workCursor.getJobDefinition()).thenReturn(createJobDefinition());
-		when(myJobPersistence.fetchInstance(eq(INSTANCE_ID))).thenReturn(Optional.of(jobInstance));
-		when(myJobPersistence.markInstanceAsStatusWhenStatusIn(INSTANCE_ID, StatusEnum.FINALIZE, EnumSet.of(StatusEnum.IN_PROGRESS, StatusEnum.ERRORED))).thenReturn(true);
-		when(myJobPersistence.fetchAllWorkChunksForStepStream(eq(INSTANCE_ID), eq(REDUCTION_STEP_ID)))
+		when(myJobPersistence.fetchInstance(INSTANCE_ID)).thenReturn(Optional.of(jobInstance));
+		when(myJobPersistence.markInstanceAsStatusWhenStatusIn(INSTANCE_ID, StatusEnum.FINALIZE, EnumSet.of(StatusEnum.IN_PROGRESS, ERRORED))).thenReturn(true);
+		when(myJobPersistence.fetchAllWorkChunksForStepStream(INSTANCE_ID, REDUCTION_STEP_ID))
 			.thenReturn(chunks.stream());
 		when(myReductionStepWorker.consume(any(ChunkExecutionDetails.class)))
 			.thenReturn(ChunkOutcome.SUCCESS())
@@ -139,7 +148,7 @@ public class ReductionStepExecutorServiceImplTest {
 
 	@SuppressWarnings({"unchecked", "rawtypes"})
 	@Test
-	public void doExecution_reductionStepWithValidInput_executesAsExpected() {
+	void doExecution_reductionStepWithValidInput_executesAsExpected() {
 		// setup
 		List<String> chunkIds = Arrays.asList("chunk1", "chunk2");
 		List<WorkChunk> chunks = new ArrayList<>();
@@ -150,14 +159,13 @@ public class ReductionStepExecutorServiceImplTest {
 		}
 		JobInstance jobInstance = getTestJobInstance();
 		jobInstance.setStatus(StatusEnum.IN_PROGRESS);
-		JobWorkCursor<TestJobParameters, StepInputData, StepOutputData> workCursor = mock(JobWorkCursor.class);
 
 		// when
 		when(workCursor.getCurrentStep()).thenReturn((JobDefinitionStep<TestJobParameters, StepInputData, StepOutputData>) createJobDefinition().getSteps().get(1));
 		when(workCursor.getJobDefinition()).thenReturn(createJobDefinition());
-		when(myJobPersistence.fetchInstance(eq(INSTANCE_ID))).thenReturn(Optional.of(jobInstance));
+		when(myJobPersistence.fetchInstance(INSTANCE_ID)).thenReturn(Optional.of(jobInstance));
 		when(myJobPersistence.markInstanceAsStatusWhenStatusIn(INSTANCE_ID, StatusEnum.FINALIZE, EnumSet.of(IN_PROGRESS, ERRORED))).thenReturn(true);
-		when(myJobPersistence.fetchAllWorkChunksForStepStream(eq(INSTANCE_ID), eq(REDUCTION_STEP_ID)))
+		when(myJobPersistence.fetchAllWorkChunksForStepStream(INSTANCE_ID, REDUCTION_STEP_ID))
 			.thenReturn(chunks.stream());
 		when(myReductionStepWorker.consume(any(ChunkExecutionDetails.class)))
 			.thenReturn(ChunkOutcome.SUCCESS());
@@ -190,9 +198,9 @@ public class ReductionStepExecutorServiceImplTest {
 
 	}
 
-	@SuppressWarnings({"unchecked", "rawtypes"})
+	@SuppressWarnings({"unchecked"})
 	@Test
-	public void doExecution_reductionStepWithErrors_returnsFalseAndMarksPreviousChunksFailed() {
+	void doExecution_reductionStepWithErrors_returnsFalseAndMarksPreviousChunksFailed() {
 		// setup
 		List<String> chunkIds = Arrays.asList("chunk1", "chunk2");
 		List<WorkChunk> chunks = new ArrayList<>();
@@ -204,14 +212,13 @@ public class ReductionStepExecutorServiceImplTest {
 		}
 		JobInstance jobInstance = getTestJobInstance();
 		jobInstance.setStatus(StatusEnum.IN_PROGRESS);
-		JobWorkCursor<TestJobParameters, StepInputData, StepOutputData> workCursor = mock(JobWorkCursor.class);
 
 		// when
 		when(workCursor.getCurrentStep()).thenReturn((JobDefinitionStep<TestJobParameters, StepInputData, StepOutputData>) createJobDefinition().getSteps().get(1));
 		when(workCursor.getJobDefinition()).thenReturn(createJobDefinition());
-		when(myJobPersistence.fetchInstance(eq(INSTANCE_ID))).thenReturn(Optional.of(jobInstance));
-		when(myJobPersistence.fetchAllWorkChunksForStepStream(eq(INSTANCE_ID), eq(REDUCTION_STEP_ID))).thenReturn(chunks.stream());
-		when(myJobPersistence.markInstanceAsStatusWhenStatusIn(INSTANCE_ID, StatusEnum.FINALIZE, EnumSet.of(StatusEnum.IN_PROGRESS, StatusEnum.ERRORED))).thenReturn(true);
+		when(myJobPersistence.fetchInstance(INSTANCE_ID)).thenReturn(Optional.of(jobInstance));
+		when(myJobPersistence.fetchAllWorkChunksForStepStream(INSTANCE_ID, REDUCTION_STEP_ID)).thenReturn(chunks.stream());
+		when(myJobPersistence.markInstanceAsStatusWhenStatusIn(INSTANCE_ID, StatusEnum.FINALIZE, EnumSet.of(StatusEnum.IN_PROGRESS, ERRORED))).thenReturn(true);
 		doThrow(new RuntimeException("This is an error")).when(myReductionStepWorker).consume(any(ChunkExecutionDetails.class));
 		when(myReductionStepWorker.newInstance()).thenReturn(myReductionStepWorker);
 
@@ -239,7 +246,92 @@ public class ReductionStepExecutorServiceImplTest {
 			.run(any(), any());
 	}
 
-	@SuppressWarnings("unchecked")
+	@SuppressWarnings({"unchecked"})
+	@Test
+	void executeReductionStep_reductionWorkerThrows_marksInstanceFailedWithTheErrorMessage() {
+		// setup
+		List<WorkChunk> chunks = new ArrayList<>();
+		WorkChunk chunk = createWorkChunk("chunk1");
+		chunk.setStatus(WorkChunkStatusEnum.REDUCTION_READY);
+		chunks.add(chunk);
+		JobInstance jobInstance = getTestJobInstance();
+		jobInstance.setStatus(StatusEnum.IN_PROGRESS);
+		myJobDefinitionRegistry.addJobDefinitionIfNotRegistered(createJobDefinition());
+
+		// when
+		when(workCursor.getCurrentStep()).thenReturn((JobDefinitionStep<TestJobParameters, StepInputData, StepOutputData>) createJobDefinition().getSteps().get(1));
+		when(workCursor.getJobDefinition()).thenReturn(createJobDefinition());
+		when(myJobPersistence.fetchInstance(INSTANCE_ID)).thenReturn(Optional.of(jobInstance));
+		when(myJobPersistence.markInstanceAsStatusWhenStatusIn(INSTANCE_ID, StatusEnum.FINALIZE, EnumSet.of(IN_PROGRESS, ERRORED))).thenReturn(true);
+		when(myJobPersistence.fetchAllWorkChunksForStepStream(INSTANCE_ID, REDUCTION_STEP_ID))
+			.thenReturn(chunks.stream());
+		when(myReductionStepWorker.consume(any(ChunkExecutionDetails.class)))
+			.thenReturn(ChunkOutcome.SUCCESS());
+		when(myReductionStepWorker.newInstance()).thenReturn(myReductionStepWorker);
+		when(myReductionStepWorker.run(any(StepExecutionDetails.class), any(BaseDataSink.class)))
+			.thenThrow(new RuntimeException("This is an error"));
+
+		// test
+		ReductionStepChunkProcessingResponse result = mySvc.executeReductionStep(INSTANCE_ID, workCursor);
+
+		// verify
+		assertFalse(result.isSuccessful());
+
+		ArgumentCaptor<IJobPersistence.JobInstanceUpdateCallback> callbackCaptor =
+			ArgumentCaptor.forClass(IJobPersistence.JobInstanceUpdateCallback.class);
+		verify(myJobPersistence).updateInstance(eq(INSTANCE_ID), callbackCaptor.capture());
+
+		// the callback carries the failure detail that the job instance is left with
+		JobInstance failedInstance = getTestJobInstance();
+		failedInstance.setJobDefinitionId(JOB_DEFINITION_ID);
+		failedInstance.setJobDefinitionVersion(1);
+		failedInstance.setStatus(StatusEnum.FINALIZE);
+		assertTrue(callbackCaptor.getValue().doUpdate(failedInstance));
+
+		assertEquals(StatusEnum.FAILED, failedInstance.getStatus());
+		assertThat(failedInstance.getErrorMessage()).contains("This is an error");
+	}
+
+	@Test
+	void doExecution_reductionStep_NotFound() {
+		// setup
+
+		// when
+		when(workCursor.getCurrentStep()).thenReturn((JobDefinitionStep<TestJobParameters, StepInputData, StepOutputData>) createJobDefinition().getSteps().get(1));
+		when(workCursor.getJobDefinition()).thenReturn(createJobDefinition());
+		when(myJobPersistence.fetchInstance(INSTANCE_ID)).thenReturn(Optional.empty());
+
+		// test
+		ReductionStepChunkProcessingResponse result = mySvc.executeReductionStep(INSTANCE_ID, workCursor);
+
+		// verify
+		assertFalse(result.isSuccessful());
+	}
+
+	@Test
+	void isIdleForUnitTest_reductionTriggered_falseUntilTheReductionHasFinished() throws InterruptedException {
+		// setup
+		CountDownLatch reductionStarted = new CountDownLatch(1);
+		CountDownLatch releaseReduction = new CountDownLatch(1);
+		when(workCursor.getJobDefinition()).thenReturn(createJobDefinition());
+		when(myJobPersistence.fetchInstance(INSTANCE_ID)).thenAnswer(t -> {
+			reductionStarted.countDown();
+			releaseReduction.await();
+			return Optional.empty();
+		});
+		assertTrue(mySvc.isIdleForUnitTest());
+
+		// execute
+		mySvc.triggerReductionStep(INSTANCE_ID, workCursor, null);
+
+		// verify
+		assertFalse(mySvc.isIdleForUnitTest());
+		assertTrue(reductionStarted.await(10, TimeUnit.SECONDS));
+		assertFalse(mySvc.isIdleForUnitTest());
+		releaseReduction.countDown();
+		await().atMost(10, TimeUnit.SECONDS).until(mySvc::isIdleForUnitTest);
+	}
+
 	private JobDefinition<TestJobParameters> createJobDefinition() {
 		return JobDefinition.newBuilder()
 			.setJobDefinitionId(JOB_DEFINITION_ID)
@@ -250,8 +342,8 @@ public class ReductionStepExecutorServiceImplTest {
 			.addFirstStep(
 				"step 1",
 				"description 1",
-				VoidModel.class,
-				mock(IJobStepWorker.class) // we don't care about this step - we just need it
+				StepInputData.class,
+				myStepWorker
 			)
 			.addFinalReducerStep(
 				REDUCTION_STEP_ID,

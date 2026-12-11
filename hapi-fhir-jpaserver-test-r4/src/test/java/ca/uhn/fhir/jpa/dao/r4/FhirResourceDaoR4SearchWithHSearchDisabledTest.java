@@ -177,8 +177,8 @@ public class FhirResourceDaoR4SearchWithHSearchDisabledTest extends BaseJpaTest 
 		assertEquals("CODEA", outcome.getExpansion().getContains().get(0).getCode());
 
 		// Deferred expand
-		IIdType id = myValueSetDao.create(vs).getId().toUnqualifiedVersionless();
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
+		IIdType id = myValueSetDao.create(vs, newSrd()).getId().toUnqualifiedVersionless();
+		myBatch2JobHelper.awaitNoJobsRunning();
 		outcome = myValueSetDao.expand(id, null, mySrd);
 		ourLog.debug(myFhirCtx.newJsonParser().setPrettyPrint(true).encodeResourceToString(outcome));
 		assertEquals("CODEA", outcome.getExpansion().getContains().get(0).getCode());
@@ -242,7 +242,7 @@ public class FhirResourceDaoR4SearchWithHSearchDisabledTest extends BaseJpaTest 
 
 		// Non Pre-Expanded
 		ValueSet outcome = myValueSetDao.expand(vs, new ValueSetExpansionOptions());
-		assertEquals("ValueSet \"ValueSet.url[http://vs]\" has not yet been pre-expanded. Performing in-memory expansion without parameters. Current status: NOT_EXPANDED | The ValueSet is waiting to be picked up and pre-expanded by a scheduled task.", outcome.getMeta().getExtensionString(EXT_VALUESET_EXPANSION_MESSAGE));
+		assertEquals("ValueSet \"ValueSet.url[http://vs]\" has not yet been pre-expanded. Performing in-memory expansion without parameters. Current status: NOT_EXPANDED | The ValueSet is waiting to be picked up and pre-expanded by a batch job.", outcome.getMeta().getExtensionString(EXT_VALUESET_EXPANSION_MESSAGE));
 		assertThat(myValueSetTestUtil.toCodes(outcome)).as(myValueSetTestUtil.toCodes(outcome).toString()).containsExactly("code5", "code4", "code3", "code2", "code1");
 
 
@@ -282,6 +282,43 @@ public class FhirResourceDaoR4SearchWithHSearchDisabledTest extends BaseJpaTest 
 		assertThat(resultsList).hasSize(1);
 		assertEquals(obs1id, resultsList.get(0).getIdElement().toUnqualifiedVersionless().getValue());
 
+	}
+
+	/**
+	 * A code the ValueSet lists but the CodeSystem doesn't have is not a member, so {@code :in} doesn't match it.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void testSearchByCodeIn_listedCodeMissingFromCodeSystem_doesNotMatchIt() {
+		CodeSystem cs = new CodeSystem();
+		cs.setUrl("http://fooCS");
+		cs.setContent(CodeSystem.CodeSystemContentMode.COMPLETE);
+		cs.addConcept().setCode("CODEA");
+		myCodeSystemDao.create(cs, mySrd);
+
+		ValueSet vs = new ValueSet();
+		vs.setUrl("http://fooVS");
+		ValueSet.ConceptSetComponent include = vs.getCompose().addInclude().setSystem("http://fooCS");
+		include.addConcept().setCode("CODEA");
+		include.addConcept().setCode("NOT-STORED");
+		myValueSetDao.create(vs, mySrd);
+
+		Observation obs = new Observation();
+		obs.getCode().addCoding().setSystem("http://fooCS").setCode("CODEA");
+		String obs1id = myObservationDao.create(obs, mySrd).getId().toUnqualifiedVersionless().getValue();
+
+		obs = new Observation();
+		obs.getCode().addCoding().setSystem("http://fooCS").setCode("NOT-STORED");
+		myObservationDao.create(obs, mySrd);
+
+		SearchParameterMap map = new SearchParameterMap();
+		map.setLoadSynchronous(true);
+		map.add("code", new TokenParam("http://fooVS").setModifier(TokenParamModifier.IN));
+		IBundleProvider results = myObservationDao.search(map, mySrd);
+		List<IBaseResource> resultsList = results.getResources(0, 10);
+		assertThat(resultsList)
+			.extracting(t -> t.getIdElement().toUnqualifiedVersionless().getValue())
+			.containsExactly(obs1id);
 	}
 
 	/**

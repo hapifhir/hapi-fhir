@@ -48,6 +48,7 @@ import jakarta.persistence.ManyToOne;
 import jakarta.persistence.NamedEntityGraph;
 import jakarta.persistence.OneToMany;
 import jakarta.persistence.PostPersist;
+import jakarta.persistence.PostUpdate;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
@@ -56,11 +57,13 @@ import jakarta.persistence.UniqueConstraint;
 import jakarta.persistence.Version;
 import org.apache.commons.lang3.builder.ToStringBuilder;
 import org.apache.commons.lang3.builder.ToStringStyle;
-import org.hibernate.Session;
-import org.hibernate.annotations.GenerationTime;
-import org.hibernate.annotations.GeneratorType;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.annotations.OptimisticLock;
+import org.hibernate.annotations.ValueGenerationType;
+import org.hibernate.engine.spi.SharedSessionContractImplementor;
+import org.hibernate.generator.BeforeExecutionGenerator;
+import org.hibernate.generator.EventType;
+import org.hibernate.generator.EventTypeSets;
 import org.hibernate.search.engine.backend.types.Projectable;
 import org.hibernate.search.engine.backend.types.Searchable;
 import org.hibernate.search.mapper.pojo.bridge.mapping.annotation.IdentifierBridgeRef;
@@ -75,15 +78,19 @@ import org.hibernate.search.mapper.pojo.mapping.definition.annotation.IndexingDe
 import org.hibernate.search.mapper.pojo.mapping.definition.annotation.ObjectPath;
 import org.hibernate.search.mapper.pojo.mapping.definition.annotation.PropertyBinding;
 import org.hibernate.search.mapper.pojo.mapping.definition.annotation.PropertyValue;
-import org.hibernate.tuple.ValueGenerator;
 import org.hibernate.type.SqlTypes;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.InstantType;
 
 import java.io.Serializable;
+import java.lang.annotation.ElementType;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
@@ -392,7 +399,7 @@ public class ResourceTable extends BaseHasResource<JpaPid> implements Serializab
 			updatable = false)
 
 	// inject the pk for server-assigned sequence ids.
-	@GeneratorType(when = GenerationTime.INSERT, type = FhirIdGenerator.class)
+	@GeneratedFhirId
 	// Make sure the generator doesn't bump the history version.
 	@OptimisticLock(excluded = true)
 	private String myFhirId;
@@ -450,7 +457,7 @@ public class ResourceTable extends BaseHasResource<JpaPid> implements Serializab
 	 * Setting this flag is an indication that we're making changes and the version number will
 	 * be incremented in the current transaction. When this is set, calls to {@link #getVersion()}
 	 * will be incremented by one.
-	 * This flag is cleared in {@link #postPersist()} since at that time the new version number
+	 * This flag is cleared in {@link #postPersistOrUpdate()} since at that time the new version number
 	 * should be reflected.
 	 */
 	public void markVersionUpdatedInCurrentTransaction() {
@@ -474,8 +481,19 @@ public class ResourceTable extends BaseHasResource<JpaPid> implements Serializab
 		}
 	}
 
+	/**
+	 * Clears {@link #myVersionUpdatedInCurrentTransaction} once the pending version bump has actually
+	 * been written to the database. This fires on both callbacks deliberately: {@code @PostPersist}
+	 * covers the initial INSERT, and {@code @PostUpdate} covers every subsequent flush that emits an
+	 * {@code UPDATE} effectively advancing {@code RES_VER}.
+	 * <p>
+	 * Without the latter, the flag would stay set for the rest of the transaction causing a version drift
+	 * upon subsequent writes.
+	 * </p>
+	 */
 	@PostPersist
-	public void postPersist() {
+	@PostUpdate
+	public void postPersistOrUpdate() {
 		myVersionUpdatedInCurrentTransaction = false;
 	}
 
@@ -1124,11 +1142,28 @@ public class ResourceTable extends BaseHasResource<JpaPid> implements Serializab
 	 * Server-assigned sequence ids aren't available until just before insertion.
 	 * Hibernate calls insert Generators after the pk has been assigned, so we can use myId safely here.
 	 */
-	public static final class FhirIdGenerator implements ValueGenerator<String> {
+	public static final class FhirIdGenerator implements BeforeExecutionGenerator {
 		@Override
-		public String generateValue(Session session, Object owner) {
-			ResourceTable that = (ResourceTable) owner;
+		public Object generate(
+				SharedSessionContractImplementor theSession,
+				Object theOwner,
+				Object theCurrentValue,
+				EventType theEventType) {
+			ResourceTable that = (ResourceTable) theOwner;
 			return that.myFhirId != null ? that.myFhirId : that.myPid.getId().toString();
 		}
+
+		@Override
+		public EnumSet<EventType> getEventTypes() {
+			return EventTypeSets.INSERT_ONLY;
+		}
 	}
+
+	/**
+	 * Marks {@link #myFhirId} as generated by {@link FhirIdGenerator} on insert.
+	 */
+	@ValueGenerationType(generatedBy = FhirIdGenerator.class)
+	@Retention(RetentionPolicy.RUNTIME)
+	@Target({ElementType.FIELD, ElementType.METHOD})
+	public @interface GeneratedFhirId {}
 }

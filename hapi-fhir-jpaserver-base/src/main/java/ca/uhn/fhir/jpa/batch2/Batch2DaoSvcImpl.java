@@ -122,7 +122,9 @@ public class Batch2DaoSvcImpl implements IBatch2DaoSvc {
 
 	@Override
 	public Stream<IdDt> streamSourceIdsThatReferenceTargetId(IIdType theTargetId) {
-		return myResourceLinkDao.streamSourceIdsForTargetFhirId(theTargetId.getResourceType(), theTargetId.getIdPart());
+		return myResourceLinkDao
+				.streamSourceIdsForTargetFhirId(theTargetId.getResourceType(), theTargetId.getIdPart())
+				.map(pid -> new IdDt(pid.getAssociatedResourceId()));
 	}
 
 	private Stream<TypedResourcePid> streamResourceIdsWithUrl(
@@ -174,8 +176,7 @@ public class Batch2DaoSvcImpl implements IBatch2DaoSvc {
 				.withRequestPartitionId(theRequestPartitionId)
 				.search(partition -> builder.createQueryStream(
 						theSearchParams,
-						new SearchRuntimeDetails(
-								theRequestDetails, UUID.randomUUID().toString()),
+						new SearchRuntimeDetails(UUID.randomUUID().toString()),
 						theRequestDetails,
 						partition))
 				.map(pid -> new TypedResourcePid(pid.getResourceType(), pid));

@@ -15,7 +15,10 @@ import ca.uhn.fhir.interceptor.api.Interceptor;
 import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
+import ca.uhn.fhir.jpa.api.model.ExpungeOptions;
+import ca.uhn.fhir.jpa.api.model.ExpungeOutcome;
 import ca.uhn.fhir.jpa.batch.models.Batch2JobStartResponse;
+import ca.uhn.fhir.jpa.entity.PartitionEntity;
 import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.model.entity.EntityIndexStatusEnum;
@@ -35,6 +38,7 @@ import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import ca.uhn.fhir.jpa.util.SqlQuery;
 import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.server.IBundleProvider;
+import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.rest.api.server.storage.TransactionDetails;
 import ca.uhn.fhir.rest.param.DateAndListParam;
@@ -48,9 +52,11 @@ import ca.uhn.fhir.rest.param.ReferenceParam;
 import ca.uhn.fhir.rest.param.StringParam;
 import ca.uhn.fhir.rest.param.TokenParam;
 import ca.uhn.fhir.rest.param.TokenParamModifier;
+import ca.uhn.fhir.rest.server.exceptions.ForbiddenOperationException;
 import ca.uhn.fhir.rest.server.exceptions.InternalErrorException;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.PreconditionFailedException;
+import ca.uhn.fhir.rest.server.exceptions.ResourceGoneException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
 import ca.uhn.fhir.rest.server.exceptions.UnprocessableEntityException;
 import ca.uhn.fhir.util.BundleBuilder;
@@ -69,6 +75,7 @@ import org.hl7.fhir.r4.model.Organization;
 import org.hl7.fhir.r4.model.Patient;
 import org.hl7.fhir.r4.model.Practitioner;
 import org.hl7.fhir.r4.model.PractitionerRole;
+import org.hl7.fhir.r4.model.Provenance;
 import org.hl7.fhir.r4.model.Quantity;
 import org.hl7.fhir.r4.model.SearchParameter;
 import org.hl7.fhir.r4.model.ValueSet;
@@ -103,6 +110,7 @@ import static ca.uhn.fhir.util.IoUtil.runTimes;
 import static ca.uhn.fhir.util.TestUtil.sleepAtLeast;
 import static org.apache.commons.lang3.StringUtils.countMatches;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -139,6 +147,8 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 		JpaStorageSettings defaults = new JpaStorageSettings();
 		myStorageSettings.setMarkResourcesForReindexingUponSearchParameterChange(defaults.isMarkResourcesForReindexingUponSearchParameterChange());
 		myStorageSettings.setMatchUrlCacheEnabled(defaults.isMatchUrlCacheEnabled());
+		myStorageSettings.setExpungeEnabled(defaults.isExpungeEnabled());
+		myStorageSettings.setAllowMultipleDelete(defaults.isAllowMultipleDelete());
 	}
 
 	@Test
@@ -747,6 +757,330 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 		assertDoesntExist(o1, RequestPartitionId.allPartitions());
 		assertNotGone(p2, RequestPartitionId.allPartitions());
 		assertNotGone(o2, RequestPartitionId.allPartitions());
+	}
+
+	@Test
+	void testExpunge_typeLevelInOnePartition_doesNotExpungeOtherPartitions() {
+		// setup
+		myStorageSettings.setExpungeEnabled(true);
+		IIdType partition1Id = createUpdatedAndDeletedObservation(fromPartitionId(myPartitionId));
+		IIdType partition2Id = createUpdatedAndDeletedObservation(fromPartitionId(myPartitionId2));
+		IIdType defaultPartitionId = createUpdatedAndDeletedObservation(defaultPartition(myPartitionSettings));
+		ExpungeOptions expungeOptions = new ExpungeOptions().setExpungeOldVersions(true).setExpungeDeletedResources(true);
+		SystemRequestDetails partition1Request = SystemRequestDetails.forRequestPartitionId(fromPartitionId(myPartitionId));
+
+		// execute
+		ExpungeOutcome outcome = myObservationDao.expunge(expungeOptions, partition1Request);
+
+		// verify
+		assertExpunged(partition1Id);
+		assertNotExpunged(partition2Id);
+		assertNotExpunged(defaultPartitionId);
+		// the 3 versions of the partition 1 Observation only
+		assertThat(outcome.getDeletedCount()).isEqualTo(3);
+	}
+
+	@Test
+	void testExpunge_systemLevelInOnePartition_doesNotExpungeOtherPartitions() {
+		// setup
+		myStorageSettings.setExpungeEnabled(true);
+		IIdType partition1Id = createUpdatedAndDeletedObservation(fromPartitionId(myPartitionId));
+		IIdType partition2Id = createUpdatedAndDeletedObservation(fromPartitionId(myPartitionId2));
+		IIdType defaultPartitionId = createUpdatedAndDeletedObservation(defaultPartition(myPartitionSettings));
+		ExpungeOptions expungeOptions = new ExpungeOptions().setExpungeOldVersions(true).setExpungeDeletedResources(true);
+		SystemRequestDetails partition1Request = SystemRequestDetails.forRequestPartitionId(fromPartitionId(myPartitionId));
+
+		// execute
+		mySystemDao.expunge(expungeOptions, partition1Request);
+
+		// verify
+		assertExpunged(partition1Id);
+		assertNotExpunged(partition2Id);
+		assertNotExpunged(defaultPartitionId);
+	}
+
+	/**
+	 * The default partition has a null partition ID, so a fix that filters with {@code IN (:partitionIds)}
+	 * would match nothing and expunge nothing for a default-partition request.
+	 */
+	@Test
+	void testExpunge_typeLevelInDefaultPartition_expungesOnlyDefaultPartition() {
+		// setup
+		myStorageSettings.setExpungeEnabled(true);
+		IIdType partition1Id = createUpdatedAndDeletedObservation(fromPartitionId(myPartitionId));
+		IIdType defaultPartitionId = createUpdatedAndDeletedObservation(defaultPartition(myPartitionSettings));
+		ExpungeOptions expungeOptions = new ExpungeOptions().setExpungeOldVersions(true).setExpungeDeletedResources(true);
+		SystemRequestDetails defaultPartitionRequest = SystemRequestDetails.forRequestPartitionId(defaultPartition(myPartitionSettings));
+
+		// execute
+		myObservationDao.expunge(expungeOptions, defaultPartitionRequest);
+
+		// verify
+		assertExpunged(defaultPartitionId);
+		assertNotExpunged(partition1Id);
+	}
+
+	/**
+	 * Only expungeOldVersions, on resources that are not deleted, so the previous-versions query is the one that
+	 * selects the rows. With both options, the deleted-resources step removes every version first.
+	 */
+	@Test
+	void testExpunge_oldVersionsAtTypeLevelInOnePartition_doesNotExpungeOtherPartitions() {
+		// setup
+		myStorageSettings.setExpungeEnabled(true);
+		IIdType partition1Id = createUpdatedObservation(fromPartitionId(myPartitionId));
+		IIdType partition2Id = createUpdatedObservation(fromPartitionId(myPartitionId2));
+		IIdType defaultPartitionId = createUpdatedObservation(defaultPartition(myPartitionSettings));
+		ExpungeOptions expungeOptions = new ExpungeOptions().setExpungeOldVersions(true);
+		SystemRequestDetails partition1Request = SystemRequestDetails.forRequestPartitionId(fromPartitionId(myPartitionId));
+
+		// execute
+		ExpungeOutcome outcome = myObservationDao.expunge(expungeOptions, partition1Request);
+
+		// verify
+		assertOldVersionExpunged(partition1Id);
+		assertOldVersionNotExpunged(partition2Id);
+		assertOldVersionNotExpunged(defaultPartitionId);
+		// version 1 of the partition 1 Observation only
+		assertThat(outcome.getDeletedCount()).isEqualTo(1);
+	}
+
+	@Test
+	void testExpunge_oldVersionsAtSystemLevelInOnePartition_doesNotExpungeOtherPartitions() {
+		// setup
+		myStorageSettings.setExpungeEnabled(true);
+		IIdType partition1Id = createUpdatedObservation(fromPartitionId(myPartitionId));
+		IIdType partition2Id = createUpdatedObservation(fromPartitionId(myPartitionId2));
+		IIdType defaultPartitionId = createUpdatedObservation(defaultPartition(myPartitionSettings));
+		ExpungeOptions expungeOptions = new ExpungeOptions().setExpungeOldVersions(true);
+		SystemRequestDetails partition1Request = SystemRequestDetails.forRequestPartitionId(fromPartitionId(myPartitionId));
+
+		// execute
+		mySystemDao.expunge(expungeOptions, partition1Request);
+
+		// verify
+		assertOldVersionExpunged(partition1Id);
+		assertOldVersionNotExpunged(partition2Id);
+		assertOldVersionNotExpunged(defaultPartitionId);
+	}
+
+	@Test
+	void testExpunge_oldVersionsAtTypeLevelInDefaultPartition_expungesOnlyDefaultPartition() {
+		// setup
+		myStorageSettings.setExpungeEnabled(true);
+		IIdType partition1Id = createUpdatedObservation(fromPartitionId(myPartitionId));
+		IIdType defaultPartitionId = createUpdatedObservation(defaultPartition(myPartitionSettings));
+		ExpungeOptions expungeOptions = new ExpungeOptions().setExpungeOldVersions(true);
+		SystemRequestDetails defaultPartitionRequest = SystemRequestDetails.forRequestPartitionId(defaultPartition(myPartitionSettings));
+
+		// execute
+		myObservationDao.expunge(expungeOptions, defaultPartitionRequest);
+
+		// verify
+		assertOldVersionExpunged(defaultPartitionId);
+		assertOldVersionNotExpunged(partition1Id);
+	}
+
+	/**
+	 * An all-partitions request remains the way to purge every partition at once.
+	 */
+	@Test
+	void testExpunge_typeLevelInAllPartitions_expungesEveryPartition() {
+		// setup
+		myStorageSettings.setExpungeEnabled(true);
+		IIdType partition1Id = createUpdatedAndDeletedObservation(fromPartitionId(myPartitionId));
+		IIdType partition2Id = createUpdatedAndDeletedObservation(fromPartitionId(myPartitionId2));
+		IIdType defaultPartitionId = createUpdatedAndDeletedObservation(defaultPartition(myPartitionSettings));
+		ExpungeOptions expungeOptions = new ExpungeOptions().setExpungeOldVersions(true).setExpungeDeletedResources(true);
+		SystemRequestDetails allPartitionsRequest = SystemRequestDetails.forAllPartitions();
+
+		// execute
+		ExpungeOutcome outcome = myObservationDao.expunge(expungeOptions, allPartitionsRequest);
+
+		// verify
+		assertExpunged(partition1Id);
+		assertExpunged(partition2Id);
+		assertExpunged(defaultPartitionId);
+		// 3 versions in each of the 3 partitions
+		assertThat(outcome.getDeletedCount()).isEqualTo(9);
+	}
+
+	/**
+	 * expungeEverything is not partition-aware, so with all partitions in one database it must be refused unless
+	 * the request is for all partitions. Otherwise it erases every partition's data and the partition definitions.
+	 */
+	@Test
+	void testExpungeEverything_inOnePartition_isRefusedAndErasesNothing() {
+		// setup
+		myStorageSettings.setExpungeEnabled(true);
+		myStorageSettings.setAllowMultipleDelete(true);
+		IIdType partition2Id = myObservationDao
+			.create(newObservation(), SystemRequestDetails.forRequestPartitionId(fromPartitionId(myPartitionId2)))
+			.getId()
+			.toUnqualifiedVersionless();
+		ExpungeOptions expungeOptions = new ExpungeOptions().setExpungeEverything(true);
+		SystemRequestDetails partition1Request = SystemRequestDetails.forRequestPartitionId(fromPartitionId(myPartitionId));
+
+		// execute
+		assertThatThrownBy(() -> mySystemDao.expunge(expungeOptions, partition1Request))
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessageContaining("expungeEverything");
+
+		// verify
+		assertThat(myPartitionConfigSvc.listPartitions())
+			.extracting(PartitionEntity::getName)
+			.contains(PARTITION_1, PARTITION_2, PARTITION_3, PARTITION_4);
+		assertNotGone(partition2Id, RequestPartitionId.allPartitions());
+	}
+
+	@Test
+	void testExpungeEverything_inOnePartition_isRefusedBeforeExpungeEverythingHooks() {
+		// setup
+		myStorageSettings.setExpungeEnabled(true);
+		myStorageSettings.setAllowMultipleDelete(true);
+		AtomicInteger hookCalls = new AtomicInteger();
+		IAnonymousInterceptor hook = (thePointcut, theArgs) -> hookCalls.incrementAndGet();
+		myInterceptorRegistry.registerAnonymousInterceptor(Pointcut.STORAGE_PRESTORAGE_EXPUNGE_EVERYTHING, hook);
+		ExpungeOptions expungeOptions = new ExpungeOptions().setExpungeEverything(true);
+		SystemRequestDetails partition1Request = SystemRequestDetails.forRequestPartitionId(fromPartitionId(myPartitionId));
+
+		try {
+			// execute
+			assertThatThrownBy(() -> mySystemDao.expunge(expungeOptions, partition1Request))
+				.isInstanceOf(InvalidRequestException.class)
+				.hasMessageContaining(Msg.code(3091));
+
+			// verify
+			assertThat(hookCalls).hasValue(0);
+		} finally {
+			myInterceptorRegistry.unregisterInterceptor(hook);
+		}
+	}
+
+	@Test
+	void testExpungeEverything_inAllPartitions_expungesEveryPartition() {
+		// setup
+		myStorageSettings.setExpungeEnabled(true);
+		myStorageSettings.setAllowMultipleDelete(true);
+		IIdType partition1Id = myObservationDao
+			.create(newObservation(), SystemRequestDetails.forRequestPartitionId(fromPartitionId(myPartitionId)))
+			.getId()
+			.toUnqualifiedVersionless();
+		IIdType partition2Id = myObservationDao
+			.create(newObservation(), SystemRequestDetails.forRequestPartitionId(fromPartitionId(myPartitionId2)))
+			.getId()
+			.toUnqualifiedVersionless();
+		ExpungeOptions expungeOptions = new ExpungeOptions().setExpungeEverything(true);
+
+		// execute
+		mySystemDao.expunge(expungeOptions, SystemRequestDetails.forAllPartitions());
+
+		// verify
+		assertDoesntExist(partition1Id, RequestPartitionId.allPartitions());
+		assertDoesntExist(partition2Id, RequestPartitionId.allPartitions());
+	}
+
+	/**
+	 * With sharded storage (all-partition search unsupported), a single-partition expungeEverything is allowed. It
+	 * empties the database the request is routed to, including any other partitions stored there.
+	 */
+	@Test
+	void testExpungeEverything_inOnePartitionWithShardedStorage_isAllowed() {
+		// setup
+		myStorageSettings.setExpungeEnabled(true);
+		myStorageSettings.setAllowMultipleDelete(true);
+		IIdType partition1Id = myObservationDao
+			.create(newObservation(), SystemRequestDetails.forRequestPartitionId(fromPartitionId(myPartitionId)))
+			.getId()
+			.toUnqualifiedVersionless();
+		myPartitionSettings.setAllPartitionSearchSupported(false);
+		ExpungeOptions expungeOptions = new ExpungeOptions().setExpungeEverything(true);
+		SystemRequestDetails partition1Request = SystemRequestDetails.forRequestPartitionId(fromPartitionId(myPartitionId));
+
+		// execute
+		mySystemDao.expunge(expungeOptions, partition1Request);
+
+		// verify
+		assertDoesntExist(partition1Id, RequestPartitionId.allPartitions());
+	}
+
+	/**
+	 * Creates an Observation, updates it and deletes it, so it has two previous versions and a deleted current
+	 * version: both expungeOldVersions and expungeDeletedResources select it.
+	 *
+	 * @return the versionless ID of the Observation
+	 */
+	private IIdType createUpdatedAndDeletedObservation(RequestPartitionId thePartitionId) {
+		SystemRequestDetails requestDetails = SystemRequestDetails.forRequestPartitionId(thePartitionId);
+		IIdType id = myObservationDao.create(newObservation(), requestDetails).getId().toUnqualifiedVersionless();
+
+		Observation update = newObservation();
+		update.setId(id);
+		update.setStatus(Observation.ObservationStatus.AMENDED);
+		myObservationDao.update(update, requestDetails);
+		myObservationDao.delete(id, requestDetails);
+
+		return id;
+	}
+
+	/**
+	 * Creates an Observation and updates it, so it has one previous version and a current version that isn't deleted.
+	 *
+	 * @return the versionless ID of the Observation
+	 */
+	private IIdType createUpdatedObservation(RequestPartitionId thePartitionId) {
+		SystemRequestDetails requestDetails = SystemRequestDetails.forRequestPartitionId(thePartitionId);
+		IIdType id = myObservationDao.create(newObservation(), requestDetails).getId().toUnqualifiedVersionless();
+
+		Observation update = newObservation();
+		update.setId(id);
+		update.setStatus(Observation.ObservationStatus.AMENDED);
+		myObservationDao.update(update, requestDetails);
+
+		return id;
+	}
+
+	private static Observation newObservation() {
+		Observation observation = new Observation();
+		observation.setStatus(Observation.ObservationStatus.FINAL);
+		return observation;
+	}
+
+	private void assertExpunged(IIdType theId) {
+		SystemRequestDetails allPartitions = SystemRequestDetails.forAllPartitions();
+		assertThatThrownBy(() -> myObservationDao.read(theId, allPartitions))
+			.as("%s should have been expunged", theId)
+			.isInstanceOf(ResourceNotFoundException.class);
+		assertThatThrownBy(() -> myObservationDao.read(theId.withVersion("1"), allPartitions))
+			.as("version 1 of %s should have been expunged", theId)
+			.isInstanceOf(ResourceNotFoundException.class);
+	}
+
+	private void assertNotExpunged(IIdType theId) {
+		SystemRequestDetails allPartitions = SystemRequestDetails.forAllPartitions();
+		assertThatThrownBy(() -> myObservationDao.read(theId, allPartitions))
+			.as("%s must still be deleted, not expunged", theId)
+			.isInstanceOf(ResourceGoneException.class);
+		assertThat(myObservationDao.read(theId.withVersion("1"), allPartitions).getIdElement().getVersionIdPart())
+			.as("version 1 of %s must not be expunged", theId)
+			.isEqualTo("1");
+	}
+
+	private void assertOldVersionExpunged(IIdType theId) {
+		SystemRequestDetails allPartitions = SystemRequestDetails.forAllPartitions();
+		assertThatThrownBy(() -> myObservationDao.read(theId.withVersion("1"), allPartitions))
+			.as("version 1 of %s should have been expunged", theId)
+			.isInstanceOf(ResourceNotFoundException.class);
+		assertThat(myObservationDao.read(theId, allPartitions).getIdElement().getVersionIdPart())
+			.as("the current version of %s must not be expunged", theId)
+			.isEqualTo("2");
+	}
+
+	private void assertOldVersionNotExpunged(IIdType theId) {
+		SystemRequestDetails allPartitions = SystemRequestDetails.forAllPartitions();
+		assertThat(myObservationDao.read(theId.withVersion("1"), allPartitions).getIdElement().getVersionIdPart())
+			.as("version 1 of %s must not be expunged", theId)
+			.isEqualTo("1");
 	}
 
 	private void assertPersistedPartitionIdMatches(JpaPid patientId) {
@@ -1910,10 +2244,16 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 		List<IIdType> ids = toUnqualifiedVersionlessIds(results);
 		assertThat(ids).containsExactly(patientIdNull, patientId1, patientId2);
 
-		String searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(0).getSql(true, true);
-		ourLog.info("Search SQL:\n{}", searchSql);
-		assertEquals(1, StringUtils.countMatches(searchSql, "PARTITION_ID"));
-		assertEquals(2, StringUtils.countMatches(searchSql, "SP_VALUE_LOW"));
+		assertThat(myCaptureQueriesListener)
+			.has(
+				onCurrentThread()
+					.selectSqlAtIndex(0).countInstances(0, "PARTITION_ID =")
+					.selectSqlAtIndex(0).countInstances(0, "PARTITION_ID IS")
+					.selectSqlAtIndex(0).countInstances(1, "SP_VALUE_LOW_DATE_ORDINAL")
+					.selectSqlAtIndex(0).countInstances(1, "SP_VALUE_HIGH_DATE_ORDINAL")
+					.selectSqlAtIndex(0).countInstances(0, "SP_VALUE_LOW ")
+					.selectSqlAtIndex(0).countInstances(0, "SP_VALUE_HIGH ")
+			);
 
 		// Date OR param
 
@@ -1926,10 +2266,16 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 		ids = toUnqualifiedVersionlessIds(results);
 		assertThat(ids).containsExactly(patientIdNull, patientId1, patientId2);
 
-		searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(0).getSql(true, true);
-		ourLog.info("Search SQL:\n{}", searchSql);
-		assertEquals(1, StringUtils.countMatches(searchSql, "PARTITION_ID"));
-		assertEquals(4, StringUtils.countMatches(searchSql, "SP_VALUE_LOW"));
+		assertThat(myCaptureQueriesListener)
+			.has(
+				onCurrentThread()
+					.selectSqlAtIndex(0).countInstances(0, "PARTITION_ID =")
+					.selectSqlAtIndex(0).countInstances(0, "PARTITION_ID IS")
+					.selectSqlAtIndex(0).countInstances(2, "SP_VALUE_LOW_DATE_ORDINAL")
+					.selectSqlAtIndex(0).countInstances(2, "SP_VALUE_HIGH_DATE_ORDINAL")
+					.selectSqlAtIndex(0).countInstances(0, "SP_VALUE_LOW ")
+					.selectSqlAtIndex(0).countInstances(0, "SP_VALUE_HIGH ")
+			);
 
 		// Date AND param
 
@@ -1942,10 +2288,16 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 		ids = toUnqualifiedVersionlessIds(results);
 		assertThat(ids).containsExactly(patientIdNull, patientId1, patientId2);
 
-		searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(0).getSql(true, true);
-		ourLog.info("Search SQL:\n{}", searchSql);
-		assertEquals(1, StringUtils.countMatches(searchSql, "PARTITION_ID"));
-		assertEquals(4, StringUtils.countMatches(searchSql, "SP_VALUE_LOW"));
+		assertThat(myCaptureQueriesListener)
+			.has(
+				onCurrentThread()
+					.selectSqlAtIndex(0).countInstances(0, "PARTITION_ID =")
+					.selectSqlAtIndex(0).countInstances(0, "PARTITION_ID IS")
+					.selectSqlAtIndex(0).countInstances(3, "SP_VALUE_LOW_DATE_ORDINAL")
+					.selectSqlAtIndex(0).countInstances(3, "SP_VALUE_HIGH_DATE_ORDINAL")
+					.selectSqlAtIndex(0).countInstances(0, "SP_VALUE_LOW ")
+					.selectSqlAtIndex(0).countInstances(0, "SP_VALUE_HIGH ")
+			);
 
 		// DateRangeParam
 
@@ -1958,12 +2310,16 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 		ids = toUnqualifiedVersionlessIds(results);
 		assertThat(ids).containsExactly(patientIdNull, patientId1, patientId2);
 
-		searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(0).getSql(true, true);
-		ourLog.info("Search SQL:\n{}", searchSql);
-		assertEquals(1, StringUtils.countMatches(searchSql, "PARTITION_ID"));
-		// NOTE: the query is changed, only one SP_VALUE_LOW and SP_VALUE_HIGH
-		assertEquals(1, StringUtils.countMatches(searchSql, "SP_VALUE_LOW"));
-		assertEquals(1, StringUtils.countMatches(searchSql, "SP_VALUE_HIGH"));
+		assertThat(myCaptureQueriesListener)
+			.has(
+				onCurrentThread()
+					.selectSqlAtIndex(0).countInstances(0, "PARTITION_ID =")
+					.selectSqlAtIndex(0).countInstances(0, "PARTITION_ID IS")
+					.selectSqlAtIndex(0).countInstances(1, "SP_VALUE_LOW_DATE_ORDINAL")
+					.selectSqlAtIndex(0).countInstances(1, "SP_VALUE_HIGH_DATE_ORDINAL")
+					.selectSqlAtIndex(0).countInstances(0, "SP_VALUE_LOW ")
+					.selectSqlAtIndex(0).countInstances(0, "SP_VALUE_HIGH ")
+			);
 	}
 
 	@Test
@@ -1991,10 +2347,15 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 		List<IIdType> ids = toUnqualifiedVersionlessIds(results);
 		assertThat(ids).containsExactly(patientId1);
 
-		String searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(0).getSql(true, true);
-		ourLog.info("Search SQL:\n{}", searchSql);
-		assertThat(StringUtils.countMatches(searchSql, "PARTITION_ID")).as(searchSql).isEqualTo(2);
-		assertThat(StringUtils.countMatches(searchSql, "SP_VALUE_LOW")).as(searchSql).isEqualTo(2);
+		assertThat(myCaptureQueriesListener)
+			.has(
+				onCurrentThread()
+					.selectSqlAtIndex(0).countInstances(1, "PARTITION_ID = '1'")
+					.selectSqlAtIndex(0).countInstances(1, "SP_VALUE_LOW_DATE_ORDINAL")
+					.selectSqlAtIndex(0).countInstances(1, "SP_VALUE_HIGH_DATE_ORDINAL")
+					.selectSqlAtIndex(0).countInstances(0, "SP_VALUE_LOW ")
+					.selectSqlAtIndex(0).countInstances(0, "SP_VALUE_HIGH ")
+			);
 
 		// Date OR param
 
@@ -2007,10 +2368,15 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 		ids = toUnqualifiedVersionlessIds(results);
 		assertThat(ids).containsExactly(patientId1);
 
-		searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(0).getSql(true, true);
-		ourLog.info("Search SQL:\n{}", searchSql);
-		assertEquals(2, StringUtils.countMatches(searchSql, "PARTITION_ID"));
-		assertEquals(4, StringUtils.countMatches(searchSql, "SP_VALUE_LOW"));
+		assertThat(myCaptureQueriesListener)
+			.has(
+				onCurrentThread()
+					.selectSqlAtIndex(0).countInstances(1, "PARTITION_ID = '1'")
+					.selectSqlAtIndex(0).countInstances(2, "SP_VALUE_LOW_DATE_ORDINAL")
+					.selectSqlAtIndex(0).countInstances(2, "SP_VALUE_HIGH_DATE_ORDINAL")
+					.selectSqlAtIndex(0).countInstances(0, "SP_VALUE_LOW ")
+					.selectSqlAtIndex(0).countInstances(0, "SP_VALUE_HIGH ")
+			);
 
 		// Date AND param
 
@@ -2023,10 +2389,15 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 		ids = toUnqualifiedVersionlessIds(results);
 		assertThat(ids).containsExactly(patientId1);
 
-		searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(0).getSql(true, true);
-		ourLog.info("Search SQL:\n{}", searchSql);
-		assertEquals(2, StringUtils.countMatches(searchSql, "PARTITION_ID"));
-		assertEquals(4, StringUtils.countMatches(searchSql, "SP_VALUE_LOW"));
+		assertThat(myCaptureQueriesListener)
+			.has(
+				onCurrentThread()
+					.selectSqlAtIndex(0).countInstances(1, "PARTITION_ID = '1'")
+					.selectSqlAtIndex(0).countInstances(3, "SP_VALUE_LOW_DATE_ORDINAL")
+					.selectSqlAtIndex(0).countInstances(3, "SP_VALUE_HIGH_DATE_ORDINAL")
+					.selectSqlAtIndex(0).countInstances(0, "SP_VALUE_LOW ")
+					.selectSqlAtIndex(0).countInstances(0, "SP_VALUE_HIGH ")
+			);
 
 		// DateRangeParam
 
@@ -2039,12 +2410,16 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 		ids = toUnqualifiedVersionlessIds(results);
 		assertThat(ids).containsExactly(patientId1);
 
-		searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(0).getSql(true, true);
-		ourLog.info("Search SQL:\n{}", searchSql);
-		assertEquals(2, StringUtils.countMatches(searchSql, "PARTITION_ID"));
 		// NOTE: the query is changed, only one SP_VALUE_LOW and SP_VALUE_HIGH
-		assertEquals(1, StringUtils.countMatches(searchSql, "SP_VALUE_LOW"));
-		assertEquals(1, StringUtils.countMatches(searchSql, "SP_VALUE_HIGH"));
+		assertThat(myCaptureQueriesListener)
+			.has(
+				onCurrentThread()
+					.selectSqlAtIndex(0).countInstances(1, "PARTITION_ID = '1'")
+					.selectSqlAtIndex(0).countInstances(1, "SP_VALUE_LOW_DATE_ORDINAL")
+					.selectSqlAtIndex(0).countInstances(1, "SP_VALUE_HIGH_DATE_ORDINAL")
+					.selectSqlAtIndex(0).countInstances(0, "SP_VALUE_LOW ")
+					.selectSqlAtIndex(0).countInstances(0, "SP_VALUE_HIGH ")
+			);
 
 	}
 
@@ -2071,10 +2446,15 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 		List<IIdType> ids = toUnqualifiedVersionlessIds(results);
 		assertThat(ids).containsExactly(patientIdNull);
 
-		String searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(0).getSql(true, true);
-		ourLog.info("Search SQL:\n{}", searchSql);
-		assertEquals(2, StringUtils.countMatches(searchSql, "PARTITION_ID"));
-		assertEquals(2, StringUtils.countMatches(searchSql, "SP_VALUE_LOW"));
+		assertThat(myCaptureQueriesListener)
+			.has(
+				onCurrentThread()
+					.selectSqlAtIndex(0).countInstances(1, "PARTITION_ID IS NULL")
+					.selectSqlAtIndex(0).countInstances(1, "SP_VALUE_LOW_DATE_ORDINAL")
+					.selectSqlAtIndex(0).countInstances(1, "SP_VALUE_HIGH_DATE_ORDINAL")
+					.selectSqlAtIndex(0).countInstances(0, "SP_VALUE_LOW ")
+					.selectSqlAtIndex(0).countInstances(0, "SP_VALUE_HIGH ")
+			);
 
 		// Date OR param
 
@@ -2087,10 +2467,15 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 		ids = toUnqualifiedVersionlessIds(results);
 		assertThat(ids).containsExactly(patientIdNull);
 
-		searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(0).getSql(true, true);
-		ourLog.info("Search SQL:\n{}", searchSql);
-		assertEquals(2, StringUtils.countMatches(searchSql, "PARTITION_ID"));
-		assertEquals(4, StringUtils.countMatches(searchSql, "SP_VALUE_LOW"));
+		assertThat(myCaptureQueriesListener)
+			.has(
+				onCurrentThread()
+					.selectSqlAtIndex(0).countInstances(1, "PARTITION_ID IS NULL")
+					.selectSqlAtIndex(0).countInstances(2, "SP_VALUE_LOW_DATE_ORDINAL")
+					.selectSqlAtIndex(0).countInstances(2, "SP_VALUE_HIGH_DATE_ORDINAL")
+					.selectSqlAtIndex(0).countInstances(0, "SP_VALUE_LOW ")
+					.selectSqlAtIndex(0).countInstances(0, "SP_VALUE_HIGH ")
+			);
 
 		// Date AND param
 
@@ -2103,10 +2488,15 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 		ids = toUnqualifiedVersionlessIds(results);
 		assertThat(ids).containsExactly(patientIdNull);
 
-		searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(0).getSql(true, true);
-		ourLog.info("Search SQL:\n{}", searchSql);
-		assertEquals(2, StringUtils.countMatches(searchSql, "PARTITION_ID"));
-		assertEquals(4, StringUtils.countMatches(searchSql, "SP_VALUE_LOW"));
+		assertThat(myCaptureQueriesListener)
+			.has(
+				onCurrentThread()
+					.selectSqlAtIndex(0).countInstances(1, "PARTITION_ID IS NULL")
+					.selectSqlAtIndex(0).countInstances(3, "SP_VALUE_LOW_DATE_ORDINAL")
+					.selectSqlAtIndex(0).countInstances(3, "SP_VALUE_HIGH_DATE_ORDINAL")
+					.selectSqlAtIndex(0).countInstances(0, "SP_VALUE_LOW ")
+					.selectSqlAtIndex(0).countInstances(0, "SP_VALUE_HIGH ")
+			);
 
 		// DateRangeParam
 
@@ -2119,12 +2509,16 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 		ids = toUnqualifiedVersionlessIds(results);
 		assertThat(ids).containsExactly(patientIdNull);
 
-		searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(0).getSql(true, true);
-		ourLog.info("Search SQL:\n{}", searchSql);
-		assertEquals(2, StringUtils.countMatches(searchSql, "PARTITION_ID"));
 		// NOTE: the query is changed, only one SP_VALUE_LOW and SP_VALUE_HIGH
-		assertEquals(1, StringUtils.countMatches(searchSql, "SP_VALUE_LOW"));
-		assertEquals(1, StringUtils.countMatches(searchSql, "SP_VALUE_HIGH"));
+		assertThat(myCaptureQueriesListener)
+			.has(
+				onCurrentThread()
+					.selectSqlAtIndex(0).countInstances(1, "PARTITION_ID IS NULL")
+					.selectSqlAtIndex(0).countInstances(1, "SP_VALUE_LOW_DATE_ORDINAL")
+					.selectSqlAtIndex(0).countInstances(1, "SP_VALUE_HIGH_DATE_ORDINAL")
+					.selectSqlAtIndex(0).countInstances(0, "SP_VALUE_LOW ")
+					.selectSqlAtIndex(0).countInstances(0, "SP_VALUE_HIGH ")
+			);
 
 	}
 
@@ -2150,10 +2544,15 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 		List<IIdType> ids = toUnqualifiedVersionlessIds(results);
 		assertThat(ids).containsExactly(patientIdNull);
 
-		String searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(0).getSql(true, false);
-		ourLog.info("Search SQL:\n{}", searchSql);
-		assertEquals(1, StringUtils.countMatches(searchSql, "PARTITION_ID = '-1'"));
-		assertEquals(2, StringUtils.countMatches(searchSql, "SP_VALUE_LOW"));
+		assertThat(myCaptureQueriesListener)
+			.has(
+				onCurrentThread()
+					.selectSqlAtIndex(0).countInstances(1, "PARTITION_ID = '-1'")
+					.selectSqlAtIndex(0).countInstances(1, "SP_VALUE_LOW_DATE_ORDINAL")
+					.selectSqlAtIndex(0).countInstances(1, "SP_VALUE_HIGH_DATE_ORDINAL")
+					.selectSqlAtIndex(0).countInstances(0, "SP_VALUE_LOW ")
+					.selectSqlAtIndex(0).countInstances(0, "SP_VALUE_HIGH ")
+			);
 	}
 
 
@@ -2458,8 +2857,15 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 
 		String searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(0).getSql(true, true);
 		ourLog.info("Search SQL:\n{}", searchSql);
-		assertEquals(1, StringUtils.countMatches(searchSql, "PARTITION_ID"));
-		assertEquals(1, StringUtils.countMatches(searchSql, "TAG_SYSTEM = 'http://system'"));
+		// The tag ids are resolved up front in a batched HFJ_TAG_DEF lookup (system is matched in Java).
+		assertThat(searchSql).contains("HFJ_TAG_DEF");
+
+		searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(1).getSql(true, true);
+		ourLog.info("Search SQL:\n{}", searchSql);
+		assertThat(searchSql)
+			.containsOnlyOnce("TAG_ID")
+			.containsOnlyOnce("PARTITION_ID")
+			.doesNotContain("HFJ_TAG_DEF");
 
 		// And with another param
 
@@ -2475,11 +2881,15 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 
 		searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(0).getSql(true, true);
 		ourLog.info("Search SQL:\n{}", searchSql);
-		assertThat(StringUtils.countMatches(searchSql, "PARTITION_ID")).as(searchSql).isEqualTo(1);
-		assertThat(StringUtils.countMatches(searchSql, "TAG_SYSTEM = 'http://system'")).as(searchSql).isEqualTo(1);
-		assertThat(StringUtils.countMatches(searchSql, ".HASH_SYS_AND_VALUE =")).as(searchSql).isEqualTo(1);
+		// The tag ids are resolved up front in a batched HFJ_TAG_DEF lookup (system is matched in Java).
+		assertThat(searchSql).contains("HFJ_TAG_DEF");
 
-
+		searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(1).getSql(true, true);
+		ourLog.info("Search SQL:\n{}", searchSql);
+		assertThat(searchSql)
+			.containsOnlyOnce("PARTITION_ID")
+			.containsOnlyOnce(".HASH_SYS_AND_VALUE =")
+			.doesNotContain("HFJ_TAG_DEF");
 	}
 
 	@Test
@@ -2499,9 +2909,16 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 
 		String searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(0).getSql(true, true);
 		ourLog.info("Search SQL:\n{}", searchSql);
+		// The tag ids are resolved up front in a batched HFJ_TAG_DEF lookup (system is matched in Java).
+		assertThat(searchSql).contains("HFJ_TAG_DEF");
+
+		searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(1).getSql(true, true);
+		ourLog.info("Search SQL:\n{}", searchSql);
+		assertThat(searchSql)
+			.containsOnlyOnce("TAG_ID")
+			.containsOnlyOnce("PARTITION_ID IS NULL")
+			.doesNotContain("HFJ_TAG_DEF");
 		assertEquals(2, StringUtils.countMatches(searchSql, "PARTITION_ID"));
-		assertEquals(1, StringUtils.countMatches(searchSql, "PARTITION_ID IS NULL"));
-		assertEquals(1, StringUtils.countMatches(searchSql, "TAG_SYSTEM = 'http://system'"));
 
 		assertThat(ids).as(ids.toString()).containsExactly(patientIdNull);
 	}
@@ -2527,8 +2944,15 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 
 		String searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(0).getSql(true, true);
 		ourLog.info("Search SQL:\n{}", searchSql);
+		// The tag ids are resolved up front in a batched HFJ_TAG_DEF lookup (system is matched in Java).
+		assertThat(searchSql).contains("HFJ_TAG_DEF");
+
+		searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(1).getSql(true, true);
+		ourLog.info("Search SQL:\n{}", searchSql);
+		assertThat(searchSql)
+			.containsOnlyOnce("TAG_ID")
+			.doesNotContain("HFJ_TAG_DEF");
 		assertEquals(2, StringUtils.countMatches(searchSql, "PARTITION_ID"));
-		assertEquals(1, StringUtils.countMatches(searchSql, "TAG_SYSTEM = 'http://system'"));
 	}
 
 	@Test
@@ -2549,8 +2973,15 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 
 		String searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(0).getSql(true, true);
 		ourLog.info("Search SQL:\n{}", searchSql);
-		assertEquals(1, StringUtils.countMatches(searchSql, "PARTITION_ID"));
-		assertEquals(1, StringUtils.countMatches(searchSql, "TAG_SYSTEM = 'http://system'"));
+		// The tag ids are resolved up front in a batched HFJ_TAG_DEF lookup (system is matched in Java).
+		assertThat(searchSql).contains("HFJ_TAG_DEF");
+
+		searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(1).getSql(true, true);
+		ourLog.info("Search SQL:\n{}", searchSql);
+		assertThat(searchSql)
+			.containsOnlyOnce("TAG_ID")
+			.containsOnlyOnce("PARTITION_ID")
+			.doesNotContain("HFJ_TAG_DEF");
 	}
 
 	@Test
@@ -2573,10 +3004,16 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 
 		String searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(0).getSql(true, true);
 		ourLog.info("Search SQL:\n{}", searchSql);
+		// The tag ids are resolved up front in a batched HFJ_TAG_DEF lookup (system is matched in Java).
+		assertThat(searchSql).contains("HFJ_TAG_DEF");
 
-		assertEquals(2, StringUtils.countMatches(searchSql, "JOIN"));
+		searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(1).getSql(true, true);
+		assertThat(searchSql)
+			.containsOnlyOnce("TAG_ID")
+			.containsOnlyOnce("JOIN")
+			.containsOnlyOnce("INNER JOIN\n        HFJ_RES_TAG")
+			.doesNotContain("HFJ_TAG_DEF");
 		assertEquals(2, StringUtils.countMatches(searchSql, "PARTITION_ID"));
-		assertEquals(1, StringUtils.countMatches(searchSql, "TAG_SYSTEM = 'http://system'"));
 	}
 
 	@Test
@@ -2600,8 +3037,15 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 
 		String searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(0).getSql(true, true);
 		ourLog.info("Search SQL:\n{}", searchSql);
-		assertEquals(1, StringUtils.countMatches(searchSql, "PARTITION_ID"));
-		assertEquals(1, StringUtils.countMatches(searchSql, "TAG_SYSTEM = 'http://system'"));
+		// The tag ids are resolved up front in a batched HFJ_TAG_DEF lookup (system is matched in Java).
+		assertThat(searchSql).contains("HFJ_TAG_DEF");
+
+		searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(1).getSql(true, true);
+		ourLog.info("Search SQL:\n{}", searchSql);
+		assertThat(searchSql)
+			.containsOnlyOnce("TAG_ID")
+			.containsOnlyOnce("PARTITION_ID")
+			.doesNotContain("HFJ_TAG_DEF");
 	}
 
 	@Test
@@ -2737,8 +3181,14 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 
 		String searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(0).getSql(true, true);
 		ourLog.info("Search SQL:\n{}", searchSql);
+		// The tag ids are resolved up front in a batched HFJ_TAG_DEF lookup (system is matched in Java).
+		assertThat(searchSql).contains("HFJ_TAG_DEF");
+
+		searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(1).getSql(true, true);
+		assertThat(searchSql)
+			.containsOnlyOnce("TAG_ID")
+			.doesNotContain("HFJ_TAG_DEF");
 		assertEquals(2, StringUtils.countMatches(searchSql, "PARTITION_ID"));
-		assertEquals(1, StringUtils.countMatches(searchSql, "TAG_SYSTEM = 'http://system'"));
 	}
 
 	@Test
@@ -2761,9 +3211,10 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 
 		String searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(0).getSql(true, true);
 		ourLog.info("Search SQL:\n{}", searchSql);
-		assertThat(searchSql).doesNotContain("PARTITION_ID IN");
-		assertThat(searchSql).doesNotContain("PARTITION_ID =");
-		assertThat(searchSql).containsOnlyOnce("IDX_STRING = 'Patient?family=FAM&gender=http%3A%2F%2Fhl7.org%2Ffhir%2Fadministrative-gender%7Cmale'");
+		assertThat(searchSql)
+			.containsOnlyOnce("IDX_STRING = 'Patient?family=FAM&gender=http%3A%2F%2Fhl7.org%2Ffhir%2Fadministrative-gender%7Cmale'")
+			.doesNotContain("PARTITION_ID IN")
+			.doesNotContain("PARTITION_ID =");
 	}
 
 
@@ -2786,8 +3237,9 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 
 		String searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().get(0).getSql(true, true);
 		ourLog.info("Search SQL:\n{}", searchSql);
-		assertThat(searchSql).containsOnlyOnce( "PARTITION_ID = '1'");
-		assertThat(searchSql).containsOnlyOnce("IDX_STRING = 'Patient?family=FAM&gender=http%3A%2F%2Fhl7.org%2Ffhir%2Fadministrative-gender%7Cmale'");
+		assertThat(searchSql)
+			.containsOnlyOnce( "PARTITION_ID = '1'")
+			.containsOnlyOnce("IDX_STRING = 'Patient?family=FAM&gender=http%3A%2F%2Fhl7.org%2Ffhir%2Fadministrative-gender%7Cmale'");
 
 		// Same query, different partition
 		addNextTargetPartitionsForRead(2);
@@ -2975,6 +3427,47 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 
 	}
 
+
+	/**
+	 * An unqualified chained token search fans out to every candidate target type
+	 * ({@code Provenance.target} is a {@code Reference(Any)}). On a partitioned server all of those
+	 * types must still collapse into one {@code PARTITION_ID} predicate plus one {@code IN (...)}
+	 * clause on the token table
+	 */
+	@Test
+	void testSearch_UnqualifiedChainedTokenParam_SearchOnePartitionWithInClause() {
+		IIdType encounterId1 = createEncounter(withCreatePartition(1), withIdentifier("http://system", "123"));
+		IIdType provenanceId1 = createResource("Provenance", withCreatePartition(1), withProvenanceTarget(encounterId1));
+		IIdType encounterId2 = createEncounter(withCreatePartition(2), withIdentifier("http://system", "123"));
+		createResource("Provenance", withCreatePartition(2), withProvenanceTarget(encounterId2));
+
+		addNextTargetPartitionsForRead(1);
+
+		SearchParameterMap map = SearchParameterMap.newSynchronous();
+		ReferenceParam target = new ReferenceParam();
+		target.setValueAsQueryToken(myFhirContext, Provenance.SP_TARGET, ".identifier", "http://system|123");
+		map.add(Provenance.SP_TARGET, target);
+
+		myCaptureQueriesListener.clear();
+		IBundleProvider results = myProvenanceDao.search(map, mySrd);
+		myCaptureQueriesListener.logSelectQueriesForCurrentThread();
+
+		List<IIdType> ids = toUnqualifiedVersionlessIds(results);
+		assertThat(ids).containsExactly(provenanceId1);
+
+		String searchSql = myCaptureQueriesListener.getSelectQueriesForCurrentThread().stream()
+			.map(t -> t.getSql(true, false))
+			.filter(t -> t.contains("HFJ_SPIDX_TOKEN"))
+			.findFirst()
+			.orElseThrow(() -> new AssertionError("No query joining HFJ_SPIDX_TOKEN was captured"));
+		ourLog.info("Search SQL:\n{}", searchSql);
+
+		assertThat(searchSql).contains("HASH_SYS_AND_VALUE IN (");
+		assertEquals(1, StringUtils.countMatches(searchSql, "HASH_SYS_AND_VALUE"));
+		// a single partition predicate on the token table, applied once to the whole IN clause
+		assertEquals(1, StringUtils.countMatches(searchSql, "PARTITION_ID = '1'"));
+		assertEquals(0, StringUtils.countMatches(searchSql, " OR "));
+	}
 
 	@Test
 	void testSearch_TokenParam_CodeInValueSet() {
@@ -3411,6 +3904,62 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 		ourLog.info("SQL:{}", sql);
 		assertThat(countMatches(sql, "RHT1_0.PARTITION_ID IN ('1')")).as(sql).isEqualTo(1);
 
+	}
+
+	/**
+	 * System-level history has no resource type, but the partition it runs against is still chosen
+	 * by the caller, so the {@link Pointcut#STORAGE_PARTITION_SELECTED} security hook must fire.
+	 */
+	@Test
+	void testHistory_Server_InvokesPartitionSelectedHookWithNullResourceDefinition() {
+		createPatient(withCreatePartition(1), withBirthdate("2020-01-01"));
+
+		IAnonymousInterceptor interceptor = mock(IAnonymousInterceptor.class);
+		myInterceptorRegistry.registerAnonymousInterceptor(Pointcut.STORAGE_PARTITION_SELECTED, interceptor);
+		try {
+			addNextTargetPartitionsForRead(1);
+			IBundleProvider results = mySystemDao.history(null, null, null, mySrd);
+			assertEquals(1, results.sizeOrThrowNpe());
+
+			ArgumentCaptor<HookParams> captor = ArgumentCaptor.forClass(HookParams.class);
+			verify(interceptor, times(1)).invoke(eq(Pointcut.STORAGE_PARTITION_SELECTED), captor.capture());
+
+			HookParams params = captor.getValue();
+			RequestPartitionId partitionId = params.get(RequestPartitionId.class);
+			assertThat(partitionId.getPartitionIds()).containsExactly(1);
+			assertThat(partitionId.getPartitionNames()).containsExactly("PART-1");
+			assertThat(params.get(RequestDetails.class)).isSameAs(mySrd);
+			assertThat(params.get(RuntimeResourceDefinition.class)).isNull();
+		} finally {
+			myInterceptorRegistry.unregisterInterceptor(interceptor);
+		}
+	}
+
+	@Test
+	void testHistory_Server_PartitionSelectedHookCanDenyAccess() {
+		createPatient(withCreatePartition(1), withBirthdate("2020-01-01"));
+
+		IAnonymousInterceptor interceptor = (thePointcut, theArgs) -> {
+			throw new ForbiddenOperationException("Denied by test");
+		};
+		myInterceptorRegistry.registerAnonymousInterceptor(Pointcut.STORAGE_PARTITION_SELECTED, interceptor);
+		try {
+			addNextTargetPartitionsForRead(1);
+			myCaptureQueriesListener.clear();
+
+			assertThatThrownBy(() -> mySystemDao.history(null, null, null, mySrd))
+				.isInstanceOf(ForbiddenOperationException.class)
+				.hasMessage("Denied by test");
+
+			// The history query must not have been executed
+			List<String> historyQueries = myCaptureQueriesListener.getSelectQueriesForCurrentThread().stream()
+				.map(t -> t.getSql(false, false).toUpperCase())
+				.filter(t -> t.contains("HFJ_RES_VER"))
+				.toList();
+			assertThat(historyQueries).isEmpty();
+		} finally {
+			myInterceptorRegistry.unregisterInterceptor(interceptor);
+		}
 	}
 
 	@Test

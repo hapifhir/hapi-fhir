@@ -231,9 +231,9 @@ public class SearchParamExtractorService implements ISearchParamExtractorSvc {
 			theNewParams.findMissingSearchParams(myPartitionSettings, myStorageSettings, theEntity, activeSearchParams);
 		}
 
-		extractSearchParamComboUnique(theRequestDetails, theEntity, theNewParams);
+		extractSearchParamComboUnique(theRequestDetails, theResource, theEntity, theNewParams);
 
-		extractSearchParamComboNonUnique(theRequestDetails, theEntity, theNewParams);
+		extractSearchParamComboNonUnique(theRequestDetails, theResource, theEntity, theNewParams);
 
 		theNewParams.setUpdatedTime(theTransactionDetails.getTransactionDate());
 	}
@@ -498,12 +498,12 @@ public class SearchParamExtractorService implements ISearchParamExtractorSvc {
 		}
 	}
 
-	private IBaseResource findContainedResource(Collection<IBaseResource> resources, IBaseReference reference) {
+	IBaseResource findContainedResource(Collection<IBaseResource> resources, IBaseReference reference) {
 		for (IBaseResource resource : resources) {
 			String referenceString = reference.getReferenceElement().getValue();
 			if (referenceString != null && referenceString.length() > 1) {
 				referenceString = referenceString.substring(1);
-				if (resource.getIdElement().getValue().equals(referenceString)) {
+				if (Strings.CS.equals(referenceString, resource.getIdElement().getValue())) {
 					return resource;
 				}
 			}
@@ -1153,19 +1153,23 @@ public class SearchParamExtractorService implements ISearchParamExtractorSvc {
 	}
 
 	public void extractSearchParamComboUnique(
-			RequestDetails theRequestDetails, ResourceTable theEntity, ResourceIndexedSearchParams theParams) {
-		String resourceType = theEntity.getResourceType();
+			RequestDetails theRequestDetails,
+			IBaseResource theResource,
+			ResourceTable theEntity,
+			ResourceIndexedSearchParams theParams) {
 		Set<ResourceIndexedComboStringUnique> comboUniques =
-				mySearchParamExtractor.extractSearchParamComboUnique(theRequestDetails, resourceType, theParams);
+				mySearchParamExtractor.extractSearchParamComboUnique(theRequestDetails, theResource, theParams);
 		theParams.myComboStringUniques.addAll(comboUniques);
 		populateResourceTableForComboParams(theParams.myComboStringUniques, theEntity);
 	}
 
 	public void extractSearchParamComboNonUnique(
-			RequestDetails theRequestDetails, ResourceTable theEntity, ResourceIndexedSearchParams theParams) {
-		String resourceType = theEntity.getResourceType();
+			RequestDetails theRequestDetails,
+			IBaseResource theResource,
+			ResourceTable theEntity,
+			ResourceIndexedSearchParams theParams) {
 		Set<ResourceIndexedComboTokenNonUnique> comboNonUniques =
-				mySearchParamExtractor.extractSearchParamComboNonUnique(theRequestDetails, resourceType, theParams);
+				mySearchParamExtractor.extractSearchParamComboNonUnique(theRequestDetails, theResource, theParams);
 		theParams.myComboTokenNonUnique.addAll(comboNonUniques);
 		populateResourceTableForComboParams(theParams.myComboTokenNonUnique, theEntity);
 	}

@@ -26,13 +26,17 @@ import ca.uhn.fhir.interceptor.api.IInterceptorBroadcaster;
 import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.interceptor.model.ReadPartitionIdRequestDetails;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
+import ca.uhn.fhir.interceptor.model.TransactionWriteAfterPrefetchDetails;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
+import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.api.dao.IFhirSystemDao;
 import ca.uhn.fhir.jpa.api.model.DaoMethodOutcome;
 import ca.uhn.fhir.jpa.api.model.PersistentIdToForcedIdMap;
 import ca.uhn.fhir.jpa.api.svc.IIdHelperService;
 import ca.uhn.fhir.jpa.api.svc.ResolveIdentityMode;
 import ca.uhn.fhir.jpa.config.HapiFhirHibernateJpaDialect;
+import ca.uhn.fhir.jpa.dao.index.SearchParamIndexProviderRegistry;
+import ca.uhn.fhir.jpa.dao.index.SearchParamIndexRouting;
 import ca.uhn.fhir.jpa.model.cross.IResourceLookup;
 import ca.uhn.fhir.jpa.model.cross.JpaResourceLookup;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
@@ -46,12 +50,15 @@ import ca.uhn.fhir.jpa.search.ResourceSearchUrlSvc;
 import ca.uhn.fhir.jpa.searchparam.MatchUrlService;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import ca.uhn.fhir.jpa.util.MemoryCacheService;
+import ca.uhn.fhir.jpa.util.PartitionedPidInClause;
 import ca.uhn.fhir.jpa.util.QueryChunker;
 import ca.uhn.fhir.model.api.IQueryParameterType;
+import ca.uhn.fhir.rest.api.RestSearchParameterTypeEnum;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.storage.IResourcePersistentId;
 import ca.uhn.fhir.rest.api.server.storage.TransactionDetails;
 import ca.uhn.fhir.rest.param.TokenParam;
+import ca.uhn.fhir.rest.server.exceptions.MethodNotAllowedException;
 import ca.uhn.fhir.rest.server.servlet.ServletRequestDetails;
 import ca.uhn.fhir.rest.server.util.CompositeInterceptorBroadcaster;
 import ca.uhn.fhir.rest.server.util.ICachedSearchDetails;
@@ -152,6 +159,9 @@ public class TransactionProcessor extends BaseTransactionProcessor {
 	@Autowired
 	private IRequestPartitionHelperSvc myRequestPartitionHelperSvc;
 
+	@Autowired(required = false)
+	private SearchParamIndexProviderRegistry mySearchParamIndexProviderRegistry;
+
 	public void setEntityManagerForUnitTest(EntityManager theEntityManager) {
 		myEntityManager = theEntityManager;
 	}
@@ -215,6 +225,7 @@ public class TransactionProcessor extends BaseTransactionProcessor {
 
 			if (theRequestPartitionId != null) {
 				preFetch(theRequest, theTransactionDetails, theEntries, versionAdapter, theRequestPartitionId);
+				callTransactionWriteAfterPrefetchHooks(theRequest, theTransactionDetails, theEntries, versionAdapter);
 			}
 
 			return super.doTransactionWriteOperations(
@@ -274,7 +285,8 @@ public class TransactionProcessor extends BaseTransactionProcessor {
 		 * Pre-Fetch Resource Bodies (this will happen for any resources we are potentially
 		 * going to update)
 		 */
-		IFhirSystemDao<?, ?> systemDao = myApplicationContext.getBean(IFhirSystemDao.class);
+		IFhirSystemDao<?, ?> systemDao =
+				myApplicationContext.getBean(DaoRegistry.class).getSystemDao();
 		systemDao.preFetchResources(List.copyOf(idsToPreFetchBodiesFor), true);
 
 		/*
@@ -285,6 +297,32 @@ public class TransactionProcessor extends BaseTransactionProcessor {
 		preFetchResourceVersions(idsToPreFetchVersionsFor);
 
 		preFetchFhirIds(idsToPreFetchFhirIdsFor, theTransactionDetails);
+	}
+
+	private void callTransactionWriteAfterPrefetchHooks(
+			RequestDetails theRequest,
+			TransactionDetails theTransactionDetails,
+			List<IBase> theEntries,
+			ITransactionProcessorVersionAdapter<?, ?> theVersionAdapter) {
+		// Interceptor call: STORAGE_TRANSACTION_WRITE_AFTER_PREFETCH
+		IInterceptorBroadcaster compositeBroadcaster =
+				CompositeInterceptorBroadcaster.newCompositeBroadcaster(myInterceptorBroadcaster, theRequest);
+		if (compositeBroadcaster.hasHooks(Pointcut.STORAGE_TRANSACTION_WRITE_AFTER_PREFETCH)) {
+			@SuppressWarnings("unchecked")
+			ITransactionProcessorVersionAdapter<IBaseBundle, IBase> versionAdapter =
+					(ITransactionProcessorVersionAdapter<IBaseBundle, IBase>) theVersionAdapter;
+			HookParams params = new HookParams()
+					.add(
+							TransactionWriteAfterPrefetchDetails.class,
+							new TransactionWriteAfterPrefetchDetails(theEntries, versionAdapter, myStorageSettings))
+					.add(RequestDetails.class, theRequest)
+					.addIfMatchesType(ServletRequestDetails.class, theRequest)
+					.add(TransactionDetails.class, theTransactionDetails);
+			compositeBroadcaster.callHooks(Pointcut.STORAGE_TRANSACTION_WRITE_AFTER_PREFETCH, params);
+
+			// The hook may have flipped some creates to updates; re-group by verb for the write loop.
+			sortEntriesIntoProcessingOrder(theEntries);
+		}
 	}
 
 	private void preFetchFhirIds(Set<JpaPid> theIdsToPreFetchFhirIdsFor, TransactionDetails theTransactionDetails) {
@@ -319,14 +357,15 @@ public class TransactionProcessor extends BaseTransactionProcessor {
 
 		if (!theIds.isEmpty()) {
 			Map<JpaPid, JpaPid> idMap = theIds.stream().collect(Collectors.toMap(t -> t, t -> t));
+			boolean groupByPartition = myPartitionSettings.isDatabasePartitionMode();
 
 			QueryChunker.chunk(theIds, ids -> {
-				CriteriaBuilder cb = myEntityManager.getCriteriaBuilder();
-				CriteriaQuery<Tuple> cq = cb.createTupleQuery();
-				Root<ResourceTable> from = cq.from(ResourceTable.class);
-				cq.multiselect(from.get("myPid"), from.get("myVersion"));
-				cq.where(from.get("myPid").in(ids));
-				TypedQuery<Tuple> query = myEntityManager.createQuery(cq);
+				PartitionedPidInClause pidClause = PartitionedPidInClause.forPids(
+						groupByPartition, "r.myPid", "r.myPartitionIdValue", "r.myResourceId", ids);
+				TypedQuery<Tuple> query = myEntityManager.createQuery(
+						"SELECT r.myPid, r.myVersion FROM ResourceTable r WHERE " + pidClause.getWhereClause(),
+						Tuple.class);
+				pidClause.bindTo(query);
 				List<Tuple> results = query.getResultList();
 
 				for (Tuple tuple : results) {
@@ -611,6 +650,7 @@ public class TransactionProcessor extends BaseTransactionProcessor {
 						associatedResource = resource;
 					}
 					processConditionalUrlForPreFetching(
+							theTransactionDetails,
 							theRequestPartitionId,
 							resourceType,
 							associatedResource,
@@ -620,12 +660,17 @@ public class TransactionProcessor extends BaseTransactionProcessor {
 							theIdsToPreFetchBodiesFor,
 							theIdsToPreFetchFhirIdsFor,
 							searchParameterMapsToResolve);
-				} else if ("POST".equals(verb) && requestIfNoneExist != null && requestIfNoneExist.contains("?")) {
+				} else if ("POST".equals(verb) && isNotBlank(requestIfNoneExist)) {
+					// If-None-Exist may legally omit the resource type ("identifier=..." or "?identifier=...").
+					// Qualify it so it pre-fetches — and is recorded in the transaction details — under the
+					// same canonical form the write path looks match URLs up by.
+					String ifNoneExist = MatchResourceUrlService.massageForStorage(resourceType, requestIfNoneExist);
 					processConditionalUrlForPreFetching(
+							theTransactionDetails,
 							theRequestPartitionId,
 							resourceType,
 							resource,
-							requestIfNoneExist,
+							ifNoneExist,
 							false,
 							true,
 							theIdsToPreFetchBodiesFor,
@@ -643,6 +688,7 @@ public class TransactionProcessor extends BaseTransactionProcessor {
 						String refResourceType = determineResourceTypeInResourceUrl(myFhirContext, referenceUrl);
 						if (refResourceType != null) {
 							processConditionalUrlForPreFetching(
+									theTransactionDetails,
 									theRequestPartitionId,
 									refResourceType,
 									null,
@@ -736,12 +782,27 @@ public class TransactionProcessor extends BaseTransactionProcessor {
 		for (MatchUrlToResolve next : theMatchUrls) {
 			RequestPartitionId partition = RequestPartitionId.allPartitions();
 			if (myPartitionSettings.isPartitioningEnabled()) {
-				partition = myRequestPartitionHelperSvc.determineReadPartitionForRequestForSearchType(
-						theRequestDetails,
-						next.myResourceDefinition.getName(),
-						next.myMatchUrlSearchMap,
-						next.getAssociatedResource());
-				if (partition.isAllPartitions()) {
+				try {
+					partition = myRequestPartitionHelperSvc.determineReadPartitionForRequestForSearchType(
+							theRequestDetails,
+							next.myResourceDefinition.getName(),
+							next.myMatchUrlSearchMap,
+							next.getAssociatedResource());
+				} catch (MethodNotAllowedException e) {
+					// A pre-fetch-skippable rejection means the patient reference isn't resolvable yet; leave
+					// the partition as allPartitions and let the block below settle it. The real compartment
+					// is enforced at create time. Demonstrated by
+					// PatientIdPartitionInterceptorR4Test#testTransaction_ConditionallyCreatedPatientAndConditionallyCreatedObservation:
+					// the Observation's conditional URL cannot be partition-determined before its patient
+					// exists, yet the transaction succeeds and both resources land in the patient's compartment.
+					if (!(e instanceof PreFetchSkippableMethodNotAllowedException)) {
+						throw e;
+					}
+				}
+				if (partition.isAllPartitions() && !myPartitionSettings.isAllPartitionSearchSupported()) {
+					// Keep allPartitions when the infrastructure can fan a search out across all partitions, so
+					// the pre-fetch can find the match wherever it lives; otherwise pin to the transaction
+					// partition to preserve the single-partition guarantee.
 					partition = theOuterRequestPartitionId;
 				}
 			}
@@ -938,12 +999,12 @@ public class TransactionProcessor extends BaseTransactionProcessor {
 			Root<ResourceIndexedSearchParamToken> token = cq.from(ResourceIndexedSearchParamToken.class);
 			Join<ResourceIndexedSearchParamToken, ResourceTable> resourceTable = token.join("myResource");
 
-			cq.multiselect(
+			cq.select(cb.tuple(
 					token.get("myPartitionIdValue"),
 					token.get("myResourcePid"),
 					token.get(theIndexColumnName),
 					resourceTable.get("myFhirId"),
-					resourceTable.get("myResourceType"));
+					resourceTable.get("myResourceType")));
 
 			Predicate masterPredicate;
 			if (theHashesForIndexColumn.size() == 1) {
@@ -1052,6 +1113,7 @@ public class TransactionProcessor extends BaseTransactionProcessor {
 	 * a reference in it for example) so it's not really possible to doing anything useful with this.
 	 * </p>
 	 *
+	 * @param theTransactionDetails                 The active transaction details, in which cache-answered resolutions are recorded
 	 * @param thePartitionId                        The partition ID of the associated resource (can be null)
 	 * @param theResourceType                       The resource type associated with the match URL (ie what resource type should it resolve to)
 	 * @param theRequestUrl                         The actual match URL, which could be as simple as just parameters or could include the resource type too
@@ -1061,6 +1123,7 @@ public class TransactionProcessor extends BaseTransactionProcessor {
 	 * @param theOutputSearchParameterMapsToResolve This will be populated with any {@link SearchParameterMap} instances corresponding to match URLs we need to resolve
 	 */
 	private void processConditionalUrlForPreFetching(
+			TransactionDetails theTransactionDetails,
 			RequestPartitionId thePartitionId,
 			String theResourceType,
 			@Nullable IBaseResource theAssociatedResource,
@@ -1073,6 +1136,10 @@ public class TransactionProcessor extends BaseTransactionProcessor {
 		JpaPid cachedId =
 				myMatchResourceUrlService.processMatchUrlUsingCacheOnly(theResourceType, theRequestUrl, thePartitionId);
 		if (cachedId != null) {
+			// Record the resolution the same way the live pre-fetch would: consumers of the transaction
+			// details' resolved match URLs (the write path's lookup, partition-mode interceptors) must not
+			// see a known-matched URL as never-attempted just because it was answered from the cache.
+			myMatchResourceUrlService.matchUrlResolved(theTransactionDetails, theResourceType, theRequestUrl, cachedId);
 			if (theShouldPreFetchResourceBody) {
 				theOutputIdsToPreFetchBodiesFor.add(cachedId);
 			} else {
@@ -1105,6 +1172,12 @@ public class TransactionProcessor extends BaseTransactionProcessor {
 			MatchUrlToResolve theMatchUrl,
 			Set<Long> theOutputSysAndValuePredicates,
 			Set<Long> theOutputValuePredicates) {
+		// Skip the HFJ_SPIDX_TOKEN batch optimization if write to HFJ_SPIDX_TOKEN is suppressed
+		if (mySearchParamIndexProviderRegistry != null
+				&& mySearchParamIndexProviderRegistry.isBuiltInIndexWriteSuppressed(
+						SearchParamIndexRouting.forParamType(RestSearchParameterTypeEnum.TOKEN))) {
+			return false;
+		}
 		if (isNotBlank(theTokenParam.getValue()) && isNotBlank(theTokenParam.getSystem())) {
 			theMatchUrl.myHashSystemAndValue = ResourceIndexedSearchParamToken.calculateHashSystemAndValue(
 					myPartitionSettings,

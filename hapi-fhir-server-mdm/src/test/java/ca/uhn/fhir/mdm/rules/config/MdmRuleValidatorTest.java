@@ -14,6 +14,7 @@ import org.springframework.core.io.DefaultResourceLoader;
 import org.springframework.core.io.Resource;
 
 import java.io.IOException;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -276,6 +277,59 @@ public class MdmRuleValidatorTest extends BaseR4Test {
 
 		// Should not throw — custom algorithm is registered
 		mdmRuleValidator.validateAlgorithmRegistrations(rules);
+	}
+
+	@Test
+	void eidSystems_withArrayOfValidUris_passesValidation() throws IOException {
+		setMdmRuleJson("good-rules-multiple-eid-systems.json");
+		// No exception = pass
+	}
+
+	@Test
+	void eidSystems_withArrayContainingInvalidUri_throws() {
+		assertThatThrownBy(() -> setMdmRuleJson("bad-rules-bad-url-in-eid-array.json"))
+			.isInstanceOf(ConfigurationException.class)
+			.hasMessageContaining(Msg.code(1519));
+	}
+
+	@Test
+	void eidSystems_withEmptyArray_throws() {
+		assertThatThrownBy(() -> setMdmRuleJson("bad-rules-empty-eid-system-array.json"))
+			.isInstanceOf(ConfigurationException.class)
+			.hasMessageContaining(Msg.code(3044))
+			.hasMessageContaining("Organization");
+	}
+
+	@Test
+	void eidSystems_withSameSystemListedTwiceForOneResourceType_throws() {
+		assertThatThrownBy(() -> setMdmRuleJson("bad-rules-duplicate-eid-system.json"))
+			.isInstanceOf(ConfigurationException.class)
+			.hasMessageContaining(Msg.code(3045))
+			.hasMessageContaining("http://example.com/mrn");
+	}
+
+	/**
+	 * A rules document is written by an implementer, so a malformed eidSystems entry must be reported as a
+	 * configuration error rather than as the internal error every other Jackson failure produces.
+	 */
+	@Test
+	void eidSystems_withNonStringInTheArray_throwsConfigurationException() {
+		assertThatThrownBy(() -> setMdmRuleJson("bad-rules-non-string-eid-system.json"))
+			.isInstanceOf(ConfigurationException.class)
+			.hasMessageContaining(Msg.code(3046)
+				+ "eidSystems entry for 'Organization' must be an EID system URI or an array of EID system URIs");
+	}
+
+	@Test
+	void setMatchOnlyMdmRules_invalidRules_throws() throws IOException {
+		MdmRulesJson matchOnlyRules = loadRulesJson("good-rules-multiple-eid-systems.json");
+		// AllergyIntolerance has no identifier search parameter, so it cannot be an mdmType
+		matchOnlyRules.setMdmTypes(List.of("Organization", "AllergyIntolerance"));
+		MdmSettings mdmSettings = new MdmSettings(new MdmRuleValidator(ourFhirContext, mySearchParamRetriever, null, null));
+
+		assertThatThrownBy(() -> mdmSettings.setMatchOnlyMdmRules(matchOnlyRules))
+			.isInstanceOf(ConfigurationException.class)
+			.hasMessageStartingWith(Msg.code(1510));
 	}
 
 	private void setMdmRuleJson(String theS) throws IOException {

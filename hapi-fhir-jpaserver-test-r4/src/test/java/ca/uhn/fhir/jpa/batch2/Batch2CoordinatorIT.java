@@ -17,6 +17,7 @@ import ca.uhn.fhir.batch2.api.VoidModel;
 import ca.uhn.fhir.batch2.coordinator.JobDefinitionRegistry;
 import ca.uhn.fhir.batch2.coordinator.WorkChannelMessageListener;
 import ca.uhn.fhir.batch2.maintenance.JobMaintenanceServiceImpl;
+import ca.uhn.fhir.batch2.model.BatchInstanceStatusDTO;
 import ca.uhn.fhir.batch2.model.ChunkOutcome;
 import ca.uhn.fhir.batch2.model.JobDefinition;
 import ca.uhn.fhir.batch2.model.JobInstance;
@@ -28,6 +29,7 @@ import ca.uhn.fhir.batch2.model.WorkChunk;
 import ca.uhn.fhir.batch2.model.WorkChunkStatusEnum;
 import ca.uhn.fhir.batch2.models.JobInstanceFetchRequest;
 import ca.uhn.fhir.broker.api.ChannelConsumerSettings;
+import ca.uhn.fhir.broker.api.IChannelConsumer;
 import ca.uhn.fhir.interceptor.api.IAnonymousInterceptor;
 import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.jpa.batch.models.Batch2JobStartResponse;
@@ -61,24 +63,29 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.mock.mockito.SpyBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Sort;
+import org.springframework.messaging.Message;
+import org.springframework.messaging.MessageChannel;
 import org.springframework.messaging.MessageHandler;
+import org.springframework.messaging.support.ChannelInterceptor;
 import org.springframework.retry.RetryPolicy;
 import org.springframework.retry.backoff.BackOffPolicy;
 import org.springframework.retry.backoff.NoBackOffPolicy;
 import org.springframework.retry.policy.MaxAttemptsRetryPolicy;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.shaded.org.awaitility.Awaitility;
 
 import java.time.Duration;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -86,9 +93,14 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import static ca.uhn.fhir.batch2.config.BaseBatch2Config.CHANNEL_NAME;
@@ -101,6 +113,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 
 
@@ -176,11 +190,14 @@ public class Batch2CoordinatorIT extends BaseJpaR4Test {
 	@Autowired
 	private LinkedBlockingChannelFactory myChannelFactory;
 
-	@SpyBean
+	@MockitoSpyBean
 	private IJobPersistence myJobPersistence;
 
 	@Autowired
 	private WorkChannelMessageListener myWorkChannelMessageListener;
+
+	@Autowired
+	private IChannelConsumer<JobWorkNotification> myWorkChannelConsumer;
 
 	@Autowired
 	private RetryPolicyProvider myRetryPolicyProvider;
@@ -221,6 +238,60 @@ public class Batch2CoordinatorIT extends BaseJpaR4Test {
 	@AfterEach
 	public void after() {
 		myWorkChannel.clearInterceptorsForUnitTest();
+	}
+
+	@Test
+	public void startInstance_hookOverridesJobDefinitionIdAndParameters_overriddenJobRunsToCompletion() throws InterruptedException {
+		// setup - two registered job definitions: the one the caller requests (which must
+		// never run), and the one the hook swaps in
+		String requestedJobId = getMethodNameForJobId();
+		String overrideJobId = requestedJobId + "-override";
+
+		IJobStepWorker<TestJobParameters, VoidModel, FirstStepOutput> requestedJobFirstStep = (step, sink) -> {
+			fail("The requested job definition must not run when a hook overrides it");
+			return RunOutcome.SUCCESS;
+		};
+		myJobDefinitionRegistry.addJobDefinition(
+			buildGatedJobDefinition(requestedJobId, requestedJobFirstStep, (step, sink) -> fail()));
+
+		AtomicReference<String> param1SeenByWorker = new AtomicReference<>();
+		IJobStepWorker<TestJobParameters, VoidModel, FirstStepOutput> overrideJobFirstStep = (step, sink) -> {
+			param1SeenByWorker.set(step.getParameters().getParam1());
+			return callLatch(myFirstStepLatch, step);
+		};
+		myJobDefinitionRegistry.addJobDefinition(
+			buildGatedJobDefinition(overrideJobId, overrideJobFirstStep, (step, sink) -> fail()));
+
+		// the pointcut fires for every batch2 job start, so a real interceptor must
+		// filter before acting - model that here
+		IAnonymousInterceptor hook = (pointcut, params) -> {
+			JobInstanceStartRequest startRequest = params.get(JobInstanceStartRequest.class);
+			if (!requestedJobId.equals(startRequest.getJobDefinitionId())) {
+				return;
+			}
+			startRequest.setJobDefinitionId(overrideJobId);
+			TestJobParameters parameters = startRequest.getParameters(TestJobParameters.class);
+			parameters.setParam1("set-by-hook");
+			startRequest.setParameters(parameters);
+		};
+		myInterceptorRegistry.registerAnonymousInterceptor(Pointcut.STORAGE_PRECREATE_BATCH_JOB_INSTANCE, hook);
+		try {
+			// test
+			JobInstanceStartRequest request = buildRequest(requestedJobId);
+			myFirstStepLatch.setExpectedCount(1);
+			Batch2JobStartResponse startResponse = myJobCoordinator.startInstance(new SystemRequestDetails(), request);
+			myBatch2JobHelper.runActiveJobMaintenancePass();
+			myFirstStepLatch.awaitExpected();
+			myBatch2JobHelper.awaitJobCompletion(startResponse.getInstanceId());
+
+			// verify - the persisted instance belongs to the override definition, and the
+			// parameter rewrite made by the hook reached the running worker
+			JobInstance instance = myJobCoordinator.getInstance(startResponse.getInstanceId());
+			assertEquals(overrideJobId, instance.getJobDefinitionId());
+			assertEquals("set-by-hook", param1SeenByWorker.get());
+		} finally {
+			myInterceptorRegistry.unregisterInterceptor(hook);
+		}
 	}
 
 	@Test
@@ -328,6 +399,111 @@ public class Batch2CoordinatorIT extends BaseJpaR4Test {
 	}
 
 	@Test
+	void redeliveredWorkNotification_whileOriginalWorkerStillRunning_doesNotBlockOriginalWorkerCompletion() throws Exception {
+		// ackTimeout is how long the broker waits on a consumer before handing its message to another consumer.
+		// This test uses the in-memory channel: nothing redelivers or times out
+		// on its own. ackTimeout only sets what the listener uses when it receives a chunk already IN_PROGRESS:
+		// a heartbeat within 2 x ackTimeout is redelivery, and a redelivered chunk is delayed by a third of ackTimeout.
+		// That delay is the time limit for the first worker to complete the chunk. A redelivery that held the chunk's
+		// row lock while being delayed would still hold it when the first worker tries to complete the chunk.
+		Duration ackTimeout = Duration.ofSeconds(6);
+		Duration redeliveryDelay = ackTimeout.dividedBy(3);
+		myWorkChannelMessageListener.setAckTimeout(ackTimeout);
+		String jobId = getMethodNameForJobId();
+
+		// Setup - a two-step job whose first step blocks on its first call until the test releases it. This keeps
+		// the first worker busy with the chunk while the test redelivers its message.
+		CountDownLatch firstStepStarted = new CountDownLatch(1);
+		CountDownLatch releaseFirstStep = new CountDownLatch(1);
+		AtomicInteger firstStepCalls = new AtomicInteger();
+
+		IJobStepWorker<TestJobParameters, VoidModel, FirstStepOutput> firstStep = (step, sink) -> {
+			if (firstStepCalls.incrementAndGet() == 1) {
+				firstStepStarted.countDown();
+				try {
+					assertTrue(releaseFirstStep.await(12, TimeUnit.SECONDS));
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+					throw new RuntimeException(e);
+				}
+			}
+			return RunOutcome.SUCCESS;
+		};
+
+		IJobStepWorker<TestJobParameters, FirstStepOutput, VoidModel> lastStep = (step, sink) -> RunOutcome.SUCCESS;
+		JobDefinition<? extends IModelJson> jobDefinition = buildGatedJobDefinition(jobId, firstStep, lastStep);
+		myJobDefinitionRegistry.addJobDefinition(jobDefinition);
+
+		ExecutorService executor = Executors.newSingleThreadExecutor();
+		Future<?> redeliveryFuture = null;
+		String instanceId = null;
+		try {
+			// Setup - the first worker picks up the first-step chunk and blocks in the step: the chunk is IN_PROGRESS
+			instanceId = myJobCoordinator.startInstance(new SystemRequestDetails(), buildRequest(jobId)).getInstanceId();
+			myBatch2JobHelper.forceRunActiveJobMaintenancePass();
+			assertTrue(firstStepStarted.await(6, TimeUnit.SECONDS));
+
+			// The heartbeat service runs on its own schedule. The test writes the chunk's heartbeat by hand to make
+			// sure the redelivery sees a recent one, as it would while the first worker is alive.
+			String startedInstanceId = instanceId; // effectively final copy for the lambda
+			String chunkId = runInTransaction(() -> myWorkChunkRepository.fetchChunksForStep(startedInstanceId, FIRST_STEP_ID).findFirst().orElseThrow().getId());
+			runInTransaction(() -> myWorkChunkRepository.updateWorkChunkHeartbeat(chunkId, new Date()));
+
+			// The first worker completes the chunk only after the redelivery has dequeued it, ie. while the
+			// redelivery's transaction read the chunk and determines that it needs to sleep to allow work completion
+			// by another worker.
+			CountDownLatch redeliveryDequeued = new CountDownLatch(1);
+			doAnswer(invocation -> {
+				Object retVal = invocation.callRealMethod();
+				redeliveryDequeued.countDown();
+				return retVal;
+			}).when(myJobPersistence).onWorkChunkDequeue(chunkId);
+
+			// Setup - the same work notification the first worker received, as a broker would redeliver it to another
+			// consumer (eg. after the ack timeout of the first consumer expires).
+			JobWorkNotification notification = new JobWorkNotification();
+			notification.setInstanceId(instanceId);
+			notification.setJobDefinitionId(jobId);
+			notification.setJobDefinitionVersion(TEST_JOB_VERSION);
+			notification.setTargetStepId(FIRST_STEP_ID);
+			notification.setChunkId(chunkId);
+			JobWorkNotificationJsonMessage msg = new JobWorkNotificationJsonMessage();
+			msg.setPayload(notification);
+			HapiMessageHeaders headers = new HapiMessageHeaders();
+			headers.setRetryCount(0);
+			msg.setHeaders(headers);
+
+			// Execute - the redelivery runs on a second thread, standing in for the second consumer. Once it has
+			// dequeued the chunk, the first worker is released and completes the chunk.
+			redeliveryFuture = executor.submit(() -> myWorkChannelMessageListener.handleMessage(msg));
+			assertTrue(redeliveryDequeued.await(6, TimeUnit.SECONDS));
+			releaseFirstStep.countDown();
+
+			// Verify - the first worker completes the chunk and the job before the redelivery's delay ends. If the
+			// redelivery held the row lock while being delayed, the chunk completion would wait on the lock and the job
+			// would stay IN_PROGRESS past the time limit. When the lock is not held, the job completes in milliseconds.
+			// The first step produces no output: the worker marks the job COMPLETED right after the chunk, and the
+			// ended job maintenance pass can delete the chunk at any time after that. The job instance outlives the
+			// chunk: this check reads the instance.
+			await().atMost(redeliveryDelay).until(() -> myJobCoordinator.getInstance(startedInstanceId).getStatus(), status -> status == StatusEnum.COMPLETED);
+		} finally {
+			// Cleanup - release the first step in case the test failed before doing so, and let the redelivery
+			// thread finish. It ends with DelayChunkException, which is expected and ignored here. Then cancel the
+			// job and restore the listener's ack timeout for the other tests.
+			releaseFirstStep.countDown();
+			if (redeliveryFuture != null) {
+				Future<?> submittedRedelivery = redeliveryFuture; // effectively final copy for the lambda
+				catchThrowable(() -> submittedRedelivery.get(2 * ackTimeout.toSeconds(), TimeUnit.SECONDS));
+			}
+			executor.shutdownNow();
+			if (instanceId != null) {
+				myJobCoordinator.cancelInstance(instanceId);
+			}
+			myWorkChannelMessageListener.setAckTimeout(myWorkChannelConsumer.getAckTimeout());
+		}
+	}
+
+	@Test
 	public void fetchAllJobInstances_withValidInput_returnsPage() {
 		int maxJobsToSave = 10;
 
@@ -415,6 +591,47 @@ public class Batch2CoordinatorIT extends BaseJpaR4Test {
 		myFirstStepLatch.awaitExpected();
 
 		myBatch2JobHelper.awaitJobCompletion(startResponse.getInstanceId());
+	}
+
+	@Test
+	void startInstanceInCurrentTransaction_transactionRollsBack_leavesNoJob() {
+		String jobId = getMethodNameForJobId();
+		myJobDefinitionRegistry.addJobDefinition(buildGatedJobDefinition(jobId, (step, sink) -> fail(), (step, sink) -> fail()));
+		JobInstanceStartRequest request = buildRequest(jobId);
+
+		String instanceId = new TransactionTemplate(myTxManager).execute(tx -> {
+			Batch2JobStartResponse response = myJobCoordinator.startInstanceInCurrentTransaction(new SystemRequestDetails(), request);
+			tx.setRollbackOnly();
+			return response.getInstanceId();
+		});
+
+		assertThat(instanceId).isNotBlank();
+		assertThat(myJobCoordinator.getJobInstancesByJobDefinitionId(jobId, 10, 0)).isEmpty();
+		runInTransaction(() -> assertThat(myWorkChunkRepository.findAll())
+			.noneMatch(chunk -> jobId.equals(chunk.getJobDefinitionId())));
+	}
+
+	@Test
+	void startInstanceInCurrentTransaction_transactionCommits_jobIsHiddenUntilCommitThenRuns() throws InterruptedException {
+		IJobStepWorker<TestJobParameters, VoidModel, FirstStepOutput> firstStep = (step, sink) -> callLatch(myFirstStepLatch, step);
+		String jobId = getMethodNameForJobId();
+		myJobDefinitionRegistry.addJobDefinition(buildGatedJobDefinition(jobId, firstStep, (step, sink) -> fail()));
+		JobInstanceStartRequest request = buildRequest(jobId);
+
+		myFirstStepLatch.setExpectedCount(1);
+		String instanceId = new TransactionTemplate(myTxManager).execute(tx -> {
+			Batch2JobStartResponse response = myJobCoordinator.startInstanceInCurrentTransaction(new SystemRequestDetails(), request);
+			// read through a separate transaction, as another node or the maintenance pass would
+			assertThat(myJobCoordinator.getJobInstancesByJobDefinitionId(jobId, 10, 0)).isEmpty();
+			return response.getInstanceId();
+		});
+
+		assertThat(myJobCoordinator.getJobInstancesByJobDefinitionId(jobId, 10, 0))
+			.extracting(JobInstance::getInstanceId)
+			.containsExactly(instanceId);
+		myBatch2JobHelper.runActiveJobMaintenancePass();
+		myFirstStepLatch.awaitExpected();
+		myBatch2JobHelper.awaitJobCompletion(instanceId);
 	}
 
 	@Test
@@ -532,6 +749,107 @@ public class Batch2CoordinatorIT extends BaseJpaR4Test {
 		} finally {
 			myWorkChannel.unsubscribe(handler);
 			myBatch2JobHelper.enableMaintenanceRunner(true);
+		}
+	}
+
+	@Test
+	public void reductionStep_withInterruptedExecution_restarts() {
+		// setup
+		// we'll manually run this to simulate shutdown/restart/redelivery
+		myBatch2JobHelper.enableMaintenanceRunner(false);
+		String jobId = getMethodNameForJobId();
+		int totalChunks = 3;
+
+		AtomicInteger counter = new AtomicInteger();
+		AtomicBoolean reductionComplete = new AtomicBoolean();
+
+		buildAndDefine3StepReductionJob(jobId, new IReductionStepHandler() {
+			@Override
+			public void firstStep(StepExecutionDetails<TestJobParameters, VoidModel> theStep, IJobDataSink<FirstStepOutput> theDataSink) {
+				for (int i = 0; i < totalChunks; i++) {
+					theDataSink.accept(new FirstStepOutput().setValue(i + ""));
+				}
+			}
+
+			@Override
+			public void secondStep(StepExecutionDetails<TestJobParameters, FirstStepOutput> theStep, IJobDataSink<SecondStepOutput> theDataSink) {
+				SecondStepOutput output = new SecondStepOutput();
+				output.setValue(theStep.getData().getValue());
+				theDataSink.accept(output);
+			}
+
+			@Override
+			public void reductionStepConsume(ChunkExecutionDetails<TestJobParameters, SecondStepOutput> theChunkDetails, IJobDataSink<ReductionStepOutput> theDataSink) {
+				counter.getAndIncrement();
+			}
+
+			@Override
+			public void reductionStepRun(StepExecutionDetails<TestJobParameters, SecondStepOutput> theStepExecutionDetails, IJobDataSink<ReductionStepOutput> theDataSink) {
+				theDataSink.accept(new ReductionStepOutput(new ArrayList<>()));
+				reductionComplete.set(true);
+			}
+		});
+
+
+		AtomicReference<Message<?>> gate = new AtomicReference<>();
+		ChannelInterceptor dropReduction = new ChannelInterceptor() {
+			@Override
+			public Message<?> preSend(Message<?> message, MessageChannel channel) {
+				JobWorkNotification notification = (JobWorkNotification) message.getPayload();
+				if (notification.getTargetStepId().equals(LAST_STEP_ID) && gate.get() == null) {
+					gate.set(message);
+					ourLog.info("Swallowing reduction step notification for job instance {}", notification.getInstanceId());
+					// return null means not sent to other channels
+					return null;
+				}
+				return message;
+			}
+		};
+		try {
+			myWorkChannel.addInterceptor(dropReduction);
+
+			Batch2JobStartResponse request = myJobCoordinator.startInstance(new SystemRequestDetails(),
+				buildRequest(jobId));
+
+			// wait for our swallowed message
+			// (ie, this means our job is down)
+			await()
+				.atMost(Duration.of(10, ChronoUnit.SECONDS))
+				.until(() -> {
+					// we have to force it because we deactivated it on purpose
+					myBatch2JobHelper.forceRunActiveJobMaintenancePass();
+					return gate.get() != null;
+				});
+
+			// we should still be in FINALIZE status
+			BatchInstanceStatusDTO status = myJobPersistence.fetchBatchInstanceStatus(request.getInstanceId());
+			assertEquals(StatusEnum.IN_PROGRESS, status.status());
+
+			/*
+			 * Simulate the redelivery;
+			 * Kafka, Pulsar, ActiveMQ will all redeliver.
+			 * But these tests use a LinkedBlockingChannel,
+			 * which has no 'redelivery' mechanism, so we'll do it
+			 * manually
+			 */
+			assertNotNull(gate.get());
+			myWorkChannel.send(gate.get());
+
+			// now wait until it actually completes
+			// (this also continues to force run the maintenance pass and
+			// redeliver the message
+			myBatch2JobHelper.awaitJobCompletion(request.getInstanceId());
+
+			// verify it completed fine
+			status = myJobPersistence.fetchBatchInstanceStatus(request.getInstanceId());
+			assertEquals(StatusEnum.COMPLETED, status.status());
+
+			// verify it consumed the correct number
+			assertEquals(totalChunks, counter.get());
+			assertTrue(reductionComplete.get());
+		} finally {
+			myBatch2JobHelper.enableMaintenanceRunner(true);
+			myWorkChannel.removeInterceptor(dropReduction);
 		}
 	}
 
@@ -1240,7 +1558,19 @@ public class Batch2CoordinatorIT extends BaseJpaR4Test {
 	}
 
 	static class TestJobParameters implements IModelJson {
+
+		@JsonProperty("param1")
+		private String myParam1;
+
 		TestJobParameters() {
+		}
+
+		public String getParam1() {
+			return myParam1;
+		}
+
+		public void setParam1(String theParam1) {
+			myParam1 = theParam1;
 		}
 	}
 

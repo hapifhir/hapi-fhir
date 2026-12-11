@@ -1,9 +1,59 @@
 package ca.uhn.fhir.jpa.term;
 
+import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
+import ca.uhn.fhir.jpa.api.dao.IFhirResourceDao;
+import ca.uhn.fhir.jpa.config.HibernatePropertiesProvider;
+import ca.uhn.fhir.jpa.dao.IFulltextSearchSvc;
+import ca.uhn.fhir.jpa.dao.IJpaStorageResourceParser;
+import ca.uhn.fhir.jpa.dao.data.ITermValueSetDao;
+import ca.uhn.fhir.jpa.entity.TermConcept;
+import ca.uhn.fhir.jpa.model.entity.ResourceTable;
+import ca.uhn.fhir.jpa.term.api.ITermDeferredStorageSvc;
+import ca.uhn.fhir.jpa.term.api.ITermReadSvc;
+import com.google.common.collect.Lists;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.NonUniqueResultException;
+import net.ttddyy.dsproxy.support.ProxyDataSource;
+import org.apache.commons.dbcp2.BasicDataSource;
+import org.hibernate.search.mapper.orm.massindexing.MassIndexer;
+import org.hibernate.search.mapper.orm.session.SearchSession;
+import org.hl7.fhir.instance.model.api.IBaseResource;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Answers;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.Spy;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.Pageable;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import javax.sql.DataSource;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Optional;
+
+import static ca.uhn.fhir.jpa.term.TermReadSvcImpl.DEFAULT_MASS_INDEXER_OBJECT_LOADING_THREADS;
+import static ca.uhn.fhir.jpa.term.TermReadSvcImpl.MAX_MASS_INDEXER_OBJECT_LOADING_THREADS;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isA;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
 /*-
  * #%L
  * HAPI FHIR JPA Server
@@ -24,58 +74,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
  * #L%
  */
 
-import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
-import ca.uhn.fhir.jpa.api.dao.IFhirResourceDao;
-import ca.uhn.fhir.jpa.config.HibernatePropertiesProvider;
-import ca.uhn.fhir.jpa.dao.IFulltextSearchSvc;
-import ca.uhn.fhir.jpa.dao.IJpaStorageResourceParser;
-import ca.uhn.fhir.jpa.dao.data.ITermValueSetDao;
-import ca.uhn.fhir.jpa.entity.TermConcept;
-import ca.uhn.fhir.jpa.model.entity.ResourceTable;
-import ca.uhn.fhir.jpa.term.api.ITermDeferredStorageSvc;
-import ca.uhn.fhir.jpa.term.api.ITermReadSvc;
-import com.google.common.collect.Lists;
-import net.ttddyy.dsproxy.support.ProxyDataSource;
-import org.apache.commons.dbcp2.BasicDataSource;
-import org.hibernate.search.mapper.orm.massindexing.MassIndexer;
-import org.hibernate.search.mapper.orm.session.SearchSession;
-import org.hl7.fhir.instance.model.api.IBaseResource;
-import org.hl7.fhir.r4.model.CodeSystem;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Nested;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.Answers;
-import org.mockito.InjectMocks;
-import org.mockito.Mock;
-import org.mockito.Spy;
-import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.data.domain.Pageable;
-import org.springframework.test.util.ReflectionTestUtils;
-
-import jakarta.persistence.EntityManager;
-import jakarta.persistence.NonUniqueResultException;
-import javax.sql.DataSource;
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.List;
-import java.util.Optional;
-
-import static ca.uhn.fhir.jpa.term.TermReadSvcImpl.DEFAULT_MASS_INDEXER_OBJECT_LOADING_THREADS;
-import static ca.uhn.fhir.jpa.term.TermReadSvcImpl.MAX_MASS_INDEXER_OBJECT_LOADING_THREADS;
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isA;
-import static org.mockito.Mockito.doReturn;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.spy;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
-
 @ExtendWith(MockitoExtension.class)
 class ITermReadSvcTest {
 
@@ -86,7 +84,7 @@ class ITermReadSvcTest {
 	@Mock
 	private DaoRegistry myDaoRegistry;
 	@Mock
-	private IFhirResourceDao<CodeSystem> myFhirResourceDao;
+	private IFhirResourceDao myFhirResourceDao;
 	@Mock
 	private IJpaStorageResourceParser myJpaStorageResourceParser;
 
@@ -117,88 +115,6 @@ class ITermReadSvcTest {
 			verify(myTermValueSetDao, never()).findTermValueSetByForcedId(valueSetId);
 			verify(myTermValueSetDao, times(1)).findTermValueSetByUrl(isA(Pageable.class), anyString());
 		}
-	}
-
-
-	@Nested
-	public class GetValueSetId {
-
-		@Test
-		void doesntStartWithGenericVSReturnsEmpty() {
-			Optional<String> vsIdOpt = TermReadSvcUtil.getValueSetId("http://boing.org");
-			assertFalse(vsIdOpt.isPresent());
-		}
-
-		@Test
-		void doesntStartWithGenericVSPlusSlashReturnsEmpty() {
-			Optional<String> vsIdOpt = TermReadSvcUtil.getValueSetId("http://loinc.org/vs-no-slash-after-vs");
-			assertFalse(vsIdOpt.isPresent());
-		}
-
-		@Test
-		void blankVsIdReturnsEmpty() {
-			Optional<String> vsIdOpt = TermReadSvcUtil.getValueSetId("http://loinc.org");
-			assertFalse(vsIdOpt.isPresent());
-		}
-
-		@Test
-		void startsWithGenericPlusSlashPlusIdReturnsValid() {
-			Optional<String> vsIdOpt = TermReadSvcUtil.getValueSetId("http://loinc.org/vs/some-vs-id");
-			assertThat(vsIdOpt).isPresent();
-		}
-
-	}
-
-
-	@Nested
-	public class IsLoincUnversionedCodeSystem {
-
-		@Test
-		void doesntContainLoincReturnsFalse() {
-			boolean ret = TermReadSvcUtil.isLoincUnversionedCodeSystem("http://boing.org");
-			assertFalse(ret);
-		}
-
-		@Test
-		void hasVersionReturnsFalse() {
-			boolean ret = TermReadSvcUtil.isLoincUnversionedCodeSystem("http://boing.org|v2.68");
-			assertFalse(ret);
-		}
-
-		@Test
-		void containsLoincAndNoVersionReturnsTrue() {
-			boolean ret = TermReadSvcUtil.isLoincUnversionedCodeSystem("http://anything-plus-loinc.org");
-			assertTrue(ret);
-		}
-	}
-
-	@Nested
-	public class IsLoincUnversionedValueSet {
-
-		@Test
-		void notLoincReturnsFalse() {
-			boolean ret = TermReadSvcUtil.isLoincUnversionedValueSet("http://anything-but-loin-c.org");
-			assertFalse(ret);
-		}
-
-		@Test
-		void isLoincAndHasVersionReturnsFalse() {
-			boolean ret = TermReadSvcUtil.isLoincUnversionedValueSet("http://loinc.org|v2.67");
-			assertFalse(ret);
-		}
-
-		@Test
-		void isLoincNoVersionButEqualsLoincAllReturnsTrue() {
-			boolean ret = TermReadSvcUtil.isLoincUnversionedValueSet("http://loinc.org/vs");
-			assertTrue(ret);
-		}
-
-		@Test
-		void isLoincNoVersionStartsWithGenericValueSetPlusSlashPlusIdReturnsTrue() {
-			boolean ret = TermReadSvcUtil.isLoincUnversionedValueSet("http://loinc.org/vs/vs-id");
-			assertTrue(ret);
-		}
-
 	}
 
 

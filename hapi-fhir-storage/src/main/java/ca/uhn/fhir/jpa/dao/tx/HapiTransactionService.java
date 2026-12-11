@@ -53,11 +53,9 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.support.TransactionCallback;
-import org.springframework.transaction.support.TransactionCallbackWithoutResult;
 import org.springframework.transaction.support.TransactionOperations;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -157,11 +155,9 @@ public class HapiTransactionService implements IHapiTransactionService {
 			@Nonnull Propagation thePropagation,
 			@Nonnull Isolation theIsolation,
 			@Nonnull Runnable theCallback) {
-		TransactionCallbackWithoutResult callback = new TransactionCallbackWithoutResult() {
-			@Override
-			protected void doInTransactionWithoutResult(@Nonnull TransactionStatus status) {
-				theCallback.run();
-			}
+		TransactionCallback<Void> callback = theStatus -> {
+			theCallback.run();
+			return null;
 		};
 		execute(theRequestDetails, theTransactionDetails, callback, null, thePropagation, theIsolation);
 	}
@@ -304,20 +300,33 @@ public class HapiTransactionService implements IHapiTransactionService {
 				ourExistingTransaction.set(previousExistingTransaction);
 			}
 		} finally {
-			ourRequestPartitionThreadLocal.set(previousRequestPartitionId);
+			// only undo what we set above: a call without a partition must leave the caller's partition in place
+			if (requestPartitionId != null) {
+				ourRequestPartitionThreadLocal.set(previousRequestPartitionId);
+			}
 		}
 	}
 
-	protected boolean isRequiresNewTransactionWhenChangingPartitions() {
+	@Override
+	public boolean isRequiresNewTransactionWhenChangingPartitions() {
 		return myTransactionPropagationWhenChangingPartitions == Propagation.REQUIRES_NEW;
 	}
 
+	/**
+	 * A transaction opened for all partitions with no explicit partition id list is partition-unscoped,
+	 * so it can host work for any single partition; the reverse does not hold, so only the transaction
+	 * side is checked for all partitions. All-partitions with an explicit id list (e.g. all partitions
+	 * on a given shard) is a bounded scope, not an unscoped host, so it falls through to the equality
+	 * check. Implementations that map partitions to separate databases override this method with
+	 * stricter shard-based rules.
+	 */
 	@Override
 	public boolean isCompatiblePartition(
-			RequestPartitionId theRequestPartitionId, RequestPartitionId theOtherRequestPartitionId) {
+			RequestPartitionId theTransactionPartitionId, RequestPartitionId theCandidatePartitionId) {
 		return !myPartitionSettings.isPartitioningEnabled()
 				|| !isRequiresNewTransactionWhenChangingPartitions()
-				|| Objects.equals(theRequestPartitionId, theOtherRequestPartitionId);
+				|| Objects.equals(theTransactionPartitionId, theCandidatePartitionId)
+				|| (theTransactionPartitionId != null && theTransactionPartitionId.isUnboundedAllPartitions());
 	}
 
 	@Nullable
@@ -331,14 +340,19 @@ public class HapiTransactionService implements IHapiTransactionService {
 		return doExecuteInTransaction(theExecutionBuilder, theCallback, requestPartitionId, previousRequestPartitionId);
 	}
 
-	private boolean isThrowableOrItsSubclassPresent(Throwable theThrowable, Class<? extends Throwable> theClass) {
+	private static boolean isThrowableOrItsSubclassPresent(
+			Throwable theThrowable, Class<? extends Throwable> theClass) {
 		return ExceptionUtils.indexOfType(theThrowable, theClass) != -1;
 	}
 
-	private boolean isThrowablePresent(Throwable theThrowable, Class<? extends Throwable> theClass) {
+	private static boolean isThrowablePresent(Throwable theThrowable, Class<? extends Throwable> theClass) {
 		return ExceptionUtils.indexOfThrowable(theThrowable, theClass) != -1;
 	}
 
+	/**
+	 * Is the given failure one that a transaction may be retried for, such as a version conflict, a
+	 * constraint violation caused by a concurrent insert, or a pessimistic lock failure?
+	 */
 	private boolean isRetriable(Throwable theThrowable) {
 		return isThrowablePresent(theThrowable, ResourceVersionConflictException.class)
 				|| isThrowablePresent(theThrowable, DataIntegrityViolationException.class)
@@ -371,7 +385,11 @@ public class HapiTransactionService implements IHapiTransactionService {
 					int maxRetries = 0;
 					boolean exceptionIsRetriable = isRetriable(e);
 					if (exceptionIsRetriable) {
-						maxRetries = calculateMaxRetries(theExecutionBuilder.myRequestDetails, e);
+						if (theExecutionBuilder.myMaxRetries != null) {
+							maxRetries = theExecutionBuilder.myMaxRetries;
+						} else {
+							maxRetries = calculateMaxRetries(theExecutionBuilder.myRequestDetails, e);
+						}
 						retriesRemaining = maxRetries - i;
 					}
 
@@ -515,6 +533,7 @@ public class HapiTransactionService implements IHapiTransactionService {
 		private TransactionDetails myTransactionDetails;
 		private Runnable myOnRollback;
 		protected RequestPartitionId myRequestPartitionId;
+		private Integer myMaxRetries;
 
 		protected ExecutionBuilder(RequestDetails theRequestDetails) {
 			myRequestDetails = theRequestDetails;
@@ -545,6 +564,12 @@ public class HapiTransactionService implements IHapiTransactionService {
 		public ExecutionBuilder withRequestPartitionId(RequestPartitionId theRequestPartitionId) {
 			assert myRequestPartitionId == null;
 			myRequestPartitionId = theRequestPartitionId;
+			return this;
+		}
+
+		@Override
+		public IExecutionBuilder withMaxRetries(int theMaxRetries) {
+			myMaxRetries = theMaxRetries;
 			return this;
 		}
 

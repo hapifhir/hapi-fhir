@@ -16,13 +16,8 @@ import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceGoneException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceVersionConflictException;
-import ca.uhn.fhir.test.utilities.HttpClientExtension;
+import ca.uhn.fhir.rest.server.exceptions.UnprocessableEntityException;
 import jakarta.annotation.Nonnull;
-import org.apache.commons.io.IOUtils;
-import org.apache.http.client.methods.CloseableHttpResponse;
-import org.apache.http.client.methods.HttpPost;
-import org.apache.http.entity.StringEntity;
-import org.apache.http.impl.client.CloseableHttpClient;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.CodeableConcept;
@@ -41,11 +36,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 
-import static java.lang.String.format;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchException;
 
@@ -101,7 +93,7 @@ public abstract class AbstractGenericUndoMergeR4Test<T extends IBaseResource> ex
 		// verify that Provenance resources were saved with versioned target references
 		myFhirContext.getParserOptions().setDontStripVersionsFromReferencesAtPaths("Provenance.target");
 
-		myHelper = new MergeOperationTestHelper(myClient, myBatch2JobHelper, myFhirContext, myLinkServiceFactory, myDaoRegistry);
+		myHelper = new MergeOperationTestHelper(myClient, myBatch2JobHelper, myFhirContext, myLinkServiceFactory);
 	}
 
 
@@ -418,24 +410,30 @@ public abstract class AbstractGenericUndoMergeR4Test<T extends IBaseResource> ex
 	}
 
 	@Test
-	void testUndoMerge_NonParameterRequestBody_Returns400BadRequest() throws IOException {
-		HttpClientExtension clientExtension = new HttpClientExtension();
-		clientExtension.initialize();
-		try (CloseableHttpClient client = clientExtension.getClient()) {
-			HttpPost post = new HttpPost(myServer.getBaseUrl() + "/" + getResourceTypeName() + "/$hapi.fhir.undo-merge");
-			post.addHeader("Content-Type", "application/fhir+json");
-			// Send OperationOutcome (not Parameters) to trigger validation error
-			post.setEntity(new StringEntity(myFhirContext.newJsonParser().encodeResourceToString(new OperationOutcome()), StandardCharsets.UTF_8));
-			try (CloseableHttpResponse response = client.execute(post)) {
-				assertThat(response.getStatusLine().getStatusCode()).isEqualTo(400);
-				String responseContent = IOUtils.toString(response.getEntity().getContent(), StandardCharsets.UTF_8);
-				assertThat(responseContent).contains("There are no source resource parameters provided");
-				assertThat(responseContent).contains("There are no target resource parameters provided");
-			}
-		}
+	void testUndoMerge_NonParameterRequestBody_Returns400BadRequest() {
+		// Send OperationOutcome (not Parameters) to trigger validation error
+		myServer.fhirRequest("/" + getResourceTypeName() + "/$hapi.fhir.undo-merge")
+			.post(new OperationOutcome())
+			.assertStatus(400)
+			.assertBodyContains(
+				"There are no source resource parameters provided",
+				"There are no target resource parameters provided");
 	}
 
 
+
+	@Test
+	void testUndoMerge_TargetResourceNotFound_422UnprocessableEntity() {
+		Parameters params = new Parameters();
+		params.addParameter().setName("source-resource").setValue(new Reference(getResourceTypeName() + "/123"));
+		params.addParameter().setName("target-resource").setValue(new Reference(getResourceTypeName() + "/no-such-target"));
+
+		callUndoWithParamsAndAssertException(params,
+			UnprocessableEntityException.class,
+			422,
+			"Resource not found for the reference specified in 'target-resource' parameter"
+		);
+	}
 
 	@Test
 	void testUndoMerge_BothSrcParametersProvided_400BadRequest() {
@@ -531,16 +529,7 @@ public abstract class AbstractGenericUndoMergeR4Test<T extends IBaseResource> ex
 	}
 
 	protected void validateSuccessOutcome(Parameters theOutParams, int theExpectedResourceCount) {
-		// Assert outcome
-		OperationOutcome outcome = (OperationOutcome) theOutParams.getParameter("outcome").getResource();
-		assertThat(outcome.getIssue())
-			.hasSize(1)
-			.element(0)
-			.satisfies(issue -> {
-				assertThat(issue.getSeverity()).isEqualTo(OperationOutcome.IssueSeverity.INFORMATION);
-				String detailsTxt = issue.getDetails().getText();
-				assertThat(detailsTxt).matches(format("Successfully restored %d resources to their previous versions based on the Provenance resource: Provenance/[0-9]+/_history/1", theExpectedResourceCount));
-			});
+		myHelper.validateUndoMergeSuccessOutcome(theOutParams, theExpectedResourceCount);
 	}
 
 }

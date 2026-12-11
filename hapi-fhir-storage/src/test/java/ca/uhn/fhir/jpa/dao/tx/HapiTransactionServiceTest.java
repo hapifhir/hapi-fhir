@@ -1,6 +1,5 @@
 package ca.uhn.fhir.jpa.dao.tx;
 
-import ca.uhn.fhir.interceptor.api.HookParams;
 import ca.uhn.fhir.interceptor.api.IInterceptorBroadcaster;
 import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
@@ -35,6 +34,7 @@ import java.sql.SQLException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -43,7 +43,6 @@ import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -194,9 +193,22 @@ class HapiTransactionServiceTest {
 			.sleepAtLeast(anyLong(), anyBoolean());
 	}
 
-	/**
-	 * When are two RequestPartitionIds compatible, under different config?
-	 */
+	@Test
+	void testDoExecute_nestedCallWithoutPartition_keepsCallerPartitionAssociatedWithThread() {
+		RequestPartitionId callerPartition = RequestPartitionId.fromPartitionId(1);
+
+		RequestPartitionId partitionAfterNestedCall = myHapiTransactionService
+			.withSystemRequest()
+			.withRequestPartitionId(callerPartition)
+			.execute(() -> {
+				myHapiTransactionService.withSystemRequest().execute(() -> {});
+				return HapiTransactionService.getRequestPartitionAssociatedWithThread();
+			});
+
+		assertThat(partitionAfterNestedCall).isEqualTo(callerPartition);
+		assertThat(HapiTransactionService.getRequestPartitionAssociatedWithThread()).isNull();
+	}
+
 	@Nested
 	class PartitionCompatibility {
 		RequestPartitionId partition1 = RequestPartitionId.fromPartitionId(1);
@@ -238,6 +250,42 @@ class HapiTransactionServiceTest {
 			assertTrue(myHapiTransactionService.isCompatiblePartition(partition1, partition1));
 
 			assertFalse(myHapiTransactionService.isCompatiblePartition(partition1, partition2));
+		}
+
+		/**
+		 * A transaction opened for all partitions (with no explicit id list) is partition-unscoped and can host
+		 * work for any partition; the reverse does not hold.
+		 */
+		// Created by Claude Fable 5
+		@Test
+		void partitionedRequiresNew_allPartitionsTransactionHostsAnyPartition() {
+			// given
+			myPartitionSettings.setPartitioningEnabled(true);
+			myHapiTransactionService.setTransactionPropagationWhenChangingPartitions(Propagation.REQUIRES_NEW);
+
+			assertTrue(myHapiTransactionService.isCompatiblePartition(RequestPartitionId.allPartitions(), partition1));
+
+			assertFalse(myHapiTransactionService.isCompatiblePartition(partition1, RequestPartitionId.allPartitions()));
+		}
+
+		/**
+		 * All-partitions with an explicit id list (e.g. "all partitions on a given shard") is a bounded scope,
+		 * not an unscoped host: it is only compatible with its identical self.
+		 */
+		// Created by Claude Fable 5
+		@Test
+		void partitionedRequiresNew_allPartitionsWithIdsIsOnlyCompatibleWithSelf() {
+			// given
+			myPartitionSettings.setPartitioningEnabled(true);
+			myHapiTransactionService.setTransactionPropagationWhenChangingPartitions(Propagation.REQUIRES_NEW);
+			RequestPartitionId boundedAllPartitions = RequestPartitionId.allPartitionsWithPartitionIds(1, 2);
+
+			assertTrue(myHapiTransactionService.isCompatiblePartition(
+					boundedAllPartitions, RequestPartitionId.allPartitionsWithPartitionIds(1, 2)));
+
+			assertFalse(myHapiTransactionService.isCompatiblePartition(boundedAllPartitions, partition1));
+			assertFalse(myHapiTransactionService.isCompatiblePartition(boundedAllPartitions, partition2));
+			assertFalse(myHapiTransactionService.isCompatiblePartition(partition1, boundedAllPartitions));
 		}
 
 	}

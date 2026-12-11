@@ -6,8 +6,9 @@ import ca.uhn.hapi.fhir.cdshooks.api.json.CdsServiceJson;
 import ca.uhn.fhir.rest.api.server.cdshooks.CdsServiceRequestContextJson;
 import ca.uhn.fhir.rest.api.server.cdshooks.CdsServiceRequestJson;
 import ca.uhn.hapi.fhir.cdshooks.custom.extensions.model.ExampleExtension;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import ca.uhn.hapi.fhir.cdshooks.module.CdsHooksObjectMapperFactory;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.json.JsonMapper;
 import jakarta.annotation.Nonnull;
 import org.hl7.fhir.r4.model.Patient;
 import org.junit.jupiter.api.BeforeEach;
@@ -25,12 +26,13 @@ class CdsServiceRequestJsonDeserializerTest {
 	private static final String EXAMPLE_PROPERTY_KEY = "example-property";
 	private static final String HOOK_ID = "hook-id";
 	private final FhirContext myFhirContext = FhirContext.forR4();
-	private final ObjectMapper myObjectMapper = new ObjectMapper();
+	private final JsonMapper myJsonMapper =
+		(JsonMapper) new CdsHooksObjectMapperFactory(myFhirContext).newMapper();
 	private CdsServiceRequestJsonDeserializer myFixture;
 
 	@BeforeEach()
 	void setup() {
-		myFixture = new CdsServiceRequestJsonDeserializer(myFhirContext, myObjectMapper);
+		myFixture = new CdsServiceRequestJsonDeserializer(myFhirContext, myJsonMapper);
 	}
 
 	@Test
@@ -73,19 +75,20 @@ class CdsServiceRequestJsonDeserializerTest {
 	}
 
 	@Test
-	void deserialize_shouldThrow_whenCdsServiceRequestIncludesInvalidProperty() {
+	void deserialize_shouldThrow_whenCdsServiceRequestPropertyHasInvalidValue() {
 		// setup
 		final CdsServiceJson cdsServiceJson = withCdsServiceJsonIncludingExtensionClass();
 		final LinkedHashMap<String, Object> extension = withExtension();
 		final LinkedHashMap<String, Object> request = withRequest(extension);
-		request.put("invalid-key", "some-value");
+		request.put("fhirAuthorization", "not-an-object");
 		request.put("context", withContext());
 		// execute & validate
 		assertThatThrownBy(
 			() -> myFixture.deserialize(cdsServiceJson, request))
 			.isInstanceOf(InvalidRequestException.class)
 			.hasMessageContaining("HAPI-2551:")
-			.hasMessageContaining("Invalid CdsServiceRequest received.");
+			.hasMessageContaining("Invalid CdsServiceRequest received.")
+			.hasMessageContaining("fhirAuthorization");
 	}
 
 	@Test
@@ -118,6 +121,34 @@ class CdsServiceRequestJsonDeserializerTest {
 	}
 
 	@Test
+	void deserialize_shouldThrow_whenRequestHookDoesNotMatchServiceHook() {
+		// setup
+		final CdsServiceJson cdsServiceJson = withCdsServiceJsonIncludingExtensionClass();
+		final LinkedHashMap<String, Object> request = withRequest(withExtension());
+		request.put("hook", "appointment-book");
+		request.put("context", withContext());
+		// execute and validate
+		assertThatThrownBy(() -> myFixture.deserialize(cdsServiceJson, request))
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessageContaining("HAPI-3071:")
+			.hasMessageContaining("Invalid hook for the specified endpoint.");
+	}
+
+	@Test
+	void deserialize_shouldNotValidateHookMatch_whenServiceHookIsNotSet() {
+		// setup
+		final CdsServiceJson cdsServiceJson = new CdsServiceJson();
+		cdsServiceJson.setId(SERVICE_ID);
+		final LinkedHashMap<String, Object> request = withRequest(withExtension());
+		request.put("hook", "appointment-book");
+		request.put("context", withContext());
+		// execute
+		final CdsServiceRequestJson actual = myFixture.deserialize(cdsServiceJson, request);
+		// validate
+		assertThat(actual.getHook()).isEqualTo("appointment-book");
+	}
+
+	@Test
 	void deserialize_shouldThrow_whenContextNotFoundInRequest() {
 		// setup
 		final CdsServiceJson cdsServiceJson = withCdsServiceJsonIncludingExtensionClass();
@@ -146,7 +177,7 @@ class CdsServiceRequestJsonDeserializerTest {
 	}
 
 	@Test
-	void deserializeRequestContext_shouldDeserialize_whenContextIsValid() throws JsonProcessingException {
+	void deserializeRequestContext_shouldDeserialize_whenContextIsValid() throws JacksonException {
 		// setup
 		final String encounterId = "123";
 		final Patient patientContext = new Patient();

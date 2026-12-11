@@ -24,6 +24,7 @@ import ca.uhn.fhir.context.support.ConceptValidationOptions;
 import ca.uhn.fhir.context.support.DefaultProfileValidationSupport;
 import ca.uhn.fhir.context.support.IValidationSupport;
 import ca.uhn.fhir.context.support.LookupCodeRequest;
+import ca.uhn.fhir.context.support.ValidateCodeRequest;
 import ca.uhn.fhir.context.support.ValidationSupportContext;
 import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.interceptor.executor.InterceptorService;
@@ -31,6 +32,7 @@ import ca.uhn.fhir.parser.IParser;
 import ca.uhn.fhir.parser.StrictErrorHandler;
 import ca.uhn.fhir.rest.client.api.IGenericClient;
 import ca.uhn.fhir.rest.server.RestfulServer;
+import ca.uhn.fhir.rest.server.interceptor.validation.ValidationMessageConditionalReferencePostProcessingInterceptor;
 import ca.uhn.fhir.rest.server.interceptor.validation.ValidationMessageUnknownCodeSystemPostProcessingInterceptor;
 import ca.uhn.fhir.validation.FhirValidator;
 import ca.uhn.fhir.validation.IValidatorModule;
@@ -39,6 +41,7 @@ import ca.uhn.fhir.validation.SingleValidationMessage;
 import ca.uhn.fhir.validation.ValidationResult;
 import ca.uhn.fhir.validation.schematron.SchematronBaseValidator;
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import jakarta.servlet.ServletException;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.io.filefilter.WildcardFileFilter;
@@ -122,7 +125,7 @@ public class ValidatorExamples {
 		ctx.setParserErrorHandler(new StrictErrorHandler());
 
 		// This client will have strict parser validation enabled
-		IGenericClient client = ctx.newRestfulGenericClient("http://hapi.fhir.org/baseR4");
+		IGenericClient client = ctx.newRestfulGenericClient("https://hapi.fhir.org/baseR4");
 		// END SNIPPET: clientValidation
 
 	}
@@ -292,8 +295,10 @@ public class ValidatorExamples {
 
 			@Override
 			public boolean isCodeSystemSupported(
-					ValidationSupportContext theValidationSupportContext, String theSystem) {
-				// TODO: implement (or return null if your implementation does not support this function)
+					@Nonnull ValidationSupportContext theValidationSupportContext,
+					@Nullable String theSystem,
+					@Nullable String theVersion) {
+				// TODO: implement (or return false if your implementation does not support this function)
 				return false;
 			}
 
@@ -301,10 +306,7 @@ public class ValidatorExamples {
 			public CodeValidationResult validateCode(
 					@Nonnull ValidationSupportContext theValidationSupportContext,
 					@Nonnull ConceptValidationOptions theOptions,
-					String theCodeSystem,
-					String theCode,
-					String theDisplay,
-					String theValueSetUrl) {
+					@Nonnull ValidateCodeRequest theRequest) {
 				// TODO: implement (or return null if your implementation does not support this function)
 				return null;
 			}
@@ -401,7 +403,7 @@ public class ValidatorExamples {
 
 		// Create a module that uses a remote terminology service
 		RemoteTerminologyServiceValidationSupport remoteTermSvc = new RemoteTerminologyServiceValidationSupport(ctx);
-		remoteTermSvc.setBaseUrl("http://hapi.fhir.org/baseR4");
+		remoteTermSvc.setBaseUrl("https://hapi.fhir.org/baseR4");
 		supportChain.addValidationSupport(remoteTermSvc);
 
 		// Create a validator using the FhirInstanceValidator module. We can use this
@@ -489,5 +491,17 @@ public class ValidatorExamples {
 
 		myInterceptorService.registerInterceptor(unknownCodeSystemSeverityInterceptor);
 		// END SNIPPET: validationMessageUnknownCodeSystemPostProcessingInterceptor
+	}
+
+	@SuppressWarnings("unused")
+	private void validationMessageConditionalReferencePostProcessingInterceptor() {
+		// START SNIPPET: validationMessageConditionalReferencePostProcessingInterceptor
+		// Report conditional references outside a transaction as warnings rather than errors, for a
+		// server that resolves them on a plain create or update (inline match URL references)
+		ValidationMessageConditionalReferencePostProcessingInterceptor conditionalReferenceSeverityInterceptor =
+				new ValidationMessageConditionalReferencePostProcessingInterceptor();
+
+		myInterceptorService.registerInterceptor(conditionalReferenceSeverityInterceptor);
+		// END SNIPPET: validationMessageConditionalReferencePostProcessingInterceptor
 	}
 }

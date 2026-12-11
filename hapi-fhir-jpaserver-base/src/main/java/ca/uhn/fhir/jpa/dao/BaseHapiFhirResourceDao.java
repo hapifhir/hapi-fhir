@@ -29,12 +29,11 @@ import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.interceptor.api.HookParams;
 import ca.uhn.fhir.interceptor.api.IInterceptorBroadcaster;
 import ca.uhn.fhir.interceptor.api.Pointcut;
-import ca.uhn.fhir.interceptor.executor.InterceptorService;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
+import ca.uhn.fhir.jpa.api.dao.DaoRegistrationService;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.api.dao.IFhirResourceDao;
-import ca.uhn.fhir.jpa.api.dao.IFhirSystemDao;
 import ca.uhn.fhir.jpa.api.dao.ReindexOutcome;
 import ca.uhn.fhir.jpa.api.dao.ReindexParameters;
 import ca.uhn.fhir.jpa.api.model.DaoMethodOutcome;
@@ -48,7 +47,6 @@ import ca.uhn.fhir.jpa.api.svc.ResolveIdentityMode;
 import ca.uhn.fhir.jpa.dao.data.IResourceHistoryProvenanceDao;
 import ca.uhn.fhir.jpa.dao.tx.HapiTransactionService;
 import ca.uhn.fhir.jpa.delete.DeleteConflictUtil;
-import ca.uhn.fhir.jpa.interceptor.PatientCompartmentEnforcingInterceptor;
 import ca.uhn.fhir.jpa.model.cross.IBasePersistedResource;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.model.dao.JpaPidFk;
@@ -67,12 +65,10 @@ import ca.uhn.fhir.jpa.model.entity.TagTypeEnum;
 import ca.uhn.fhir.jpa.model.search.SearchRuntimeDetails;
 import ca.uhn.fhir.jpa.model.util.JpaConstants;
 import ca.uhn.fhir.jpa.partition.IRequestPartitionHelperSvc;
-import ca.uhn.fhir.jpa.search.PersistedJpaBundleProvider;
-import ca.uhn.fhir.jpa.search.PersistedJpaBundleProviderFactory;
+import ca.uhn.fhir.jpa.search.PersistedJpaHistoryBundleProviderFactory;
 import ca.uhn.fhir.jpa.search.ResourceSearchUrlSvc;
 import ca.uhn.fhir.jpa.search.builder.SearchBuilder;
 import ca.uhn.fhir.jpa.search.builder.StorageInterceptorHooksFacade;
-import ca.uhn.fhir.jpa.search.cache.SearchCacheStatusEnum;
 import ca.uhn.fhir.jpa.searchparam.MatchUrlService;
 import ca.uhn.fhir.jpa.searchparam.ResourceSearch;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
@@ -162,7 +158,6 @@ import org.springframework.data.domain.Slice;
 import org.springframework.data.domain.Sort;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -220,6 +215,9 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 	private DaoRegistry myDaoRegistry;
 
 	@Autowired
+	private DaoRegistrationService myDaoRegistrationService;
+
+	@Autowired
 	private IRequestPartitionHelperSvc myRequestPartitionHelperService;
 
 	@Autowired
@@ -242,7 +240,7 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 	private Class<T> myResourceType;
 
 	@Autowired
-	private PersistedJpaBundleProviderFactory myPersistedJpaBundleProviderFactory;
+	private PersistedJpaHistoryBundleProviderFactory myPersistedJpaHistoryBundleProviderFactory;
 
 	@Autowired
 	private MemoryCacheService myMemoryCacheService;
@@ -252,10 +250,15 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 	@Autowired
 	private ResourceSearchUrlSvc myResourceSearchUrlSvc;
 
-	@Autowired
-	private IFhirSystemDao<?, ?> mySystemDao;
-
 	private StorageInterceptorHooksFacade myStorageInterceptorHooks;
+
+	@VisibleForTesting
+	public void setDaoRegistryForUnitTest(DaoRegistry theDaoRegistry) {
+		myDaoRegistry = theDaoRegistry;
+		if (myDaoRegistrationService == null) {
+			myDaoRegistrationService = new DaoRegistrationService(theDaoRegistry);
+		}
+	}
 
 	@Nullable
 	public static <T extends IBaseResource> T invokeStoragePreShowResources(
@@ -608,7 +611,7 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 							.getMessageSanitized(
 									BaseStorageDao.class,
 									"successfulCreateConditionalWithMatch",
-									w.getMillisAndRestart(),
+									outcome.getId(),
 									UrlUtil.sanitizeUrlPart(theMatchUrl));
 					outcome.setOperationOutcome(createInfoOperationOutcome(msg, responseCode));
 					return outcome;
@@ -1068,7 +1071,7 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 
 		List<IResourcePersistentId<?>> resolvedIds =
 				theResourceIds.stream().map(t -> (IResourcePersistentId<?>) t).collect(Collectors.toList());
-		mySystemDao.preFetchResources(resolvedIds, false);
+		myDaoRegistry.getSystemDao().preFetchResources(resolvedIds, false);
 
 		for (P pid : theResourceIds) {
 			JpaPid jpaPid = (JpaPid) pid;
@@ -1224,27 +1227,7 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 		if (addedTags > 0) {
 			myEntityManager.merge(theEntity);
 
-			// Interceptor call: STORAGE_PRECOMMIT_RESOURCE_UPDATED
-			IBaseResource newVersion = myJpaStorageResourceParser.toResource(theEntity, false);
-			HookParams preStorageParams = new HookParams()
-					.add(IBaseResource.class, oldVersion)
-					.add(IBaseResource.class, newVersion)
-					.add(RequestDetails.class, theRequestDetails)
-					.addIfMatchesType(ServletRequestDetails.class, theRequestDetails)
-					.add(TransactionDetails.class, theTransactionDetails);
-			myInterceptorBroadcaster.callHooks(Pointcut.STORAGE_PRESTORAGE_RESOURCE_UPDATED, preStorageParams);
-
-			// Interceptor call: STORAGE_PRECOMMIT_RESOURCE_UPDATED
-			HookParams preCommitParams = new HookParams()
-					.add(IBaseResource.class, oldVersion)
-					.add(IBaseResource.class, newVersion)
-					.add(RequestDetails.class, theRequestDetails)
-					.addIfMatchesType(ServletRequestDetails.class, theRequestDetails)
-					.add(TransactionDetails.class, theTransactionDetails)
-					.add(
-							InterceptorInvocationTimingEnum.class,
-							theTransactionDetails.getInvocationTiming(Pointcut.STORAGE_PRECOMMIT_RESOURCE_UPDATED));
-			myInterceptorBroadcaster.callHooks(Pointcut.STORAGE_PRECOMMIT_RESOURCE_UPDATED, preCommitParams);
+			callResourceUpdatedHooks(oldVersion, theEntity, theRequestDetails, theTransactionDetails);
 		}
 
 		return addedTags;
@@ -1283,30 +1266,44 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 
 			theEntity = myEntityManager.merge(theEntity);
 
-			// Interceptor call: STORAGE_PRECOMMIT_RESOURCE_UPDATED
-			IBaseResource newVersion = myJpaStorageResourceParser.toResource(theEntity, false);
-			HookParams preStorageParams = new HookParams()
-					.add(IBaseResource.class, oldVersion)
-					.add(IBaseResource.class, newVersion)
-					.add(RequestDetails.class, theRequestDetails)
-					.addIfMatchesType(ServletRequestDetails.class, theRequestDetails)
-					.add(TransactionDetails.class, theTransactionDetails);
-			myInterceptorBroadcaster.callHooks(Pointcut.STORAGE_PRESTORAGE_RESOURCE_UPDATED, preStorageParams);
-
-			HookParams preCommitParams = new HookParams()
-					.add(IBaseResource.class, oldVersion)
-					.add(IBaseResource.class, newVersion)
-					.add(RequestDetails.class, theRequestDetails)
-					.addIfMatchesType(ServletRequestDetails.class, theRequestDetails)
-					.add(TransactionDetails.class, theTransactionDetails)
-					.add(
-							InterceptorInvocationTimingEnum.class,
-							theTransactionDetails.getInvocationTiming(Pointcut.STORAGE_PRECOMMIT_RESOURCE_UPDATED));
-
-			myInterceptorBroadcaster.callHooks(Pointcut.STORAGE_PRECOMMIT_RESOURCE_UPDATED, preCommitParams);
+			callResourceUpdatedHooks(oldVersion, theEntity, theRequestDetails, theTransactionDetails);
 		}
 
 		return deleted;
+	}
+
+	private void callResourceUpdatedHooks(
+			IBaseResource theOldVersion,
+			BaseHasResource theEntity,
+			RequestDetails theRequestDetails,
+			TransactionDetails theTransactionDetails) {
+		IBaseResource newVersion = myJpaStorageResourceParser.toResource(theEntity, false);
+
+		// Interceptor call: STORAGE_PRESTORAGE_RESOURCE_UPDATED
+		HookParams preStorageParams = new HookParams()
+				.add(IBaseResource.class, theOldVersion)
+				.add(IBaseResource.class, newVersion)
+				.add(RequestDetails.class, theRequestDetails)
+				.addIfMatchesType(ServletRequestDetails.class, theRequestDetails)
+				.add(TransactionDetails.class, theTransactionDetails);
+		doCallHooks(
+				theTransactionDetails,
+				theRequestDetails,
+				Pointcut.STORAGE_PRESTORAGE_RESOURCE_UPDATED,
+				preStorageParams);
+
+		// Interceptor call: STORAGE_PRECOMMIT_RESOURCE_UPDATED
+		HookParams preCommitParams = new HookParams()
+				.add(IBaseResource.class, theOldVersion)
+				.add(IBaseResource.class, newVersion)
+				.add(RequestDetails.class, theRequestDetails)
+				.addIfMatchesType(ServletRequestDetails.class, theRequestDetails)
+				.add(TransactionDetails.class, theTransactionDetails)
+				.add(
+						InterceptorInvocationTimingEnum.class,
+						theTransactionDetails.getInvocationTiming(Pointcut.STORAGE_PRECOMMIT_RESOURCE_UPDATED));
+		doCallHooks(
+				theTransactionDetails, theRequestDetails, Pointcut.STORAGE_PRECOMMIT_RESOURCE_UPDATED, preCommitParams);
 	}
 
 	@Override
@@ -1400,7 +1397,7 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 		IBundleProvider retVal = myTransactionService
 				.withRequest(theRequestDetails)
 				.withRequestPartitionId(requestPartitionId)
-				.execute(() -> myPersistedJpaBundleProviderFactory.history(
+				.execute(() -> myPersistedJpaHistoryBundleProviderFactory.history(
 						theRequestDetails, myResourceName, null, theSince, theUntil, theOffset, requestPartitionId));
 
 		ourLog.debug("Processed history on {} in {}ms", myResourceName, w.getMillisAndRestart());
@@ -1427,7 +1424,7 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 							getResourceName(),
 							theId.getIdPart(),
 							ResolveIdentityMode.includeDeleted().cacheOk());
-					return myPersistedJpaBundleProviderFactory.history(
+					return myPersistedJpaHistoryBundleProviderFactory.history(
 							theRequest, myResourceName, resourcePid, theSince, theUntil, theOffset, requestPartitionId);
 				});
 
@@ -1453,7 +1450,7 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 							getResourceName(),
 							theId.getIdPart(),
 							ResolveIdentityMode.includeDeleted().cacheOk());
-					return myPersistedJpaBundleProviderFactory.history(
+					return myPersistedJpaHistoryBundleProviderFactory.history(
 							theRequest,
 							myResourceName,
 							resourcePid,
@@ -1533,11 +1530,12 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 							entity -> doMetaAdd(theMetaAdd, entity, theRequest, theTransactionDetails);
 
 					return doMetaAddOrDeleteOperation(
+							theRequest,
+							theTransactionDetails,
 							updateFunction,
 							theResourceId,
 							theMetaAdd,
 							requestPartitionId,
-							theTransactionDetails,
 							StorageResponseCodeEnum.SUCCESSFUL_META_ADD,
 							"successfulMetaAdd",
 							StorageResponseCodeEnum.SUCCESSFUL_META_ADD_NO_CHANGE,
@@ -1560,11 +1558,12 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 							entity -> doMetaDelete(theMetaDel, entity, theRequest, theTransactionDetails);
 
 					return doMetaAddOrDeleteOperation(
+							theRequest,
+							theTransactionDetails,
 							updateFunction,
 							theResourceId,
 							theMetaDel,
 							requestPartitionId,
-							theTransactionDetails,
 							StorageResponseCodeEnum.SUCCESSFUL_META_DELETE,
 							"successfulMetaDelete",
 							StorageResponseCodeEnum.SUCCESSFUL_META_DELETE_NO_CHANGE,
@@ -1572,12 +1571,14 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 				});
 	}
 
+	@SuppressWarnings("unchecked")
 	protected <MT extends IBaseMetaType> DaoMethodOutcome doMetaAddOrDeleteOperation(
+			RequestDetails theRequestDetails,
+			TransactionDetails theTransactionDetails,
 			Function<BaseHasResource<?>, Integer> theUpdateFunction,
 			IIdType theResourceId,
 			MT theMetaAdd,
 			RequestPartitionId theRequestPartitionId,
-			TransactionDetails theTransactionDetails,
 			StorageResponseCodeEnum theResponseCodeSuccess,
 			String theLocalizationKeySuccess,
 			StorageResponseCodeEnum theResponseCodeNoOp,
@@ -1597,6 +1598,7 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 		entity = readEntity(theTransactionDetails, resourceId, theRequestPartitionId, true, true);
 		int addedTags = theUpdateFunction.apply(entity);
 
+		boolean skipUpdatingEntity = false;
 		if (addedTags > 0 && myStorageSettings.getTagStorageMode() == StorageSettings.TagStorageModeEnum.VERSIONED) {
 			/*
 			 * Whether we have a ResourceHistoryTable or a ResourceTable in hand depends on whether the
@@ -1610,6 +1612,8 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 				ResourceTable resourceTable = historyTable.getResourceTable();
 				if (resourceTable.getVersion() == theResourceId.getVersionIdPartAsLong()) {
 					theUpdateFunction.apply(resourceTable);
+				} else {
+					skipUpdatingEntity = true;
 				}
 			} else {
 				/*
@@ -1621,7 +1625,30 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 				BaseHasResource<?> resourceHistoryTable =
 						readEntity(theTransactionDetails, versionedId, theRequestPartitionId, true, true);
 				theUpdateFunction.apply(resourceHistoryTable);
+				if (resourceHistoryTable.getVersion() != entity.getVersion()) {
+					skipUpdatingEntity = true;
+				}
 			}
+		}
+
+		/*
+		 * In case we have any SearchParameters which index the resource tags, we run a normal update on the
+		 * entity. This is potentially wasteful in cases where no explicit SPs are indexing resource.meta
+		 * elements, but it's safer to assume we might. Might be nice in the future to optimize this.
+		 */
+		if (!skipUpdatingEntity) {
+			T updatedResource =
+					myJpaStorageResourceParser.toResource(theRequestDetails, myResourceType, entity, null, false);
+			updateEntity(
+					theRequestDetails,
+					updatedResource,
+					entity,
+					entity.getDeleted(),
+					true,
+					false,
+					theTransactionDetails,
+					false,
+					false);
 		}
 
 		ourLog.debug("Processed meta operation on {} in {}ms", theResourceId, w.getMillisAndRestart());
@@ -1698,18 +1725,19 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 	}
 
 	@Override
-	@Transactional
 	public <MT extends IBaseMetaType> MT metaGetOperation(Class<MT> theType, RequestDetails theRequestDetails) {
-		String sql =
-				"SELECT d FROM TagDefinition d WHERE d.myId IN (SELECT DISTINCT t.myTagId FROM ResourceTag t WHERE t.myResourceType = :res_type)";
-		TypedQuery<TagDefinition> q = myEntityManager.createQuery(sql, TagDefinition.class);
-		q.setParameter("res_type", myResourceName);
-		List<TagDefinition> tagDefinitions = q.getResultList();
+		return myTxTemplate.execute(tx -> {
+			String sql =
+					"SELECT d FROM TagDefinition d WHERE d.myId IN (SELECT DISTINCT t.myTagId FROM ResourceTag t WHERE t.myResourceType = :res_type)";
+			TypedQuery<TagDefinition> q = myEntityManager.createQuery(sql, TagDefinition.class);
+			q.setParameter("res_type", myResourceName);
+			List<TagDefinition> tagDefinitions = q.getResultList();
 
-		return toMetaDt(theType, tagDefinitions);
+			return toMetaDt(theType, tagDefinitions);
+		});
 	}
 
-	private boolean isDeleted(BaseHasResource entityToUpdate) {
+	private boolean isDeleted(BaseHasResource<?> entityToUpdate) {
 		return entityToUpdate.getDeleted() != null;
 	}
 
@@ -1731,6 +1759,8 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 
 		myStorageInterceptorHooks = new StorageInterceptorHooksFacade(myInterceptorBroadcaster);
 
+		myDaoRegistrationService.registerResourceDao(this);
+
 		super.start();
 	}
 
@@ -1743,34 +1773,35 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 	}
 
 	@Override
-	@Transactional
 	public T readByPid(IResourcePersistentId thePid) {
 		return readByPid(thePid, false);
 	}
 
 	@Override
-	@Transactional
 	public T readByPid(IResourcePersistentId thePid, boolean theDeletedOk) {
-		StopWatch w = new StopWatch();
-		JpaPid jpaPid = (JpaPid) thePid;
+		return myTxTemplate.execute(tx -> {
+			StopWatch w = new StopWatch();
+			JpaPid jpaPid = (JpaPid) thePid;
 
-		Optional<ResourceTable> entity = myResourceTableDao.findById(jpaPid);
-		if (entity.isEmpty()) {
-			throw new ResourceNotFoundException(Msg.code(975) + "No resource found with PID " + jpaPid);
-		}
-		if (isDeleted(entity.get()) && !theDeletedOk) {
-			throw createResourceGoneException(entity.get());
-		}
+			Optional<ResourceTable> entity = myResourceTableDao.findById(jpaPid);
+			if (entity.isEmpty()) {
+				throw new ResourceNotFoundException(Msg.code(975) + "No resource found with PID " + jpaPid);
+			}
+			if (isDeleted(entity.get()) && !theDeletedOk) {
+				throw createResourceGoneException(entity.get());
+			}
 
-		T retVal = myJpaStorageResourceParser.toResource(null, myResourceType, entity.get(), null, false);
+			T retVal = myJpaStorageResourceParser.toResource(null, myResourceType, entity.get(), null, false);
 
-		ourLog.debug("Processed read by PID on {} in {}ms", jpaPid, w.getMillis());
-		return retVal;
+			ourLog.debug("Processed read by PID on {} in {}ms", jpaPid, w.getMillis());
+			return retVal;
+		});
 	}
 
 	/**
 	 * @deprecated Use {@link #read(IIdType, RequestDetails)} instead
 	 */
+	@Deprecated
 	@Override
 	public T read(IIdType theId) {
 		return read(theId, null);
@@ -1865,7 +1896,7 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 	}
 
 	@Override
-	public BaseHasResource readEntity(IIdType theId, RequestDetails theRequest) {
+	public BaseHasResource<?> readEntity(IIdType theId, RequestDetails theRequest) {
 		RequestPartitionId requestPartitionId = myRequestPartitionHelperService.determineReadPartitionForRequestForRead(
 				theRequest, myResourceName, theId);
 		return myTransactionService
@@ -1920,7 +1951,10 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 		}
 
 		if (reindexSearchParameters) {
-			reindexSearchParameters(entity, retVal, theTransactionDetails);
+			boolean searchParameterReindexSucceeded = reindexSearchParameters(entity, retVal, theTransactionDetails);
+			if (searchParameterReindexSucceeded) {
+				reindexFullTextIndex(entity, retVal);
+			}
 		}
 
 		if (optimizeStorage) {
@@ -1984,15 +2018,32 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 	}
 
 	@SuppressWarnings("unchecked")
-	private void reindexSearchParameters(
+	private boolean reindexSearchParameters(
 			ResourceTable entity, ReindexOutcome theReindexOutcome, TransactionDetails theTransactionDetails) {
 		try {
 			T resource = (T) myJpaStorageResourceParser.toResource(entity, false);
 			reindexSearchParameters(resource, entity, theTransactionDetails);
+			return true;
 		} catch (Exception e) {
 			ourLog.warn("Failure during reindex: {}", e.toString());
 			theReindexOutcome.addWarning("Failed to reindex resource " + entity.getIdDt() + ": " + e.getMessage());
 			myResourceTableDao.updateIndexStatus(entity.getId(), EntityIndexStatusEnum.INDEXING_FAILED);
+			return false;
+		}
+	}
+
+	private void reindexFullTextIndex(ResourceTable theEntity, ReindexOutcome theReindexOutcome) {
+		if (mySearchDao == null) {
+			return;
+		}
+
+		try {
+			mySearchDao.reindex(theEntity);
+		} catch (Exception e) {
+			ourLog.warn("Failure during fulltext reindex: {}", e.toString());
+			theReindexOutcome.addWarning(
+					"Failed to reindex fulltext index for resource " + theEntity.getIdDt() + ": " + e);
+			myResourceTableDao.updateIndexStatus(theEntity.getId(), EntityIndexStatusEnum.INDEXING_FAILED);
 		}
 	}
 
@@ -2368,26 +2419,8 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 			cacheControlDirective.parse(theRequest.getHeaders(Constants.HEADER_CACHE_CONTROL));
 		}
 
-		IBundleProvider retVal = mySearchCoordinatorSvc.registerSearch(
+		return mySearchCoordinatorSvc.createNewSearch(
 				this, theParams, getResourceName(), cacheControlDirective, theRequest);
-
-		if (retVal instanceof PersistedJpaBundleProvider provider) {
-			// Note: we calculate the partition -after- calling registerSearch, since that
-			// method invokes several interceptors that can affect the partition selection.
-			RequestPartitionId requestPartitionId =
-					myRequestPartitionHelperService.determineReadPartitionForRequestForSearchType(
-							theRequest, getResourceName(), theParams);
-
-			provider.setRequestPartitionId(requestPartitionId);
-			if (provider.getCacheStatus() == SearchCacheStatusEnum.HIT) {
-				if (theServletResponse != null && theRequest != null) {
-					String value = "HIT from " + theRequest.getFhirServerBase();
-					theServletResponse.addHeader(Constants.HEADER_X_CACHE, value);
-				}
-			}
-		}
-
-		return retVal;
 	}
 
 	private void translateListSearchParams(SearchParameterMap theParams) {
@@ -2461,21 +2494,34 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 			SearchParameterMap theParams,
 			RequestDetails theRequest,
 			@Nullable IBaseResource theConditionalOperationTargetOrNull) {
+
+		NonPersistedSearch search = new NonPersistedSearch(getResourceName());
+
 		TransactionDetails transactionDetails = new TransactionDetails();
 		RequestPartitionId requestPartitionId =
 				myRequestPartitionHelperService.determineReadPartitionForRequestForSearchType(
 						theRequest, myResourceName, theParams, theConditionalOperationTargetOrNull);
 
-		myStorageInterceptorHooks.callStoragePresearchRegistered(
-				theRequest, theParams, new NonPersistedSearch(getResourceName()), requestPartitionId);
+		myStorageInterceptorHooks.callStoragePresearchRegistered(theRequest, theParams, search, requestPartitionId);
 
 		return myTransactionService
 				.withRequest(theRequest)
 				.withTransactionDetails(transactionDetails)
 				.withRequestPartitionId(requestPartitionId)
 				.searchList(partition -> {
-					if (isNull(theParams.getLoadSynchronousUpTo())) {
-						theParams.setLoadSynchronousUpTo(myStorageSettings.getInternalSynchronousSearchSize());
+					/*
+					 * we have to clone here because sharded dbs use the same
+					 * (mutated) search parameters on all shards.
+					 * This isn't desirable, so we change the params and send in a clone for
+					 * the actual search
+					 */
+					SearchParameterMap searchParamMapClone = theParams.clone();
+					myStorageInterceptorHooks.callStoragePresearchExecuted(
+							search, searchParamMapClone, theRequest, partition);
+
+					if (isNull(searchParamMapClone.getLoadSynchronousUpTo())) {
+						searchParamMapClone.setLoadSynchronousUpTo(
+								myStorageSettings.getInternalSynchronousSearchSize());
 					}
 
 					ISearchBuilder<JpaPid> builder =
@@ -2485,9 +2531,9 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 
 					String uuid = UUID.randomUUID().toString();
 
-					SearchRuntimeDetails searchRuntimeDetails = new SearchRuntimeDetails(theRequest, uuid);
+					SearchRuntimeDetails searchRuntimeDetails = new SearchRuntimeDetails(uuid);
 					try (IResultIterator<JpaPid> iter =
-							builder.createQuery(theParams, searchRuntimeDetails, theRequest, partition)) {
+							builder.createQuery(searchParamMapClone, searchRuntimeDetails, theRequest, partition)) {
 						while (iter.hasNext()) {
 							ids.add(iter.next());
 						}
@@ -2516,7 +2562,7 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 
 		String uuid = UUID.randomUUID().toString();
 
-		SearchRuntimeDetails searchRuntimeDetails = new SearchRuntimeDetails(theRequest, uuid);
+		SearchRuntimeDetails searchRuntimeDetails = new SearchRuntimeDetails(uuid);
 		//noinspection unchecked
 		return (Stream<PID>) myTransactionService
 				.withRequest(theRequest)
@@ -2544,7 +2590,7 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 
 		String uuid = UUID.randomUUID().toString();
 
-		SearchRuntimeDetails searchRuntimeDetails = new SearchRuntimeDetails(theRequest, uuid);
+		SearchRuntimeDetails searchRuntimeDetails = new SearchRuntimeDetails(uuid);
 		return myTransactionService
 				.withRequest(theRequest)
 				.withPropagation(Propagation.REQUIRED)
@@ -2619,7 +2665,7 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 		CriteriaBuilder cb = myEntityManager.getCriteriaBuilder();
 		CriteriaQuery<Tuple> cq = cb.createTupleQuery();
 		Root<ResourceTable> from = cq.from(ResourceTable.class);
-		cq.multiselect(from.get("myPid"), from.get("myResourceType"), from.get("myFhirId"), from.get("myVersion"));
+		cq.select(cb.tuple(from.get("myPid"), from.get("myResourceType"), from.get("myFhirId"), from.get("myVersion")));
 		Predicate wherePredicate;
 
 		if (myPartitionSettings.isDatabasePartitionMode() && myDialectSvc.isMssql()) {
@@ -2764,8 +2810,7 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 		};
 		theTransactionDetails.addRollbackUndoAction(onRollback);
 
-		RequestPartitionId requestPartitionId = myRequestPartitionHelperService.determineCreatePartitionForRequest(
-				theRequest, theResource, getResourceName());
+		RequestPartitionId requestPartitionId = determineCreatePartitionForUpdate(theResource, theMatchUrl, theRequest);
 
 		boolean rewriteHistory = theRequest != null && theRequest.isRewriteHistory();
 		if (rewriteHistory && !myStorageSettings.isUpdateWithHistoryRewriteEnabled()) {
@@ -2795,6 +2840,33 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 				.withTransactionDetails(theTransactionDetails)
 				.withRequestPartitionId(requestPartitionId)
 				.execute(updateCallback);
+	}
+
+	/**
+	 * Determines the partition to open the write transaction for.
+	 *
+	 * <p>Partition selection is driven by the resource body, but a conditional update sends no id in the body and
+	 * some strategies need one - patient compartment partitioning derives a Patient's partition from its own id.
+	 * Where the body alone cannot be routed, the write is deferred to all partitions and settled once the
+	 * conditional URL has resolved: a matched update writes to the partition its match already lives in, and
+	 * {@link #doCreateForPostOrPut} re-derives and validates the target partition, which remains the authoritative
+	 * gate. This mirrors how the transaction path handles the same situation in
+	 * {@code BaseTransactionProcessor#tryDetermineCreatePartitionForWriteEntryBeforePrefetch}.
+	 *
+	 * @throws PreFetchSkippableMethodNotAllowedException if the body cannot be routed and either the write is not
+	 *     conditional, or storage cannot search across all partitions and so the partition must be fixed up front
+	 */
+	private RequestPartitionId determineCreatePartitionForUpdate(
+			T theResource, String theMatchUrl, RequestDetails theRequest) {
+		try {
+			return myRequestPartitionHelperService.determineCreatePartitionForRequest(
+					theRequest, theResource, getResourceName());
+		} catch (PreFetchSkippableMethodNotAllowedException e) {
+			if (isBlank(theMatchUrl) || !myPartitionSettings.isAllPartitionSearchSupported()) {
+				throw e;
+			}
+			return RequestPartitionId.allPartitions();
+		}
 	}
 
 	private DaoMethodOutcome doUpdate(
@@ -2974,8 +3046,8 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 		 * us to flush hibernate now. That way we can increment the version
 		 * a second time, create multiple history entries, etc.
 		 */
-		if (entity != null && entity.isVersionUpdatedInCurrentTransaction()) {
-			myEntityManager.flush();
+		if (entity != null) {
+			flushPendingResourceVersionUpdate(entity);
 		}
 
 		if (entity.isSearchUrlPresent()) {
@@ -2997,10 +3069,8 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 					null);
 		}
 
-		boolean shouldForcePopulateOldResourceForProcessing = myInterceptorBroadcaster instanceof InterceptorService
-				&& ((InterceptorService) myInterceptorBroadcaster)
-						.hasRegisteredInterceptor(PatientCompartmentEnforcingInterceptor.class);
-		theUpdateParameters.setShouldForcePopulateOldResourceForProcessing(shouldForcePopulateOldResourceForProcessing);
+		theUpdateParameters.setShouldForcePopulateOldResourceForProcessing(
+				isPatientCompartmentEnforcingInterceptorRegistered());
 		return super.doUpdateForUpdateOrPatch(theUpdateParameters);
 	}
 

@@ -28,6 +28,8 @@ import ca.uhn.fhir.interceptor.api.IInterceptorBroadcaster;
 import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.interceptor.model.ReadPartitionIdRequestDetails;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
+import ca.uhn.fhir.interceptor.model.TransactionResponseAssembledDetails;
+import ca.uhn.fhir.interceptor.model.TransactionResponseFinalizedDetails;
 import ca.uhn.fhir.interceptor.model.TransactionWriteOperationsDetails;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.api.dao.IFhirResourceDao;
@@ -55,6 +57,7 @@ import ca.uhn.fhir.jpa.searchparam.extractor.ResourceIndexedSearchParams;
 import ca.uhn.fhir.jpa.searchparam.matcher.InMemoryMatchResult;
 import ca.uhn.fhir.jpa.searchparam.matcher.InMemoryResourceMatcher;
 import ca.uhn.fhir.jpa.searchparam.matcher.SearchParamMatcher;
+import ca.uhn.fhir.jpa.update.UpdateParameters;
 import ca.uhn.fhir.jpa.util.TransactionSemanticsHeader;
 import ca.uhn.fhir.model.api.ResourceMetadataKeyEnum;
 import ca.uhn.fhir.model.valueset.BundleEntryTransactionMethodEnum;
@@ -78,8 +81,8 @@ import ca.uhn.fhir.rest.server.exceptions.MethodNotAllowedException;
 import ca.uhn.fhir.rest.server.exceptions.NotModifiedException;
 import ca.uhn.fhir.rest.server.exceptions.PayloadTooLargeException;
 import ca.uhn.fhir.rest.server.exceptions.PreconditionFailedException;
-import ca.uhn.fhir.rest.server.method.BaseMethodBinding;
 import ca.uhn.fhir.rest.server.method.BaseResourceReturningMethodBinding;
+import ca.uhn.fhir.rest.server.method.IMethodBinding;
 import ca.uhn.fhir.rest.server.method.UpdateMethodBinding;
 import ca.uhn.fhir.rest.server.servlet.ServletRequestDetails;
 import ca.uhn.fhir.rest.server.servlet.ServletSubRequestDetails;
@@ -102,6 +105,7 @@ import org.apache.commons.lang3.RandomUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.ThreadUtils;
 import org.apache.commons.lang3.Validate;
+import org.apache.commons.lang3.math.NumberUtils;
 import org.hl7.fhir.dstu3.model.Bundle;
 import org.hl7.fhir.exceptions.FHIRException;
 import org.hl7.fhir.instance.model.api.IBase;
@@ -275,7 +279,24 @@ public abstract class BaseTransactionProcessor {
 					theRequestDetails, transactionDetails, theRequest, actionName, theNestedMode);
 		}
 
+		// Interceptor broadcast: STORAGE_TRANSACTION_RESPONSE_FINALIZED
+		// Fired before the empty response slots of consolidated duplicate conditionals are dropped below, so
+		// hooks tracking entries by request position still see one response slot per request entry.
+		if (compositeBroadcaster.hasHooks(Pointcut.STORAGE_TRANSACTION_RESPONSE_FINALIZED)) {
+			@SuppressWarnings("unchecked")
+			ITransactionProcessorVersionAdapter<IBaseBundle, IBase> versionAdapter = myVersionAdapter;
+			HookParams params = new HookParams()
+					.add(
+							TransactionResponseFinalizedDetails.class,
+							new TransactionResponseFinalizedDetails(response, versionAdapter))
+					.add(RequestDetails.class, theRequestDetails)
+					.addIfMatchesType(ServletRequestDetails.class, theRequestDetails)
+					.add(TransactionDetails.class, transactionDetails);
+			compositeBroadcaster.callHooks(Pointcut.STORAGE_TRANSACTION_RESPONSE_FINALIZED, params);
+		}
+
 		List<IBase> entries = myVersionAdapter.getEntries(response);
+
 		for (int i = 0; i < entries.size(); i++) {
 			if (ElementUtil.isEmpty(entries.get(i))) {
 				entries.remove(i);
@@ -356,6 +377,9 @@ public abstract class BaseTransactionProcessor {
 				IIdType id = myContext.getVersion().newIdType();
 				id.setValue(theResourceType + '/' + resourceId.getValue());
 				theIdSubstitutions.put(id, newId);
+
+				// Other entries may reference this resource by its ID (e.g. Patient/123) instead of its placeholder
+				theIdSubstitutions.put(newId.toVersionless(), newId);
 			}
 		}
 
@@ -652,6 +676,7 @@ public abstract class BaseTransactionProcessor {
 		final IBaseBundle response =
 				myVersionAdapter.createBundle(org.hl7.fhir.r4.model.Bundle.BundleType.TRANSACTIONRESPONSE.toCode());
 		List<IBase> getEntries = new ArrayList<>();
+
 		final IdentityHashMap<IBase, Integer> originalRequestOrder = new IdentityHashMap<>();
 		for (int i = 0; i < requestEntries.size(); i++) {
 			IBase requestEntry = requestEntries.get(i);
@@ -668,14 +693,7 @@ public abstract class BaseTransactionProcessor {
 		 * Basically if the resource has a match URL that references a placeholder,
 		 * we try to handle the resource with the placeholder first.
 		 */
-		Set<String> placeholderIds = new HashSet<>();
-		for (IBase nextEntry : requestEntries) {
-			String fullUrl = myVersionAdapter.getFullUrl(nextEntry);
-			if (isNotBlank(fullUrl) && fullUrl.startsWith(URN_PREFIX)) {
-				placeholderIds.add(fullUrl);
-			}
-		}
-		requestEntries.sort(new TransactionSorter(placeholderIds));
+		sortEntriesIntoProcessingOrder(requestEntries);
 
 		// perform all writes
 		prepareThenExecuteTransactionWriteOperations(
@@ -705,6 +723,20 @@ public abstract class BaseTransactionProcessor {
 					.addIfMatchesType(ServletRequestDetails.class, theRequestDetails)
 					.add(StorageProcessingMessage.class, message);
 			compositeBroadcaster.callHooks(Pointcut.JPA_PERFTRACE_INFO, params);
+		}
+
+		// Interceptor broadcast: STORAGE_TRANSACTION_RESPONSE_ASSEMBLED
+		if (compositeBroadcaster.hasHooks(Pointcut.STORAGE_TRANSACTION_RESPONSE_ASSEMBLED)) {
+			@SuppressWarnings("unchecked")
+			ITransactionProcessorVersionAdapter<IBaseBundle, IBase> versionAdapter = myVersionAdapter;
+			HookParams params = new HookParams()
+					.add(
+							TransactionResponseAssembledDetails.class,
+							new TransactionResponseAssembledDetails(response, versionAdapter))
+					.add(RequestDetails.class, theRequestDetails)
+					.addIfMatchesType(ServletRequestDetails.class, theRequestDetails)
+					.add(TransactionDetails.class, theTransactionDetails);
+			compositeBroadcaster.callHooks(Pointcut.STORAGE_TRANSACTION_RESPONSE_ASSEMBLED, params);
 		}
 
 		return response;
@@ -745,7 +777,7 @@ public abstract class BaseTransactionProcessor {
 
 				String url = requestDetailsForEntry.getRequestPath();
 
-				BaseMethodBinding method = srd.getServer().determineResourceMethod(requestDetailsForEntry, url);
+				IMethodBinding method = srd.getServer().determineResourceMethod(requestDetailsForEntry, url);
 				if (method == null) {
 					throw new IllegalArgumentException(Msg.code(532) + "Unable to handle GET " + url);
 				}
@@ -1042,9 +1074,8 @@ public abstract class BaseTransactionProcessor {
 				case POST: {
 					IBaseResource resource = myVersionAdapter.getResource(theEntry);
 					String resourceType = myContext.getResourceType(resource);
-					nextWriteEntryRequestPartitionId =
-							myRequestPartitionHelperService.determineCreatePartitionForRequest(
-									requestDetailsForEntry, resource, resourceType);
+					nextWriteEntryRequestPartitionId = tryDetermineCreatePartitionForWriteEntryBeforePrefetch(
+							requestDetailsForEntry, resource, resourceType);
 					break;
 				}
 				case PUT: {
@@ -1060,9 +1091,8 @@ public abstract class BaseTransactionProcessor {
 							nextWriteEntryRequestPartitionId = theTransactionDetails.getResolvedPartition(resourceId);
 						}
 						if (nextWriteEntryRequestPartitionId == null) {
-							nextWriteEntryRequestPartitionId =
-									myRequestPartitionHelperService.determineCreatePartitionForRequest(
-											requestDetailsForEntry, resource, resourceType);
+							nextWriteEntryRequestPartitionId = tryDetermineCreatePartitionForWriteEntryBeforePrefetch(
+									requestDetailsForEntry, resource, resourceType);
 							if (resourceId != null) {
 								theTransactionDetails.addResolvedPartition(
 										resourceId, nextWriteEntryRequestPartitionId);
@@ -1074,6 +1104,50 @@ public abstract class BaseTransactionProcessor {
 			}
 		}
 		return nextWriteEntryRequestPartitionId;
+	}
+
+	/**
+	 * Sort transaction entries into processing order: resources whose match URL references a placeholder are handled
+	 * first, then entries are grouped by verb. Called both before processing and again after an interceptor has
+	 * mutated entries (e.g. flipped a create to an update), so the create loop stays verb-grouped. Response slot
+	 * placement is unaffected — it is keyed on the entry object, not its position.
+	 */
+	protected void sortEntriesIntoProcessingOrder(List<IBase> theEntries) {
+		Set<String> placeholderIds = new HashSet<>();
+		for (IBase nextEntry : theEntries) {
+			String fullUrl = myVersionAdapter.getFullUrl(nextEntry);
+			if (isNotBlank(fullUrl) && fullUrl.startsWith(URN_PREFIX)) {
+				placeholderIds.add(fullUrl);
+			}
+		}
+		theEntries.sort(new TransactionSorter(placeholderIds));
+	}
+
+	/**
+	 * Determine the create partition for a transaction write entry before pre-fetch, if possible. In patient-ID
+	 * partition mode, the Patient compartment sometimes can't be resolved this early — an unresolved Patient
+	 * reference (Msg 1326) or an id-less Patient body (Msg 1321). When all-partition search is supported
+	 * ({@link PartitionSettings#isAllPartitionSearchSupported()}) these are deferred to
+	 * {@link RequestPartitionId#allPartitions()} and settled per entry at write time, once pre-fetch and the
+	 * after-prefetch hooks have resolved the entries; create-time partition validation remains the authoritative
+	 * gate. Where all-partition search is unsupported the partition must be fixed up front, so the rejection
+	 * bubbles up instead.
+	 * <p>
+	 * Deferral is keyed off {@link PreFetchSkippableMethodNotAllowedException}, which partition interceptors
+	 * throw for rejections that only reflect not-yet-resolved entry content.
+	 */
+	private RequestPartitionId tryDetermineCreatePartitionForWriteEntryBeforePrefetch(
+			RequestDetails theRequestDetails, IBaseResource theResource, String theResourceType) {
+		try {
+			return myRequestPartitionHelperService.determineCreatePartitionForRequest(
+					theRequestDetails, theResource, theResourceType);
+		} catch (MethodNotAllowedException e) {
+			if (myPartitionSettings.isAllPartitionSearchSupported()
+					&& e instanceof PreFetchSkippableMethodNotAllowedException) {
+				return RequestPartitionId.allPartitions();
+			}
+			throw e;
+		}
 	}
 
 	private boolean haveWriteOperationsHooks(RequestDetails theRequestDetails) {
@@ -1527,15 +1601,28 @@ public abstract class BaseTransactionProcessor {
 						UrlUtil.UrlParts parts = UrlUtil.parseUrl(url);
 						if (isNotBlank(parts.getResourceId())) {
 							String version = null;
-							if (isNotBlank(myVersionAdapter.getEntryRequestIfMatch(nextReqEntry))) {
-								version = ParameterUtil.parseETagValue(
-										myVersionAdapter.getEntryRequestIfMatch(nextReqEntry));
+							String entryRequestIfMatchVersion = myVersionAdapter.getEntryRequestIfMatch(nextReqEntry);
+							if (isNotBlank(entryRequestIfMatchVersion)) {
+								version = ParameterUtil.parseETagValue(entryRequestIfMatchVersion);
 							}
 							res.setId(newIdType(parts.getResourceType(), parts.getResourceId(), version));
 							outcome = resourceDao.update(
 									res, null, false, false, requestDetailsForEntry, theTransactionDetails);
+
+							/*
+							 * Record the version the client demanded, so that the precondition can be checked
+							 * again at write time, performed later within this method (resolveReferencesThenSaveAndIndexResources).
+							 * The recording is required since a storage interceptor firing on another entry can update the
+							 * resource 'res' is pointing at effectively bumping the version number. Without the second check,
+							 * a failing If-Match clause
+							 * is silently ignored.
+							 */
+							long expectedVersion = NumberUtils.toLong(defaultString(version), -1L);
+							if (expectedVersion > 0) {
+								theTransactionDetails.addExpectedVersion(res.getIdElement(), expectedVersion);
+							}
 						} else {
-							if (!shouldConditionalUpdateMatchId(theTransactionDetails, res.getIdElement())) {
+							if (!shouldConditionalUpdateMatchId(res.getIdElement())) {
 								res.setId((String) null);
 							}
 							String matchUrl;
@@ -1858,15 +1945,10 @@ public abstract class BaseTransactionProcessor {
 	/**
 	 * Check for if a resource id should be matched in a conditional update
 	 * If the FHIR version is older than R4, it follows the old specifications and does not match
-	 * If the resource id has been resolved, then it is an existing resource and does not need to be matched
 	 * If the resource id is local or a placeholder, the id is temporary and should not be matched
 	 */
-	private boolean shouldConditionalUpdateMatchId(TransactionDetails theTransactionDetails, IIdType theId) {
+	private boolean shouldConditionalUpdateMatchId(IIdType theId) {
 		if (myContext.getVersion().getVersion().isOlderThan(FhirVersionEnum.R4)) {
-			return false;
-		}
-		if (theTransactionDetails.hasResolvedResourceId(theId)
-				&& !theTransactionDetails.isResolvedResourceIdEmpty(theId)) {
 			return false;
 		}
 		if (theId != null && theId.getValue() != null) {
@@ -2034,9 +2116,9 @@ public abstract class BaseTransactionProcessor {
 	 * However, if we have any auto-versioned references we do this in 2 passes: First the resources from the
 	 * transaction that don't have any auto-versioned references are stored. We do them first since there's
 	 * a chance they may be a NOP and we'll need to account for their version number not actually changing.
-	 * Then we do a second pass for any resources that have auto-versioned references. These happen in a separate
-	 * pass because it's too complex to try and insert the auto-versioned references and still
-	 * account for NOPs, so we block NOPs in that pass.
+	 * Then we do a second pass for any resources that have auto-versioned references. In this second pass, the
+	 * target of an auto-versioned reference is saved before the resource referencing it, so it may be a NOP too.
+	 * Only targets in a reference cycle are blocked from being a NOP (see {@link AutoVersionSaveOrder}).
 	 */
 	private void resolveReferencesThenSaveAndIndexResources(
 			RequestDetails theRequest,
@@ -2085,7 +2167,8 @@ public abstract class BaseTransactionProcessor {
 						nextOutcome,
 						nextResource,
 						referencesToAutoVersion, // this is empty
-						referencesToKeepClientSuppliedVersion);
+						referencesToKeepClientSuppliedVersion,
+						false);
 			} else {
 				// we have autoversioned things to defer until later
 				if (deferredIndexesForAutoVersioning == null) {
@@ -2097,10 +2180,11 @@ public abstract class BaseTransactionProcessor {
 
 		// If we have any resources we'll be auto-versioning, index these next
 		if (deferredIndexesForAutoVersioning != null) {
-			for (Map.Entry<DaoMethodOutcome, Set<IBaseReference>> nextEntry :
-					deferredIndexesForAutoVersioning.entrySet()) {
-				DaoMethodOutcome nextOutcome = nextEntry.getKey();
-				Set<IBaseReference> referencesToAutoVersion = nextEntry.getValue();
+			AutoVersionSaveOrder saveOrder = new AutoVersionSaveOrder(
+					myContext, deferredIndexesForAutoVersioning, theIdSubstitutions, theTransactionDetails);
+
+			for (DaoMethodOutcome nextOutcome : saveOrder.getOrderedOutcomes()) {
+				Set<IBaseReference> referencesToAutoVersion = deferredIndexesForAutoVersioning.get(nextOutcome);
 				IBaseResource nextResource = nextOutcome.getResource();
 				Set<IBaseReference> referencesToKeepClientSuppliedVersion =
 						BaseStorageDao.extractReferencesToAvoidReplacement(myContext, nextResource);
@@ -2117,7 +2201,8 @@ public abstract class BaseTransactionProcessor {
 						nextOutcome,
 						nextResource,
 						referencesToAutoVersion,
-						referencesToKeepClientSuppliedVersion);
+						referencesToKeepClientSuppliedVersion,
+						saveOrder.isForceUpdateVersion(nextOutcome));
 			}
 		}
 	}
@@ -2134,7 +2219,8 @@ public abstract class BaseTransactionProcessor {
 			DaoMethodOutcome theDaoMethodOutcome,
 			IBaseResource theResource,
 			Set<IBaseReference> theReferencesToAutoVersion,
-			Set<IBaseReference> theReferencesToKeepClientSuppliedVersion) {
+			Set<IBaseReference> theReferencesToKeepClientSuppliedVersion,
+			boolean theForceUpdateVersion) {
 		// References
 		List<ResourceReferenceInfo> allRefs = theTerser.getAllResourceReferences(theResource);
 		for (ResourceReferenceInfo nextRef : allRefs) {
@@ -2282,20 +2368,22 @@ public abstract class BaseTransactionProcessor {
 
 		IBasePersistedResource updateOutcome = null;
 		if (theUpdatedEntities.contains(theDaoMethodOutcome.getEntity())) {
-			boolean forceUpdateVersion = !theReferencesToAutoVersion.isEmpty();
 			String matchUrl = theDaoMethodOutcome.getMatchUrl();
 			RestOperationTypeEnum operationType = theDaoMethodOutcome.getOperationType();
-			DaoMethodOutcome daoMethodOutcome = jpaDao.updateInternal(
-					theRequest,
-					theResource,
-					matchUrl,
-					true,
-					forceUpdateVersion,
-					theDaoMethodOutcome.getEntity(),
-					theResource.getIdElement(),
-					theDaoMethodOutcome.getPreviousResource(),
-					operationType,
-					theTransactionDetails);
+			UpdateParameters<IBaseResource> updateParameters = new UpdateParameters<IBaseResource>()
+					.setRequestDetails(theRequest)
+					.setResource(theResource)
+					.setMatchUrl(matchUrl)
+					.setShouldPerformIndexing(true)
+					.setShouldForceUpdateVersion(theForceUpdateVersion)
+					.setEntity(theDaoMethodOutcome.getEntity())
+					.setResourceIdToUpdate(theResource.getIdElement())
+					.setOldResource(theDaoMethodOutcome.getPreviousResource())
+					.setOperationType(operationType)
+					.setTransactionDetails(theTransactionDetails)
+					.setExpectedVersion(theTransactionDetails.getExpectedVersion(theResource.getIdElement()));
+
+			DaoMethodOutcome daoMethodOutcome = jpaDao.updateInternal(updateParameters);
 			updateOutcome = daoMethodOutcome.getEntity();
 			theDaoMethodOutcome = daoMethodOutcome;
 		} else if (!theNonUpdatedEntities.contains(theDaoMethodOutcome.getId())) {
@@ -2323,6 +2411,13 @@ public abstract class BaseTransactionProcessor {
 			theDaoMethodOutcome.setId(newId);
 
 			theIdSubstitutions.updateTargets(newId);
+
+			// The resolved ID was recorded with the expected version before this resource was saved,
+			// so correct it in case the save was a NOP. Inline match URL references resolve against it.
+			IResourcePersistentId<?> persistentId = theDaoMethodOutcome.getPersistentId();
+			if (persistentId != null && theTransactionDetails.hasReverseResolvedId(persistentId)) {
+				theTransactionDetails.addResolvedResourceId(newId, persistentId);
+			}
 
 			// This will only be null if we're not intending to return an OO
 			IBaseOperationOutcome operationOutcome = theDaoMethodOutcome.getOperationOutcome();
@@ -2788,6 +2883,7 @@ public abstract class BaseTransactionProcessor {
 					CompositeInterceptorBroadcaster.newCompositeBroadcaster(myInterceptorBroadcaster, myRequestDetails);
 
 			TransactionDetails transactionDetails = new TransactionDetails(subRequestBundle);
+			transactionDetails.setServerConstructedBatchSubRequest(true);
 
 			// Interceptor call: STORAGE_TRANSACTION_PROCESSING
 			if (compositeBroadcaster.hasHooks(Pointcut.STORAGE_TRANSACTION_PROCESSING)) {

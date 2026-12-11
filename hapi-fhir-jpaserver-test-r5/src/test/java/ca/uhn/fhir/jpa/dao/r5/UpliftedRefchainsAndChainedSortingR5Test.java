@@ -400,8 +400,11 @@ public class UpliftedRefchainsAndChainedSortingR5Test extends BaseJpaR5Test {
 
 		// Verify SQL
 
-		// 1- Resolve resource forced IDs, and 2- Resolve Practitioner/PR1 reference
-		assertEquals(3, myCaptureQueriesListener.countSelectQueriesForCurrentThread());
+		// 1- Resolve resource forced IDs, and 2- Resolve both conditional-create ifNoneExist URLs in a single
+		// batched token pre-fetch. Bare-form ifNoneExist URLs (e.g. "identifier=http://system|200", with no "?")
+		// take the same pre-fetch/batching path as full-form URLs, so the two conditional searches are combined
+		// into one query instead of being run individually at transaction time.
+		assertEquals(2, myCaptureQueriesListener.countSelectQueriesForCurrentThread());
 
 		// Verify correct indexes are written
 		logAllStringIndexes();
@@ -444,8 +447,11 @@ public class UpliftedRefchainsAndChainedSortingR5Test extends BaseJpaR5Test {
 
 		// Verify SQL
 
+		// Bare-form ifNoneExist URLs (e.g. "identifier=http://system|200", with no "?") take the same
+		// pre-fetch/batching path as full-form URLs, so the two conditional-create searches are combined into a
+		// single batched token query instead of being run individually at transaction time.
 		myCaptureQueriesListener.logSelectQueriesForCurrentThread();
-		assertEquals(9, myCaptureQueriesListener.countSelectQueriesForCurrentThread());
+		assertEquals(7, myCaptureQueriesListener.countSelectQueriesForCurrentThread());
 
 		// Verify correct indexes are written
 		logAllStringIndexes();

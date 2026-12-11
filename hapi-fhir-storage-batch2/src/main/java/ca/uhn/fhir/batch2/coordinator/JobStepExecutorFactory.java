@@ -21,12 +21,13 @@ package ca.uhn.fhir.batch2.coordinator;
 
 import ca.uhn.fhir.batch2.api.IJobMaintenanceService;
 import ca.uhn.fhir.batch2.api.IJobPersistence;
+import ca.uhn.fhir.batch2.api.IJobStepExecutionServices;
 import ca.uhn.fhir.batch2.channel.BatchJobSender;
+import ca.uhn.fhir.batch2.maintenance.WorkChunkHeartbeatService;
 import ca.uhn.fhir.batch2.model.JobInstance;
 import ca.uhn.fhir.batch2.model.JobWorkCursor;
 import ca.uhn.fhir.batch2.model.WorkChunk;
 import ca.uhn.fhir.interceptor.api.IInterceptorService;
-import ca.uhn.fhir.jpa.model.sched.ISchedulerService;
 import ca.uhn.fhir.model.api.IModelJson;
 import jakarta.annotation.Nonnull;
 
@@ -40,7 +41,8 @@ public class JobStepExecutorFactory {
 	private final IJobMaintenanceService myJobMaintenanceService;
 	private final JobDefinitionRegistry myJobDefinitionRegistry;
 	private final IInterceptorService myInterceptorService;
-	private final ISchedulerService myIHapiScheduler;
+	private final WorkChunkHeartbeatService myWorkChunkHeartbeatService;
+	private final IJobStepExecutionServices myJobStepExecutionServices;
 
 	private Duration myAckTimeout;
 
@@ -51,14 +53,16 @@ public class JobStepExecutorFactory {
 			@Nonnull IJobMaintenanceService theJobMaintenanceService,
 			@Nonnull JobDefinitionRegistry theJobDefinitionRegistry,
 			@Nonnull IInterceptorService theInterceptorService,
-			ISchedulerService theScheduler) {
+			WorkChunkHeartbeatService theWorkChunkHeartbeatService,
+			IJobStepExecutionServices theJobStepExecutionServices) {
 		myJobPersistence = theJobPersistence;
 		myBatchJobSender = theBatchJobSender;
 		myJobStepExecutorSvc = theExecutorSvc;
 		myJobMaintenanceService = theJobMaintenanceService;
 		myJobDefinitionRegistry = theJobDefinitionRegistry;
 		myInterceptorService = theInterceptorService;
-		myIHapiScheduler = theScheduler;
+		myWorkChunkHeartbeatService = theWorkChunkHeartbeatService;
+		myJobStepExecutionServices = theJobStepExecutionServices;
 	}
 
 	public void setAckTimeout(Duration theAckTimeout) {
@@ -67,7 +71,7 @@ public class JobStepExecutorFactory {
 
 	/**
 	 * Time before message redelivery.
-	 *
+	 * <p>
 	 * If this isn't set by the broker (or the broker value is
 	 * extremely low), a default value of 1001ms will be
 	 * returned.
@@ -95,7 +99,7 @@ public class JobStepExecutorFactory {
 				myJobMaintenanceService,
 				myJobDefinitionRegistry,
 				myInterceptorService,
-				myIHapiScheduler,
-				getAckTimeout());
+				myWorkChunkHeartbeatService,
+				myJobStepExecutionServices);
 	}
 }

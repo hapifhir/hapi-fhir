@@ -22,6 +22,9 @@ package ca.uhn.fhir.jpa.test.config;
 import ca.uhn.fhir.batch2.api.IJobCoordinator;
 import ca.uhn.fhir.batch2.api.IJobMaintenanceService;
 import ca.uhn.fhir.batch2.api.IJobPersistence;
+import ca.uhn.fhir.batch2.api.IReductionStepExecutorService;
+import ca.uhn.fhir.batch2.model.JobWorkNotification;
+import ca.uhn.fhir.broker.api.IChannelConsumer;
 import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.context.support.IValidationSupport;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
@@ -40,6 +43,7 @@ import ca.uhn.fhir.jpa.subscription.submit.config.SubscriptionSubmitterConfig;
 import ca.uhn.fhir.jpa.term.TermCodeSystemDeleteJobSvcWithUniTestFailures;
 import ca.uhn.fhir.jpa.term.TerminologyTestHelper;
 import ca.uhn.fhir.jpa.term.api.ITermCodeSystemDeleteJobSvc;
+import ca.uhn.fhir.jpa.term.api.ITermDeferredStorageSvc;
 import ca.uhn.fhir.jpa.test.Batch2JobHelper;
 import ca.uhn.fhir.jpa.test.util.StoppableSubscriptionDeliveringRestHookListener;
 import ca.uhn.fhir.jpa.test.util.SubscriptionTestUtil;
@@ -88,8 +92,15 @@ public class TestJPAConfig {
 	}
 
 	@Bean
-	public TerminologyTestHelper terminologyTestHelper(IJobPersistence theJobPersistence, IJobCoordinator theJobCoordinator, Batch2JobHelper theBatch2JobHelper, MemoryCacheService theMemoryCacheSvc, IValidationSupport theValidationSupport) {
-		return new TerminologyTestHelper(theJobPersistence, theJobCoordinator, theBatch2JobHelper, theMemoryCacheSvc, theValidationSupport);
+	public TerminologyTestHelper terminologyTestHelper(
+		IJobPersistence theJobPersistence,
+		IJobCoordinator theJobCoordinator,
+		Batch2JobHelper theBatch2JobHelper,
+		MemoryCacheService theMemoryCacheSvc,
+		IValidationSupport theValidationSupport,
+		ITermDeferredStorageSvc theITermDeferredStorageSvc) {
+		return new TerminologyTestHelper(theJobPersistence,
+			theJobCoordinator, theBatch2JobHelper, theMemoryCacheSvc, theValidationSupport, theITermDeferredStorageSvc);
 	}
 
 	@Bean
@@ -120,8 +131,18 @@ public class TestJPAConfig {
 	}
 
 	@Bean
-	public Batch2JobHelper batch2JobHelper(IJobMaintenanceService theJobMaintenanceService, IJobCoordinator theJobCoordinator, IJobPersistence theJobPersistence) {
-		return new Batch2JobHelper(theJobMaintenanceService, theJobCoordinator, theJobPersistence);
+	public Batch2JobHelper batch2JobHelper(
+			IJobMaintenanceService theJobMaintenanceService,
+			IJobCoordinator theJobCoordinator,
+			IJobPersistence theJobPersistence,
+			IChannelConsumer<JobWorkNotification> theWorkChannelConsumer,
+			IReductionStepExecutorService theReductionStepExecutorService) {
+		return new Batch2JobHelper(
+				theJobMaintenanceService,
+				theJobCoordinator,
+				theJobPersistence,
+				theWorkChannelConsumer,
+				theReductionStepExecutorService);
 	}
 
 	/**

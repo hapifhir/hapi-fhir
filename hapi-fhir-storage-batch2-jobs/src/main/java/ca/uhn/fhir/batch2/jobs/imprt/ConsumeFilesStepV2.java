@@ -26,9 +26,7 @@ import ca.uhn.fhir.batch2.api.RunOutcome;
 import ca.uhn.fhir.batch2.api.StepExecutionDetails;
 import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.i18n.Msg;
-import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
-import ca.uhn.fhir.jpa.api.dao.IFhirSystemDao;
 import ca.uhn.fhir.jpa.dao.TransactionUtil;
 import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.util.TransactionSemanticsHeader;
@@ -47,8 +45,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import java.io.StringReader;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
-import static java.util.Objects.requireNonNullElseGet;
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
 
 public class ConsumeFilesStepV2
@@ -63,9 +61,6 @@ public class ConsumeFilesStepV2
 	private DaoRegistry myDaoRegistry;
 
 	@Autowired
-	private IFhirSystemDao mySystemDao;
-
-	@Autowired
 	private PartitionSettings myPartitionSettings;
 
 	@Nonnull
@@ -74,7 +69,6 @@ public class ConsumeFilesStepV2
 			@Nonnull StepExecutionDetails<BulkImportJobParameters, NdJsonFileJson> theStepExecutionDetails,
 			@Nonnull IJobDataSink<ConsumeFilesOutcomeJson> theDataSink) {
 
-		RequestPartitionId partitionId = theStepExecutionDetails.getParameters().getPartitionId();
 		String ndjson = theStepExecutionDetails.getData().getNdJsonText();
 		String sourceName = theStepExecutionDetails.getData().getSourceName();
 
@@ -96,7 +90,7 @@ public class ConsumeFilesStepV2
 
 		ourLog.info("Bulk loading {} resources from source {}", resources.size(), sourceName);
 
-		TransactionUtil.TransactionResponse response = storeResources(resources, partitionId);
+		TransactionUtil.TransactionResponse response = storeResources(theStepExecutionDetails, resources);
 
 		ConsumeFilesOutcomeJson outcome = new ConsumeFilesOutcomeJson();
 		outcome.setSourceName(sourceName);
@@ -114,10 +108,11 @@ public class ConsumeFilesStepV2
 	}
 
 	public TransactionUtil.TransactionResponse storeResources(
-			List<IBaseResource> resources, RequestPartitionId thePartitionId) {
-		SystemRequestDetails requestDetails = new SystemRequestDetails();
-		requestDetails.setRequestPartitionId(
-				requireNonNullElseGet(thePartitionId, myPartitionSettings::getDefaultRequestPartitionId));
+			StepExecutionDetails<BulkImportJobParameters, NdJsonFileJson> theStepExecutionDetails,
+			List<IBaseResource> resources) {
+		SystemRequestDetails requestDetails = SystemRequestDetails.forRequestPartitionId(Objects.requireNonNullElseGet(
+				theStepExecutionDetails.getParameters().getPartitionId(),
+				() -> myPartitionSettings.getDefaultRequestPartitionId()));
 
 		TransactionSemanticsHeader transactionSemantics = TransactionSemanticsHeader.newBuilder()
 				.withTryBatchAsTransactionFirst(true)
@@ -139,7 +134,8 @@ public class ConsumeFilesStepV2
 		}
 
 		IBaseBundle requestBundle = bb.getBundleTyped();
-		IBaseBundle responseBundle = (IBaseBundle) mySystemDao.transaction(requestDetails, requestBundle);
+		IBaseBundle responseBundle =
+				(IBaseBundle) myDaoRegistry.getSystemDao().transaction(requestDetails, requestBundle);
 
 		return TransactionUtil.parseTransactionResponse(myCtx, requestBundle, responseBundle);
 	}

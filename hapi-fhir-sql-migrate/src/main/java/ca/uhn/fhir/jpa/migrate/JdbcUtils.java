@@ -30,6 +30,7 @@ import org.apache.commons.lang3.builder.ToStringBuilder;
 import org.hibernate.boot.model.naming.Identifier;
 import org.hibernate.boot.model.relational.QualifiedSequenceName;
 import org.hibernate.dialect.Dialect;
+import org.hibernate.engine.jdbc.dialect.internal.DialectResolverSet;
 import org.hibernate.engine.jdbc.dialect.internal.StandardDialectResolver;
 import org.hibernate.engine.jdbc.dialect.spi.DatabaseMetaDataDialectResolutionInfoAdapter;
 import org.hibernate.engine.jdbc.dialect.spi.DialectResolver;
@@ -60,11 +61,13 @@ import java.sql.SQLException;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
@@ -291,6 +294,23 @@ public class JdbcUtils {
 			String theTableName,
 			@Nullable String theForeignTable)
 			throws SQLException {
+		// so as not to break existing users
+		return getForeignKeysAndDeelteCascadeRule(theConnectionProperties, theTableName, theForeignTable)
+				.keySet();
+	}
+
+	/**
+	 * Same as the above (getForeignKeys)
+	 * but retrieves all foreignkey names and
+	 * whether or not "on delete cascade" is declared.
+	 *
+	 * Of note, the foreign key names will all be uppercase.
+	 */
+	public static Map<String, Boolean> getForeignKeysAndDeelteCascadeRule(
+			DriverTypeEnum.ConnectionProperties theConnectionProperties,
+			String theTableName,
+			@Nullable String theForeignTable)
+			throws SQLException {
 		DataSource dataSource = Objects.requireNonNull(theConnectionProperties.getDataSource());
 
 		try (Connection connection = dataSource.getConnection()) {
@@ -312,14 +332,27 @@ public class JdbcUtils {
 
 					String foreignTable = massageIdentifier(metadata, theForeignTable);
 
-					Set<String> fkNames = new HashSet<>();
+					Map<String, Boolean> fkNames = new HashMap<>();
 					for (String nextParentTable : parentTables) {
 						try (ResultSet indexes = metadata.getCrossReference(
 								catalog, schema, nextParentTable, catalog, schema, foreignTable)) {
 							while (indexes.next()) {
 								String fkName = indexes.getString("FK_NAME");
+								if (fkName == null) {
+									// if a constraint exists and is unnamed, fkName will be null
+									ourLog.warn(
+											"Ignoring unnamed foreign key between {} and {}",
+											nextParentTable,
+											foreignTable);
+									continue;
+								}
+								short deleteRule = indexes.getShort("DELETE_RULE");
+								// wasNull is in regards to previous column read, so we read the DELETE_RULE
+								// first, then check
+								boolean cascades =
+										!indexes.wasNull() && deleteRule == DatabaseMetaData.importedKeyCascade;
 								fkName = fkName.toUpperCase(Locale.US);
-								fkNames.add(fkName);
+								fkNames.put(fkName, cascades);
 							}
 						}
 					}
@@ -427,6 +460,33 @@ public class JdbcUtils {
 				.collect(Collectors.toSet());
 	}
 
+	/**
+	 * Resolves the Hibernate {@link Dialect} for the database behind the given connection.
+	 * <p>
+	 * Hibernate 7 moved a number of dialects, Derby among them, out of hibernate-core and into
+	 * hibernate-community-dialects, where they are contributed through a {@link DialectResolver} registered as a
+	 * java.util.ServiceLoader service. {@link StandardDialectResolver} alone therefore returns null for those
+	 * databases, so we consult the discovered resolvers as well.
+	 * </p>
+	 *
+	 * @throws SQLException if the database metadata can not be read
+	 * @throws InternalErrorException if no resolver recognizes the database
+	 */
+	@Nonnull
+	private static Dialect resolveDialect(Connection theConnection) throws SQLException {
+		DialectResolverSet resolvers = new DialectResolverSet();
+		resolvers.addResolver(new StandardDialectResolver());
+		ServiceLoader.load(DialectResolver.class).forEach(resolvers::addResolver);
+
+		Dialect dialect =
+				resolvers.resolveDialect(new DatabaseMetaDataDialectResolutionInfoAdapter(theConnection.getMetaData()));
+		if (dialect == null) {
+			throw new InternalErrorException(Msg.code(3055) + "Unable to determine the Hibernate dialect for database: "
+					+ theConnection.getMetaData().getDatabaseProductName());
+		}
+		return dialect;
+	}
+
 	@Nonnull
 	public static List<SequenceInformation> getSequenceInformation(
 			DriverTypeEnum.ConnectionProperties theConnectionProperties) throws SQLException {
@@ -435,9 +495,7 @@ public class JdbcUtils {
 			return Objects.requireNonNull(
 					theConnectionProperties.getTxTemplate().execute(t -> {
 						try {
-							DialectResolver dialectResolver = new StandardDialectResolver();
-							Dialect dialect = dialectResolver.resolveDialect(
-									new DatabaseMetaDataDialectResolutionInfoAdapter(connection.getMetaData()));
+							Dialect dialect = resolveDialect(connection);
 
 							List<SequenceInformation> sequenceInformation = new ArrayList<>();
 							if (dialect.getSequenceSupport().supportsSequences()) {
@@ -700,7 +758,10 @@ public class JdbcUtils {
 
 				@Override
 				public IdentifierHelper getIdentifierHelper() {
-					return new NormalizingIdentifierHelperImpl(this, null, true, true, true, true, null, null, null);
+					// Hibernate 7 added the autoQuoteDollar flag after autoQuoteInitialUnderscore. We pass
+					// false, which is how identifiers containing a dollar sign were treated before.
+					return new NormalizingIdentifierHelperImpl(
+							this, null, true, true, true, true, false, null, null, null);
 				}
 
 				@Override

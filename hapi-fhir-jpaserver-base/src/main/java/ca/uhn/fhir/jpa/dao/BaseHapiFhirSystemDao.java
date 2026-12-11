@@ -24,6 +24,7 @@ import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.interceptor.api.IInterceptorBroadcaster;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
+import ca.uhn.fhir.jpa.api.dao.DaoRegistrationService;
 import ca.uhn.fhir.jpa.api.dao.IFhirSystemDao;
 import ca.uhn.fhir.jpa.api.model.ExpungeOptions;
 import ca.uhn.fhir.jpa.api.model.ExpungeOutcome;
@@ -31,13 +32,15 @@ import ca.uhn.fhir.jpa.dao.data.IResourceTableDao;
 import ca.uhn.fhir.jpa.dao.expunge.ExpungeService;
 import ca.uhn.fhir.jpa.dao.tx.HapiTransactionService;
 import ca.uhn.fhir.jpa.dao.tx.IHapiTransactionService;
+import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.model.entity.BaseHasResource;
 import ca.uhn.fhir.jpa.model.entity.ResourceHistoryTable;
 import ca.uhn.fhir.jpa.model.entity.ResourceTable;
 import ca.uhn.fhir.jpa.partition.IRequestPartitionHelperSvc;
-import ca.uhn.fhir.jpa.search.PersistedJpaBundleProviderFactory;
+import ca.uhn.fhir.jpa.search.PersistedJpaHistoryBundleProviderFactory;
 import ca.uhn.fhir.jpa.search.SearchConstants;
+import ca.uhn.fhir.jpa.util.PartitionedPidInClause;
 import ca.uhn.fhir.jpa.util.QueryChunker;
 import ca.uhn.fhir.jpa.util.ResourceCountCache;
 import ca.uhn.fhir.rest.api.server.IBundleProvider;
@@ -48,6 +51,7 @@ import ca.uhn.fhir.util.StopWatch;
 import com.google.common.annotations.VisibleForTesting;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import jakarta.annotation.PostConstruct;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import jakarta.persistence.PersistenceContextType;
@@ -56,8 +60,6 @@ import jakarta.persistence.TypedQuery;
 import org.hl7.fhir.instance.model.api.IBaseBundle;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationContext;
-import org.springframework.transaction.annotation.Propagation;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Date;
 import java.util.HashMap;
@@ -89,7 +91,7 @@ public abstract class BaseHapiFhirSystemDao<T extends IBaseBundle, MT> extends B
 	private IResourceTableDao myResourceTableDao;
 
 	@Autowired
-	private PersistedJpaBundleProviderFactory myPersistedJpaBundleProviderFactory;
+	private PersistedJpaHistoryBundleProviderFactory myPersistedJpaHistoryBundleProviderFactory;
 
 	@Autowired
 	private IInterceptorBroadcaster myInterceptorBroadcaster;
@@ -100,14 +102,25 @@ public abstract class BaseHapiFhirSystemDao<T extends IBaseBundle, MT> extends B
 	@Autowired
 	private IHapiTransactionService myTransactionService;
 
+	@Autowired
+	private DaoRegistrationService myDaoRegistrationService;
+
+	@Autowired
+	private PartitionSettings myPartitionSettings;
+
+	@PostConstruct
+	void start() {
+		myDaoRegistrationService.registerSystemDao(this);
+	}
+
 	@VisibleForTesting
 	public void setTransactionProcessorForUnitTest(TransactionProcessor theTransactionProcessor) {
 		myTransactionProcessor = theTransactionProcessor;
 	}
 
 	@Override
-	@Transactional(propagation = Propagation.NEVER)
 	public ExpungeOutcome expunge(ExpungeOptions theExpungeOptions, RequestDetails theRequestDetails) {
+		HapiTransactionService.noTransactionAllowed();
 		validateExpungeEnabled(theExpungeOptions);
 		return myExpungeService.expunge(null, null, theExpungeOptions, theRequestDetails);
 	}
@@ -122,19 +135,20 @@ public abstract class BaseHapiFhirSystemDao<T extends IBaseBundle, MT> extends B
 		}
 	}
 
-	@Transactional(propagation = Propagation.REQUIRED)
 	@Override
 	public Map<String, Long> getResourceCounts() {
-		Map<String, Long> retVal = new HashMap<>();
+		return myTransactionService.withSystemRequestOnDefaultPartition().execute(() -> {
+			Map<String, Long> retVal = new HashMap<>();
 
-		List<Map<?, ?>> counts = myResourceTableDao.getResourceCounts();
-		for (Map<?, ?> next : counts) {
-			retVal.put(
-					next.get("type").toString(),
-					Long.parseLong(next.get("count").toString()));
-		}
+			List<Map<?, ?>> counts = myResourceTableDao.getResourceCounts();
+			for (Map<?, ?> next : counts) {
+				retVal.put(
+						next.get("type").toString(),
+						Long.parseLong(next.get("count").toString()));
+			}
 
-		return retVal;
+			return retVal;
+		});
 	}
 
 	@Nullable
@@ -156,7 +170,7 @@ public abstract class BaseHapiFhirSystemDao<T extends IBaseBundle, MT> extends B
 		IBundleProvider retVal = myTransactionService
 				.withRequest(theRequestDetails)
 				.withRequestPartitionId(requestPartitionId)
-				.execute(() -> myPersistedJpaBundleProviderFactory.history(
+				.execute(() -> myPersistedJpaHistoryBundleProviderFactory.history(
 						theRequestDetails, null, null, theSince, theUntil, theOffset, requestPartitionId));
 		ourLog.info("Processed global history in {}ms", w.getMillisAndRestart());
 		return retVal;
@@ -232,10 +246,11 @@ public abstract class BaseHapiFhirSystemDao<T extends IBaseBundle, MT> extends B
 					 * index rows of the given type.
 					 */
 					if (entityChunk == null) {
-						String jqlQuery =
-								"SELECT r FROM ResourceTable r LEFT JOIN FETCH r.myParamsToken WHERE r.myPid IN ( :IDS )";
+						PartitionedPidInClause pidClause = getResourcePidInClause(idChunk);
+						String jqlQuery = "SELECT r FROM ResourceTable r LEFT JOIN FETCH r.myParamsToken WHERE "
+								+ pidClause.getWhereClause();
 						TypedQuery<ResourceTable> query = myEntityManager.createQuery(jqlQuery, ResourceTable.class);
-						query.setParameter("IDS", idChunk);
+						pidClause.bindTo(query);
 						entityChunk = query.getResultList();
 					} else {
 						prefetchByField("token", "myParamsToken", ResourceTable::isParamsTokenPopulated, entityChunk);
@@ -282,12 +297,13 @@ public abstract class BaseHapiFhirSystemDao<T extends IBaseBundle, MT> extends B
 	private List<ResourceTable> prefetchResourceTableAndHistory(List<JpaPid> idChunk) {
 		assert idChunk.size() < SearchConstants.MAX_PAGE_SIZE : "assume pre-chunked";
 
+		PartitionedPidInClause pidClause = getResourcePidInClause(idChunk);
 		Query query = myEntityManager.createQuery("select r, h "
 				+ " FROM ResourceTable r "
 				+ " LEFT JOIN fetch ResourceHistoryTable h "
 				+ "      on r.myVersion = h.myResourceVersion and r = h.myResourceTable "
-				+ " WHERE r.myPid IN ( :IDS ) ");
-		query.setParameter("IDS", idChunk);
+				+ " WHERE " + pidClause.getWhereClause());
+		pidClause.bindTo(query);
 
 		@SuppressWarnings("unchecked")
 		Stream<Object[]> queryResultStream = query.getResultStream();
@@ -347,13 +363,24 @@ public abstract class BaseHapiFhirSystemDao<T extends IBaseBundle, MT> extends B
 			return;
 		}
 
-		String jqlQuery = "FROM ResourceTable r " + theJoinClause + " WHERE r.myPid IN ( :IDS )";
+		PartitionedPidInClause pidClause = getResourcePidInClause(idSubset);
+		String jqlQuery = "FROM ResourceTable r " + theJoinClause + " WHERE " + pidClause.getWhereClause();
 
 		TypedQuery<ResourceTable> query = myEntityManager.createQuery(jqlQuery, ResourceTable.class);
-		query.setParameter("IDS", idSubset);
+		pidClause.bindTo(query);
 		List<ResourceTable> indexFetchOutcome = query.getResultList();
 
 		ourLog.debug("Pre-fetched {} {} indexes", indexFetchOutcome.size(), theDescription);
+	}
+
+	/**
+	 * Matches <code>ResourceTable r</code> by PID. In Database Partition Mode the PIDs
+	 * are grouped by partition, see {@link PartitionedPidInClause}.
+	 */
+	private PartitionedPidInClause getResourcePidInClause(List<JpaPid> thePids) {
+		boolean groupByPartition = myPartitionSettings.isDatabasePartitionMode();
+		return PartitionedPidInClause.forPids(
+				groupByPartition, "r.myPid", "r.myPartitionIdValue", "r.myResourceId", thePids);
 	}
 
 	@Nullable

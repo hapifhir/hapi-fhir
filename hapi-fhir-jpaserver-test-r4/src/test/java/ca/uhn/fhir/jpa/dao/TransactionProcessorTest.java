@@ -63,14 +63,18 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Answers;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
@@ -95,7 +99,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
-@ExtendWith(SpringExtension.class)
+@ExtendWith({SpringExtension.class, MockitoExtension.class})
+@MockitoSettings(strictness = Strictness.LENIENT)
 @ContextConfiguration(classes = TransactionProcessorTest.MyConfig.class)
 public class TransactionProcessorTest {
 
@@ -128,9 +133,9 @@ public class TransactionProcessorTest {
 	private DaoRegistry myDaoRegistry;
 	@Autowired
 	private NonTransactionalHapiTransactionService myHapiTransactionService;
-	@MockBean
+	@MockitoBean
 	private EntityManagerFactory myEntityManagerFactory;
-	@MockBean(answer = Answers.RETURNS_DEEP_STUBS)
+	@MockitoBean(answers = Answers.RETURNS_DEEP_STUBS)
 	private EntityManager myEntityManager;
 	@Mock(answer = Answers.RETURNS_DEEP_STUBS)
 	private CriteriaBuilder myCriteriaBuilder;
@@ -140,29 +145,29 @@ public class TransactionProcessorTest {
 	private CriteriaQuery<Tuple> myCriteriaQuery;
 	@Mock
 	private Path myHashSystemAndValuePath;
-	@MockBean
+	@MockitoBean
 	private PlatformTransactionManager myPlatformTransactionManager;
-	@MockBean
+	@MockitoBean
 	private MatchResourceUrlService<JpaPid> myMatchResourceUrlService;
-	@MockBean
+	@MockitoBean
 	private InMemoryResourceMatcher myInMemoryResourceMatcher;
-	@MockBean
+	@MockitoBean
 	private IIdHelperService<JpaPid> myIdHelperService;
-	@MockBean
+	@MockitoBean
 	private PartitionSettings myPartitionSettings;
-	@MockBean
+	@MockitoBean
 	private IRequestPartitionHelperSvc myRequestPartitionHelperSvc;
-	@MockBean
+	@MockitoBean
 	private IResourceVersionSvc myResourceVersionSvc;
-	@MockBean
+	@MockitoBean
 	private SearchParamMatcher mySearchParamMatcher;
-	@MockBean(answer = Answers.RETURNS_DEEP_STUBS)
+	@MockitoBean(answers = Answers.RETURNS_DEEP_STUBS)
 	private SessionImpl mySession;
-	@MockBean
+	@MockitoBean
 	private IFhirSystemDao<Bundle, Meta> mySystemDao;
-	@MockBean
+	@MockitoBean
 	private ResourceSearchUrlSvc myResourceSearchUrlSvc;
-	@MockBean
+	@MockitoBean
 	private MemoryCacheService myMemoryCacheService;
 	@Captor
 	private ArgumentCaptor<Long> myLongCaptor;
@@ -175,6 +180,8 @@ public class TransactionProcessorTest {
 
 	@BeforeEach
 	void before() {
+		myDaoRegistry.unregisterAll();
+
 		myTransactionProcessor.setEntityManagerForUnitTest(myEntityManager);
 		when(myEntityManager.unwrap(eq(Session.class))).thenReturn(mySession);
 
@@ -185,6 +192,7 @@ public class TransactionProcessorTest {
 		when(myPatientDao.getResourceType()).thenReturn(Patient.class);
 		when(myPatientDao.getContext()).thenReturn(myFhirContext);
 		myDaoRegistry.register(myPatientDao);
+		myDaoRegistry.register(mySystemDao);
 	}
 
 	@AfterEach
@@ -367,6 +375,39 @@ public class TransactionProcessorTest {
 		assertEquals(PATIENT_MATCH_URL_FOO_123_HASH, myLongCaptor.getValue());
 	}
 
+	/**
+	 * The If-None-Exist header may legally omit the resource type — {@code identifier=...}, the form the FHIR
+	 * specification itself shows, or {@code ?identifier=...} — since the type is implied by the entry. A
+	 * type-less conditional create must be pre-fetched exactly like the type-qualified form: the same single
+	 * batched token-hash query.
+	 */
+	// Created by Claude Fable 5
+	@ParameterizedTest
+	@ValueSource(strings = {PATIENT_MATCH_URL_FOO_123, "identifier=http://foo|123", "?identifier=http://foo|123"})
+	public void testPreFetch_ConditionalCreate_typelessIfNoneExistPrefetchedLikeQualified(String theIfNoneExist) {
+		// Setup
+		when(myPartitionSettings.isPartitioningEnabled()).thenReturn(true);
+		when(myRequestPartitionHelperSvc.determineCreatePartitionForRequest(any(), any(), any())).thenReturn(RequestPartitionId.fromPartitionId(100));
+		when(myRequestPartitionHelperSvc.determineReadPartitionForRequestForSearchType(any(), any(), any(), any())).thenReturn(RequestPartitionId.fromPartitionId(100));
+
+		BundleBuilder bb = new BundleBuilder(myFhirContext);
+		bb.addTransactionCreateEntry(new Patient().setActive(true)).conditional(theIfNoneExist);
+		Bundle input = bb.getBundleTyped();
+
+		when(myInMemoryResourceMatcher.canBeEvaluatedInMemory(any())).thenReturn(InMemoryMatchResult.unsupportedFromReason("Foo"));
+
+		mockPreFetchHashCapture();
+		mockPatientDaoCreate();
+
+		// Test
+		myTransactionProcessor.transaction(newSrd(), input, false);
+
+		// Verify
+		verify(myEntityManager, times(1)).createQuery(anyCriteriaQuery());
+		verify(myCriteriaBuilder, times(1)).equal(any(), myLongCaptor.capture());
+		assertEquals(PATIENT_MATCH_URL_FOO_123_HASH, myLongCaptor.getValue());
+	}
+
 	@Test
 	public void testPreFetch_ConditionalUpdate_IncludePayloadInPartitionRequest() {
 		// Setup
@@ -543,9 +584,7 @@ public class TransactionProcessorTest {
 
 		@Bean
 		public DaoRegistry daoRegistry() {
-			DaoRegistry retVal = new DaoRegistry(fhirContext());
-			retVal.setResourceDaos(List.of());
-			return retVal;
+			return new DaoRegistry(fhirContext());
 		}
 
 		@Bean

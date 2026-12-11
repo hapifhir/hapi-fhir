@@ -20,6 +20,7 @@
 package ca.uhn.fhir.jpa.search.builder.sql;
 
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
+import ca.uhn.fhir.jpa.model.entity.ResourceLink;
 import ca.uhn.fhir.jpa.search.builder.predicate.BaseJoiningPredicateBuilder;
 import ca.uhn.fhir.jpa.util.QueryParameterUtils;
 import com.healthmarketscience.sqlbuilder.BinaryCondition;
@@ -29,6 +30,7 @@ import com.healthmarketscience.sqlbuilder.InCondition;
 import com.healthmarketscience.sqlbuilder.NotCondition;
 import com.healthmarketscience.sqlbuilder.Subquery;
 import com.healthmarketscience.sqlbuilder.UnaryCondition;
+import com.healthmarketscience.sqlbuilder.dbspec.basic.DbColumn;
 import org.apache.commons.lang3.Validate;
 
 import java.util.Collection;
@@ -61,6 +63,9 @@ public final class TuplePredicateBuilder {
 	 * For single-column (non-partition mode): {@code col NOT IN (SELECT ...)}
 	 * <br>
 	 * For multi-column (partition mode): {@code NOT EXISTS (SELECT 1 FROM ... WHERE s0.col1 = t0.col1 AND s0.col2 = t0.col2)}
+	 * <br>
+	 * For the target of a reference (partition mode, databases that support tuple IN syntax):
+	 * {@code (t0.TARGET_RESOURCE_ID IS NULL OR (t0.TARGET_RES_PARTITION_ID, t0.TARGET_RESOURCE_ID) NOT IN (SELECT ...))}
 	 *
 	 * @param theSubQueryBuilder the child SQL builder
 	 * @param theSubQueryPredicateBuilder the predicate builder for the subquery's root table
@@ -70,21 +75,41 @@ public final class TuplePredicateBuilder {
 			SearchQueryBuilder theSubQueryBuilder,
 			BaseJoiningPredicateBuilder theSubQueryPredicateBuilder,
 			PartitionableJoinColumns theOuterJoinColumns) {
-		if (mySearchQueryBuilder.isIncludePartitionIdInJoins()) {
-			addCorrelationPredicates(theSubQueryBuilder, theSubQueryPredicateBuilder, theOuterJoinColumns);
-			return new NotCondition(UnaryCondition.exists(new Subquery(theSubQueryBuilder.getSelect())));
+		if (!mySearchQueryBuilder.isIncludePartitionIdInJoins()) {
+			return new InCondition(
+							new ColumnTupleObject(theOuterJoinColumns.getResourceIdColumn()),
+							new Subquery(theSubQueryBuilder.getSelect()))
+					.setNegate(true);
 		}
-		return new InCondition(
-						new ColumnTupleObject(theOuterJoinColumns.getResourceIdColumn()),
-						new Subquery(theSubQueryBuilder.getSelect()))
-				.setNegate(true);
+		if (isReferenceTarget(theOuterJoinColumns)
+				&& mySearchQueryBuilder.isUseUncorrelatedNotInForReferenceTargets()) {
+			// Uncorrelated: databases that require partitioned tables to be joined on PARTITION_ID reject a subquery
+			// correlated on TARGET_RES_PARTITION_ID. IS NULL keeps external references, which NOT IN alone drops
+			// whenever the subquery returns rows.
+			DbColumn targetResourceId = theOuterJoinColumns.getResourceIdColumn();
+			Condition notIn = new InCondition(
+							new ColumnTupleObject(theOuterJoinColumns.getPartitionIdColumn(), targetResourceId),
+							new Subquery(theSubQueryBuilder.getSelect()))
+					.setNegate(true);
+			return ComboCondition.or(UnaryCondition.isNull(targetResourceId), notIn);
+		}
+		addCorrelationPredicates(theSubQueryBuilder, theSubQueryPredicateBuilder, theOuterJoinColumns);
+		return new NotCondition(UnaryCondition.exists(new Subquery(theSubQueryBuilder.getSelect())));
 	}
 
 	/**
-	 * Creates an OR'd EXISTS condition from multiple child subqueries with correlated predicates
-	 * on PARTITION_ID and RES_ID.
+	 * Creates an OR'd condition matching the outer query's rows against multiple child subqueries, each
+	 * selecting PARTITION_ID and a resource ID.
 	 * <p>
-	 * Produces: {@code EXISTS (SELECT ... WHERE correlated) OR EXISTS (...)}
+	 * When {@link SearchQueryBuilder#isUseSubqueriesForChainedReferenceTargets()} is true (PostgreSQL in database
+	 * partition mode), each child is an uncorrelated tuple IN:
+	 * {@code (t0.PARTITION_ID, t0.RES_ID) IN (SELECT ...) OR (t0.PARTITION_ID, t0.RES_ID) IN (...)}.
+	 * The subqueries don't depend on the outer row, which lets the database evaluate each one once per search
+	 * rather than once per outer row. On Citus, a correlated EXISTS whose subquery holds a reference target
+	 * subquery makes each worker re-scan the target rows for every row it filters.
+	 * <p>
+	 * Otherwise, each child is an EXISTS correlated on PARTITION_ID and RES_ID:
+	 * {@code EXISTS (SELECT ... WHERE correlated) OR EXISTS (...)}.
 	 *
 	 * @param theChildBuilders the child SQL builders (one per subquery, must use "s" alias prefix)
 	 * @param theOuterJoinColumns the outer query's join columns (must be partitioned)
@@ -94,13 +119,44 @@ public final class TuplePredicateBuilder {
 		Validate.isTrue(
 				theOuterJoinColumns.isPartitioned(),
 				"toInSubquery requires partitioned join columns with both PARTITION_ID and RES_ID");
-		ComboCondition orExists = ComboCondition.or();
+		boolean uncorrelated = mySearchQueryBuilder.isUseSubqueriesForChainedReferenceTargets();
+		ComboCondition retVal = ComboCondition.or();
 		for (SearchQueryBuilder childBuilder : theChildBuilders) {
 			BaseJoiningPredicateBuilder childRoot = childBuilder.getOrCreateFirstPredicateBuilder();
-			addCorrelationPredicates(childBuilder, childRoot, theOuterJoinColumns);
-			orExists.addCondition(UnaryCondition.exists(new Subquery(childBuilder.getSelect())));
+			if (uncorrelated) {
+				retVal.addCondition(toUncorrelatedInSubquery(theOuterJoinColumns, childBuilder));
+			} else {
+				addCorrelationPredicates(childBuilder, childRoot, theOuterJoinColumns);
+				retVal.addCondition(UnaryCondition.exists(new Subquery(childBuilder.getSelect())));
+			}
 		}
-		return orExists;
+		return retVal;
+	}
+
+	/**
+	 * Creates an uncorrelated tuple IN condition.
+	 * <p>
+	 * Produces: {@code (PARTITION_ID, RES_ID) IN (SELECT PARTITION_ID, RES_ID FROM ...)}
+	 * <p>
+	 * MSSQL doesn't support this syntax, so callers must not use it on that database.
+	 *
+	 * @param theJoinColumns the columns compared to the subquery's selected columns (must be partitioned)
+	 * @param theSubQueryBuilder the child SQL builder
+	 */
+	public Condition toUncorrelatedInSubquery(
+			PartitionableJoinColumns theJoinColumns, SearchQueryBuilder theSubQueryBuilder) {
+		Validate.isTrue(
+				theJoinColumns.isPartitioned(),
+				"toUncorrelatedInSubquery requires partitioned join columns with both PARTITION_ID and RES_ID");
+		return new InCondition(
+				new ColumnTupleObject(theJoinColumns.getPartitionIdColumn(), theJoinColumns.getResourceIdColumn()),
+				new Subquery(theSubQueryBuilder.getSelect()));
+	}
+
+	private static boolean isReferenceTarget(PartitionableJoinColumns theJoinColumns) {
+		return theJoinColumns.isPartitioned()
+				&& ResourceLink.TARGET_RES_PARTITION_ID.equals(
+						theJoinColumns.getPartitionIdColumn().getName());
 	}
 
 	private static void addCorrelationPredicates(

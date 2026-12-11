@@ -19,33 +19,52 @@
  */
 package ca.uhn.fhir.mdm.rules.config;
 
+import ca.uhn.fhir.context.ConfigurationException;
+import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.mdm.api.IMdmRuleValidator;
 import ca.uhn.fhir.mdm.api.IMdmSettings;
 import ca.uhn.fhir.mdm.api.MdmModeEnum;
+import ca.uhn.fhir.mdm.rules.json.InvalidEidSystemsException;
 import ca.uhn.fhir.mdm.rules.json.MdmRulesJson;
 import ca.uhn.fhir.util.JsonUtil;
+import org.apache.commons.lang3.Validate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 
 import static ca.uhn.fhir.mdm.api.MdmModeEnum.MATCH_AND_LINK;
 
 @Component
 public class MdmSettings implements IMdmSettings {
 	public static final int DEFAULT_CANDIDATE_SEARCH_LIMIT = 10000;
+	public static final int DEFAULT_WARN_LIMIT = 50;
 	private final IMdmRuleValidator myMdmRuleValidator;
 
 	private boolean myEnabled;
-	private final int myConcurrentConsumers = MDM_DEFAULT_CONCURRENT_CONSUMERS;
+	private int myConcurrentConsumers = MDM_DEFAULT_CONCURRENT_CONSUMERS;
+	private boolean myMatchClaimsEnabled = true;
+	private long myMatchClaimRetentionMillis = DEFAULT_MATCH_CLAIM_RETENTION_MILLIS;
+	private int myMaxRetriesOnConflict = DEFAULT_MAX_RETRIES_ON_CONFLICT;
+	private int mySyncMdmClearMaxLinkCount = DEFAULT_SYNC_MDM_CLEAR_MAX_LINK_COUNT;
 	private String myScriptText;
 	private String mySurvivorshipRules;
 	private MdmRulesJson myMdmRules;
+	private MdmRulesJson myMatchOnlyMdmRules;
 	private boolean myPreventEidUpdates;
 	private String myGoldenResourcePartitionName;
 	private boolean mySearchAllPartitionForMatch = false;
 	private boolean myShouldAutoDeleteGoldenResources = true;
 	private MdmModeEnum myMdmMode = MATCH_AND_LINK;
+	/**
+	 * Whether or not MDM matching should skip placeholder resources
+	 * instead of trying to match them.
+	 * By default, false. But could be set true for
+	 * added efficiency.
+	 */
+	private boolean myIgnorePlaceholderResources = false;
 
 	/**
 	 * If disabled, the underlying MDM system will operate under the following assumptions:
@@ -57,9 +76,12 @@ public class MdmSettings implements IMdmSettings {
 
 	/**
 	 * When searching for matching candidates, this is the maximum number of candidates that will be retrieved.  If the
-	 * number matched is equal to or higher than this, then an exception will be thrown and candidate matching will be aborted
+	 * number matched is equal to or higher than this, the resource is omitted from MDM matching and tagged
+	 * as having too many candidates
 	 */
-	private int myCandidateSearchLimit = DEFAULT_CANDIDATE_SEARCH_LIMIT;
+	private int myCandidateSearchHardLimit = DEFAULT_CANDIDATE_SEARCH_LIMIT;
+
+	private int myCandidateSearchWarnLimit = DEFAULT_WARN_LIMIT;
 
 	@Autowired
 	public MdmSettings(IMdmRuleValidator theMdmRuleValidator) {
@@ -77,17 +99,109 @@ public class MdmSettings implements IMdmSettings {
 	}
 
 	@Override
+	public boolean isIgnorePlaceholderResources() {
+		return myIgnorePlaceholderResources;
+	}
+
+	/**
+	 * Set IgnorePlaceholderResources.
+	 * Placeholder resources (provided they are allowed) are ignored during MDM
+	 * match operations.
+	 */
+	public void setIgnorePlaceholderResources(boolean theIgnorePlaceholderResources) {
+		myIgnorePlaceholderResources = theIgnorePlaceholderResources;
+	}
+
+	@Override
 	public int getConcurrentConsumers() {
 		return myConcurrentConsumers;
+	}
+
+	/**
+	 * Sets the number of concurrent MDM consumers. This is read when the MDM consumer starts, so changing it
+	 * afterwards has no effect.
+	 */
+	public MdmSettings setConcurrentConsumers(int theConcurrentConsumers) {
+		myConcurrentConsumers = theConcurrentConsumers;
+		return this;
+	}
+
+	@Override
+	public boolean isMatchClaimsEnabled() {
+		return myMatchClaimsEnabled;
+	}
+
+	/**
+	 * @see IMdmSettings#isMatchClaimsEnabled()
+	 */
+	public MdmSettings setMatchClaimsEnabled(boolean theMatchClaimsEnabled) {
+		myMatchClaimsEnabled = theMatchClaimsEnabled;
+		return this;
+	}
+
+	@Override
+	public long getMatchClaimRetentionMillis() {
+		return myMatchClaimRetentionMillis;
+	}
+
+	/**
+	 * @see IMdmSettings#getMatchClaimRetentionMillis()
+	 */
+	public MdmSettings setMatchClaimRetentionMillis(long theMatchClaimRetentionMillis) {
+		myMatchClaimRetentionMillis = theMatchClaimRetentionMillis;
+		return this;
+	}
+
+	@Override
+	public int getMaxRetriesOnConflict() {
+		return myMaxRetriesOnConflict;
+	}
+
+	/**
+	 * @see IMdmSettings#getMaxRetriesOnConflict()
+	 */
+	public MdmSettings setMaxRetriesOnConflict(int theMaxRetriesOnConflict) {
+		myMaxRetriesOnConflict = theMaxRetriesOnConflict;
+		return this;
+	}
+
+	@Override
+	public int getSyncMdmClearMaxLinkCount() {
+		return mySyncMdmClearMaxLinkCount;
+	}
+
+	/**
+	 * @see IMdmSettings#getSyncMdmClearMaxLinkCount()
+	 * @throws IllegalArgumentException if the count is not positive
+	 */
+	public MdmSettings setSyncMdmClearMaxLinkCount(int theSyncMdmClearMaxLinkCount) {
+		Validate.isTrue(
+				theSyncMdmClearMaxLinkCount > 0,
+				Msg.code(3093) + "Synchronous MDM clear max link count must be positive, was %d",
+				theSyncMdmClearMaxLinkCount);
+		mySyncMdmClearMaxLinkCount = theSyncMdmClearMaxLinkCount;
+		return this;
 	}
 
 	public String getScriptText() {
 		return myScriptText;
 	}
 
+	/**
+	 * @throws ConfigurationException if the rules document configures {@code eidSystems} incorrectly, that
+	 * being an error in a document the implementer wrote rather than an internal one
+	 */
 	public MdmSettings setScriptText(String theScriptText) throws IOException {
 		myScriptText = theScriptText;
-		setMdmRules(JsonUtil.deserialize(theScriptText, MdmRulesJson.class));
+		// Read through the stream overload rather than JsonUtil.deserialize(String, Class), which reports
+		// every parse failure as an internal error, so that an invalid eidSystems entry can be told apart
+		// from the rest and reported as the configuration error it is.
+		try (ByteArrayInputStream scriptStream =
+				new ByteArrayInputStream(theScriptText.getBytes(StandardCharsets.UTF_8))) {
+			setMdmRules(JsonUtil.deserialize(scriptStream, MdmRulesJson.class));
+		} catch (InvalidEidSystemsException e) {
+			throw new ConfigurationException(Msg.code(3046) + e.getOriginalMessage(), e);
+		}
 		return this;
 	}
 
@@ -109,6 +223,25 @@ public class MdmSettings implements IMdmSettings {
 	public MdmSettings setMdmRules(MdmRulesJson theMdmRules) {
 		myMdmRuleValidator.validate(theMdmRules);
 		myMdmRules = theMdmRules;
+		return this;
+	}
+
+	@Override
+	public MdmRulesJson getMatchOnlyMdmRules() {
+		return myMatchOnlyMdmRules != null ? myMatchOnlyMdmRules : getMdmRules();
+	}
+
+	/**
+	 * Sets the rules the read-only {@code $match} and {@code $mdm-match} operations score with.
+	 *
+	 * @param theMatchOnlyMdmRules the match only rules, or {@code null}
+	 * @throws ConfigurationException if the match only rules are invalid
+	 */
+	public MdmSettings setMatchOnlyMdmRules(MdmRulesJson theMatchOnlyMdmRules) {
+		if (theMatchOnlyMdmRules != null) {
+			myMdmRuleValidator.validate(theMatchOnlyMdmRules);
+		}
+		myMatchOnlyMdmRules = theMatchOnlyMdmRules;
 		return this;
 	}
 
@@ -137,11 +270,20 @@ public class MdmSettings implements IMdmSettings {
 
 	@Override
 	public int getCandidateSearchLimit() {
-		return myCandidateSearchLimit;
+		return myCandidateSearchHardLimit;
+	}
+
+	@Override
+	public int getCandidateSearchWarnLimit() {
+		return myCandidateSearchWarnLimit;
+	}
+
+	public void setCandidateSearchWarnLimit(int theWarnLimit) {
+		myCandidateSearchWarnLimit = theWarnLimit;
 	}
 
 	public void setCandidateSearchLimit(int theCandidateSearchLimit) {
-		myCandidateSearchLimit = theCandidateSearchLimit;
+		myCandidateSearchHardLimit = theCandidateSearchLimit;
 	}
 
 	@Override

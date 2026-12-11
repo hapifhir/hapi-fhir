@@ -8,12 +8,14 @@ import ca.uhn.fhir.context.support.IValidationSupport.CodeValidationIssueCode;
 import ca.uhn.fhir.context.support.IValidationSupport.CodeValidationIssueCoding;
 import ca.uhn.fhir.context.support.IValidationSupport.CodeValidationResult;
 import ca.uhn.fhir.context.support.IValidationSupport.IssueSeverity;
+import ca.uhn.fhir.context.support.ValidateCodeRequest;
 import ca.uhn.fhir.context.support.ValidationSupportContext;
 import ca.uhn.fhir.fhirpath.BaseValidationTestWithInlineMocks;
 import org.hl7.fhir.r4.model.CodeSystem;
 import org.hl7.fhir.r4.model.Enumerations;
 import org.hl7.fhir.r4.model.StructureDefinition;
 import org.hl7.fhir.r5.model.Coding;
+import org.hl7.fhir.r5.model.OperationOutcome;
 import org.hl7.fhir.r5.model.PackageInformation;
 import org.hl7.fhir.r5.model.Resource;
 import org.hl7.fhir.r5.model.ValueSet;
@@ -23,12 +25,14 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.ForkJoinTask;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -96,14 +100,150 @@ public class WorkerContextValidationSupportAdapterTest extends BaseValidationTes
 		org.hl7.fhir.r5.model.ValueSet valueSet = new ValueSet();
 		valueSet.getCompose().addInclude().setSystem("http://codesystems.com/system").addConcept().setCode("code0");
 		valueSet.getCompose().addInclude().setSystem("http://codesystems.com/system2").addConcept().setCode("code2");
-		when(myValidationSupport.validateCodeInValueSet(any(), any(), any(), any(), any(), any())).thenReturn(mock(IValidationSupport.CodeValidationResult.class));
+		when(myValidationSupport.validateCodeInValueSet(any(), any(), any(), any(), any(), any())).thenReturn(new CodeValidationResult().setCode("code0"));
 
 		// execute
 		myWorkerContextWrapper.validateCode(new ValidationOptions(), "code0", valueSet);
 
 		// verify
 		verify(myValidationSupport, times(1)).validateCodeInValueSet(any(), any(), eq("http://codesystems.com/system"), eq("code0"), any(), any());
-		verify(myValidationSupport, times(1)).validateCode(any(), any(), eq("http://codesystems.com/system"), eq("code0"), any(), any());
+		verify(myValidationSupport, times(1)).validateCode(any(), any(), requestWith("http://codesystems.com/system", null, "code0"));
+	}
+
+	// Created by Claude Opus 5
+	@Test
+	public void validateCode_systemInferredFromVersionedInclude_namesTheVersionSeparately() {
+		// setup
+		setupValidation();
+
+		// The system taken from an include that names a version already has the version on it
+		ValueSet valueSet = new ValueSet();
+		valueSet.getCompose()
+			.addInclude()
+			.setSystem("http://codesystems.com/system")
+			.setVersion("1.0.0")
+			.addConcept()
+			.setCode("code0");
+
+		CodeValidationResult valueSetResult = new CodeValidationResult().setCode("code0").setCodeSystemVersion("1.0.0");
+		when(myValidationSupport.validateCodeInValueSet(any(), any(), any(), any(), any(), any())).thenReturn(valueSetResult);
+
+		// execute
+		myWorkerContextWrapper.validateCode(new ValidationOptions(), "code0", valueSet);
+
+		// verify
+		verify(myValidationSupport, times(1)).validateCode(any(), any(), requestWith("http://codesystems.com/system", "1.0.0", "code0"));
+	}
+
+	// Created by Claude Opus 5.5
+	@Test
+	void validateCode_systemInferredFromVersionedIncludeAndValueSetAnsweredWithAnotherVersion_checksThatVersion() {
+		// setup
+		setupValidation();
+
+		ValueSet valueSet = new ValueSet();
+		valueSet.getCompose()
+			.addInclude()
+			.setSystem("http://codesystems.com/system")
+			.setVersion("1.0.0")
+			.addConcept()
+			.setCode("code0");
+
+		// The ValueSet check used the current version in place of the one the include names
+		CodeValidationResult valueSetResult = new CodeValidationResult().setCode("code0").setCodeSystemVersion("2.0.0");
+		when(myValidationSupport.validateCodeInValueSet(any(), any(), any(), any(), any(), any())).thenReturn(valueSetResult);
+
+		// execute
+		myWorkerContextWrapper.validateCode(new ValidationOptions(), "code0", valueSet);
+
+		// verify
+		verify(myValidationSupport, times(1)).validateCode(any(), any(), requestWith("http://codesystems.com/system", "2.0.0", "code0"));
+	}
+
+	// Created by Claude Opus 5
+	@Test
+	public void validateCode_codingNamesACodeSystemVersion_checksThatVersion() {
+		// setup
+		setupValidation();
+
+		ValueSet valueSet = new ValueSet();
+		valueSet.getCompose().addInclude().setSystem("http://codesystems.com/system").addConcept().setCode("code0");
+
+		// The ValueSet check answered with another version; the coding's own version is still the one checked
+		CodeValidationResult valueSetResult = new CodeValidationResult().setCode("code0").setCodeSystemVersion("2.0.0");
+		when(myValidationSupport.validateCodeInValueSet(any(), any(), any(), any(), any(), any())).thenReturn(valueSetResult);
+
+		Coding coding = new Coding("http://codesystems.com/system", "code0", "");
+		coding.setVersion("1.0.0");
+
+		// execute
+		myWorkerContextWrapper.validateCode(new ValidationOptions(), coding, valueSet);
+
+		// verify
+		verify(myValidationSupport, times(1)).validateCode(any(), any(), requestWith("http://codesystems.com/system", "1.0.0", "code0"));
+	}
+
+	// Created by Claude Opus 5
+	@Test
+	public void validateCode_callerNamesNoVersion_checksTheVersionTheValueSetAnsweredWith() {
+		// setup
+		setupValidation();
+
+		ValueSet valueSet = new ValueSet();
+		valueSet.getCompose().addInclude().setSystem("http://codesystems.com/system").addConcept().setCode("code0");
+
+		CodeValidationResult valueSetResult = new CodeValidationResult().setCode("code0").setCodeSystemVersion("2.0.0");
+		when(myValidationSupport.validateCodeInValueSet(any(), any(), any(), any(), any(), any())).thenReturn(valueSetResult);
+
+		// execute
+		myWorkerContextWrapper.validateCode(new ValidationOptions(), new Coding("http://codesystems.com/system", "code0", ""), valueSet);
+
+		// verify
+		verify(myValidationSupport, times(1)).validateCode(any(), any(), requestWith("http://codesystems.com/system", "2.0.0", "code0"));
+	}
+
+	// Created by Claude Opus 5
+	@Test
+	public void validateCode_systemAndVersionGivenSeparately_checksThatVersion() {
+		// setup
+		setupValidation();
+
+		ValueSet valueSet = new ValueSet();
+		valueSet.getCompose().addInclude().setSystem("http://codesystems.com/system").addConcept().setCode("code0");
+
+		when(myValidationSupport.validateCodeInValueSet(any(), any(), any(), any(), any(), any())).thenReturn(new CodeValidationResult().setCode("code0"));
+
+		// execute
+		myWorkerContextWrapper.validateCode(new ValidationOptions(), "http://codesystems.com/system", "1.0.0", "code0", "", valueSet);
+
+		// verify
+		verify(myValidationSupport, times(1)).validateCode(any(), any(), requestWith("http://codesystems.com/system", "1.0.0", "code0"));
+	}
+
+	// Created by Claude Opus 5
+	@Test
+	public void validateCode_noValueSetAndVersionGivenSeparately_checksThatVersion() {
+		// setup
+		setupValidation();
+
+		// execute
+		myWorkerContextWrapper.validateCode(new ValidationOptions(), "http://codesystems.com/system", "1.0.0", "code0", "");
+
+		// verify
+		verify(myValidationSupport, times(1)).validateCode(any(), any(), requestWith("http://codesystems.com/system", "1.0.0", "code0"));
+	}
+
+	// Created by Claude Opus 5
+	@Test
+	public void validateCode_noValueSetAndNoSystem_doesNotFail() {
+		// setup
+		setupValidation();
+
+		// execute
+		myWorkerContextWrapper.validateCode(new ValidationOptions(), null, "1.0.0", "code0", "");
+
+		// verify
+		verify(myValidationSupport, times(1)).validateCode(any(), any(), requestWith(null, "1.0.0", "code0"));
 	}
 
 	@Test
@@ -119,7 +259,70 @@ public class WorkerContextValidationSupportAdapterTest extends BaseValidationTes
 
 		// verify
 		verify(myValidationSupport, times(1)).validateCodeInValueSet(any(), any(), eq(null), eq("code1"), any(), any());
-		verify(myValidationSupport, never()).validateCode(any(), any(), any(), any(), any(), any());
+		verify(myValidationSupport, never()).validateCode(any(), any(), any());
+	}
+
+	// Created by Claude Opus 5.5
+	@Test
+	public void validateCode_systemInferredAndCodeNotInValueSet_reportsOnlyTheValueSetIssue() {
+		// setup
+		setupValidation();
+
+		// A single include gives the system without checking the code is in it
+		ValueSet valueSet = new ValueSet();
+		valueSet.getCompose().addInclude().setSystem("http://codesystems.com/system").addConcept().setCode("code0");
+
+		CodeValidationResult valueSetResult = new CodeValidationResult()
+			.setSeverity(IssueSeverity.ERROR)
+			.setMessage("Not in VS")
+			.addIssue(new CodeValidationIssue("Not in VS", IssueSeverity.ERROR, CodeValidationIssueCode.CODE_INVALID, CodeValidationIssueCoding.NOT_IN_VS));
+		when(myValidationSupport.validateCodeInValueSet(any(), any(), any(), any(), any(), any())).thenReturn(valueSetResult);
+		CodeValidationResult codeSystemResult = new CodeValidationResult()
+			.setSeverity(IssueSeverity.ERROR)
+			.setMessage("Not in CS")
+			.addIssue(new CodeValidationIssue("Not in CS", IssueSeverity.ERROR, CodeValidationIssueCode.INVALID, CodeValidationIssueCoding.INVALID_CODE));
+		when(myValidationSupport.validateCode(any(), any(), any())).thenReturn(codeSystemResult);
+
+		// execute
+		ValidationResult result = myWorkerContextWrapper.validateCode(new ValidationOptions().withGuessSystem(), "code1", valueSet);
+
+		// verify: the caller never named the system, so the code is not wrong for it - like Ontoserver and tx.fhir.org
+		verify(myValidationSupport, never()).validateCode(any(), any(), any());
+		assertThat(result.getIssues())
+			.singleElement()
+			.satisfies(issue -> {
+				assertThat(issue.getSeverity()).isEqualTo(OperationOutcome.IssueSeverity.ERROR);
+				assertThat(issue.getDetails().hasCoding(CodeValidationIssueCoding.TX_ISSUE_SYSTEM, "not-in-vs")).isTrue();
+			});
+	}
+
+	// Created by Claude Opus 5.5
+	@Test
+	public void validateCode_codingNamesSystemAndCodeNotInValueSet_alsoReportsTheCodeSystemIssue() {
+		// setup
+		setupValidation();
+
+		ValueSet valueSet = new ValueSet();
+		valueSet.getCompose().addInclude().setSystem("http://codesystems.com/system").addConcept().setCode("code0");
+
+		CodeValidationResult valueSetResult = new CodeValidationResult()
+			.setSeverity(IssueSeverity.ERROR)
+			.setMessage("Not in VS")
+			.addIssue(new CodeValidationIssue("Not in VS", IssueSeverity.ERROR, CodeValidationIssueCode.CODE_INVALID, CodeValidationIssueCoding.NOT_IN_VS));
+		when(myValidationSupport.validateCodeInValueSet(any(), any(), any(), any(), any(), any())).thenReturn(valueSetResult);
+		CodeValidationResult codeSystemResult = new CodeValidationResult()
+			.setSeverity(IssueSeverity.ERROR)
+			.setMessage("Not in CS")
+			.addIssue(new CodeValidationIssue("Not in CS", IssueSeverity.ERROR, CodeValidationIssueCode.INVALID, CodeValidationIssueCoding.INVALID_CODE));
+		when(myValidationSupport.validateCode(any(), any(), requestWith("http://codesystems.com/system", null, "code1"))).thenReturn(codeSystemResult);
+
+		// execute
+		ValidationResult result = myWorkerContextWrapper.validateCode(new ValidationOptions(), new Coding("http://codesystems.com/system", "code1", ""), valueSet);
+
+		// verify: a Coding that names the system must hold a code that system defines
+		assertThat(result.getIssues())
+			.extracting(issue -> issue.getDetails().getCodingFirstRep().getCode())
+			.containsExactly("not-in-vs", "invalid-code");
 	}
 
 	@Test
@@ -137,7 +340,7 @@ public class WorkerContextValidationSupportAdapterTest extends BaseValidationTes
 		String issueMessage = "Code not in here!";
 		CodeValidationIssue codeValidationIssue = new CodeValidationIssue(issueMessage, IssueSeverity.ERROR, CodeValidationIssueCode.NOT_FOUND, CodeValidationIssueCoding.NOT_FOUND);
 		CodeValidationResult codeValResult = new CodeValidationResult().setMessage("Bad code in CS").setCode(badCode).setCodeSystemName(system).setSeverity(IssueSeverity.ERROR).addIssue(codeValidationIssue);
-		when(myValidationSupport.validateCode(any(), any(), eq("http://codesystems.com/system"), eq(badCode) , any(), eq(null))).thenReturn(codeValResult);
+		when(myValidationSupport.validateCode(any(), any(), requestWith("http://codesystems.com/system", null, badCode))).thenReturn(codeValResult);
 
 		ForkJoinPool pool = ForkJoinPool.commonPool();
 		List<ForkJoinTask<?>> futures = new ArrayList<>();
@@ -308,4 +511,14 @@ public class WorkerContextValidationSupportAdapterTest extends BaseValidationTes
 		when(mockValidationSupport.getFhirContext()).thenReturn(ourCtx);
 		return mockValidationSupport;
 	}
+
+	// Created by Claude Opus 5
+	private static ValidateCodeRequest requestWith(String theCodeSystem, String theCodeSystemVersion, String theCode) {
+		// argThat matchers are also applied to the stubbing-time invocation, where the argument is null
+		return argThat(request -> request != null
+			&& Objects.equals(theCodeSystem, request.getCodeSystem())
+			&& Objects.equals(theCodeSystemVersion, request.getCodeSystemVersion())
+			&& Objects.equals(theCode, request.getCode()));
+	}
+
 }

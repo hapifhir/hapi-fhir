@@ -20,14 +20,18 @@
 package ca.uhn.fhir.jpa.search.builder.sql;
 
 import ca.uhn.fhir.context.FhirContext;
+import ca.uhn.fhir.context.RuntimeSearchParam;
 import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.config.HibernatePropertiesProvider;
 import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
+import ca.uhn.fhir.jpa.model.dialect.IHapiFhirDialect;
 import ca.uhn.fhir.jpa.model.entity.StorageSettings;
 import ca.uhn.fhir.jpa.search.builder.QueryStack;
 import ca.uhn.fhir.jpa.search.builder.predicate.BaseJoiningPredicateBuilder;
+import ca.uhn.fhir.jpa.search.builder.predicate.BaseSearchParamPredicateBuilder;
+import ca.uhn.fhir.jpa.search.builder.predicate.BaseTokenPredicateBuilder;
 import ca.uhn.fhir.jpa.search.builder.predicate.ComboNonUniqueSearchParameterPredicateBuilder;
 import ca.uhn.fhir.jpa.search.builder.predicate.ComboUniqueSearchParameterPredicateBuilder;
 import ca.uhn.fhir.jpa.search.builder.predicate.CoordsPredicateBuilder;
@@ -46,6 +50,8 @@ import ca.uhn.fhir.jpa.search.builder.predicate.StringPredicateBuilder;
 import ca.uhn.fhir.jpa.search.builder.predicate.TagPredicateBuilder;
 import ca.uhn.fhir.jpa.search.builder.predicate.TokenPredicateBuilder;
 import ca.uhn.fhir.jpa.search.builder.predicate.UriPredicateBuilder;
+import ca.uhn.fhir.jpa.util.QueryParameterUtils;
+import ca.uhn.fhir.rest.api.RestSearchParameterTypeEnum;
 import ca.uhn.fhir.rest.api.SearchIncludeDeletedEnum;
 import ca.uhn.fhir.rest.param.DateParam;
 import ca.uhn.fhir.rest.param.DateRangeParam;
@@ -54,6 +60,7 @@ import com.healthmarketscience.sqlbuilder.BinaryCondition;
 import com.healthmarketscience.sqlbuilder.ComboCondition;
 import com.healthmarketscience.sqlbuilder.ComboExpression;
 import com.healthmarketscience.sqlbuilder.Condition;
+import com.healthmarketscience.sqlbuilder.CustomSql;
 import com.healthmarketscience.sqlbuilder.FunctionCall;
 import com.healthmarketscience.sqlbuilder.InCondition;
 import com.healthmarketscience.sqlbuilder.NotCondition;
@@ -68,21 +75,27 @@ import com.healthmarketscience.sqlbuilder.dbspec.basic.DbTable;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.hibernate.dialect.Dialect;
+import org.hibernate.dialect.MySQLDialect;
+import org.hibernate.dialect.PostgreSQLDialect;
 import org.hibernate.dialect.SQLServerDialect;
 import org.hibernate.dialect.pagination.AbstractLimitHandler;
+import org.hibernate.query.TypedParameterValue;
 import org.hibernate.query.internal.QueryOptionsImpl;
 import org.hibernate.query.spi.Limit;
 import org.hibernate.query.spi.QueryOptions;
+import org.hibernate.type.StandardBasicTypes;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
+import static ca.uhn.fhir.rest.api.RestSearchParameterTypeEnum.TOKEN;
 import static ca.uhn.fhir.rest.param.ParamPrefixEnum.GREATERTHAN;
 import static ca.uhn.fhir.rest.param.ParamPrefixEnum.GREATERTHAN_OR_EQUALS;
 import static ca.uhn.fhir.rest.param.ParamPrefixEnum.LESSTHAN;
@@ -94,6 +107,12 @@ public class SearchQueryBuilder {
 
 	private static final String DEFAULT_ALIAS_PREFIX = DbSpec.DEFAULT_ALIAS_PREFIX;
 	private static final String CHILD_ALIAS_PREFIX = "s";
+
+	/**
+	 * Renders as the SQL <code>IN</code> operator between a column and a subselect. The surrounding
+	 * spaces matter: the SQL builder library appends the operator verbatim.
+	 */
+	private static final String SQL_IN_OPERATOR = " IN ";
 
 	private static final Logger ourLog = LoggerFactory.getLogger(SearchQueryBuilder.class);
 	private final String myBindVariableSubstitutionBase;
@@ -109,14 +128,13 @@ public class SearchQueryBuilder {
 	private final SqlObjectFactory mySqlBuilderFactory;
 	private final boolean myCountQuery;
 	private final Dialect myDialect;
+	private final HibernatePropertiesProvider myDialectProvider;
 	private final boolean mySelectPartitionId;
 	private boolean mySelectResourceType;
 	private boolean myMatchNothing;
 	private ResourceTablePredicateBuilder myResourceTableRoot;
 	private boolean myHaveAtLeastOnePredicate;
 	private BaseJoiningPredicateBuilder myFirstPredicateBuilder;
-	private boolean dialectIsMsSql;
-	private boolean dialectIsMySql;
 	private boolean myNeedResourceTableRoot;
 	private int myNextNearnessColumnId = 0;
 	private DbColumn mySelectedResourceIdColumn;
@@ -145,11 +163,12 @@ public class SearchQueryBuilder {
 				theSqlBuilderFactory,
 				UUID.randomUUID() + "-",
 				theDialectProvider.getDialect(),
+				theDialectProvider,
 				theCountQuery,
 				new ArrayList<>(),
 				thePartitionSettings.isPartitioningEnabled(),
 				theSelectResourceType,
-				DEFAULT_ALIAS_PREFIX);
+				new DbSpec(DEFAULT_ALIAS_PREFIX));
 	}
 
 	/**
@@ -164,11 +183,12 @@ public class SearchQueryBuilder {
 			SqlObjectFactory theSqlBuilderFactory,
 			String theBindVariableSubstitutionBase,
 			Dialect theDialect,
+			HibernatePropertiesProvider theDialectProvider,
 			boolean theCountQuery,
 			ArrayList<Object> theBindVariableValues,
 			boolean theSelectPartitionId,
 			boolean theSelectResourceType,
-			String theAliasPrefix) {
+			DbSpec theSpec) {
 		myFhirContext = theFhirContext;
 		myStorageSettings = theStorageSettings;
 		myPartitionSettings = thePartitionSettings;
@@ -177,14 +197,8 @@ public class SearchQueryBuilder {
 		mySqlBuilderFactory = theSqlBuilderFactory;
 		myCountQuery = theCountQuery;
 		myDialect = theDialect;
-		if (myDialect instanceof org.hibernate.dialect.MySQLDialect) {
-			dialectIsMySql = true;
-		}
-		if (myDialect instanceof org.hibernate.dialect.SQLServerDialect) {
-			dialectIsMsSql = true;
-		}
-
-		mySpec = new DbSpec(theAliasPrefix);
+		myDialectProvider = theDialectProvider;
+		mySpec = theSpec;
 		mySchema = mySpec.addDefaultSchema();
 		mySelect = new SelectQuery();
 
@@ -384,6 +398,29 @@ public class SearchQueryBuilder {
 	}
 
 	/**
+	 * Adds a predicate builder for a TOKEN search parameter.
+	 * If a custom-index provider is configured, it builds the predicate; otherwise it falls back to the built-in token table.
+	 */
+	public BaseTokenPredicateBuilder addTokenPredicateBuilder(
+			@Nullable DbColumn[] theSourceJoinColumn, RuntimeSearchParam theSearchParam) {
+		Optional<BaseSearchParamPredicateBuilder> custom = getCustomPredicateBuilder(TOKEN, theSearchParam.getName());
+		if (custom.isPresent()) {
+			BaseTokenPredicateBuilder retVal = (BaseTokenPredicateBuilder) custom.get();
+			addTable(retVal, theSourceJoinColumn);
+			return retVal;
+		}
+		return addTokenPredicateBuilder(theSourceJoinColumn);
+	}
+
+	/**
+	 * Returns a custom-index predicate builder for the given search parameter, or empty if none handles it.
+	 */
+	public Optional<BaseSearchParamPredicateBuilder> getCustomPredicateBuilder(
+			RestSearchParameterTypeEnum theParamType, String theParamName) {
+		return mySqlBuilderFactory.provideCustomPredicateBuilder(this, theParamType, theParamName);
+	}
+
+	/**
 	 * Create a predicate builder for selecting on a TOKEN search parameter
 	 */
 	public TokenPredicateBuilder createTokenPredicateBuilder() {
@@ -536,6 +573,88 @@ public class SearchQueryBuilder {
 
 	public boolean isIncludePartitionIdInJoins() {
 		return mySelectPartitionId && myPartitionSettings.isDatabasePartitionMode();
+	}
+
+	/**
+	 * Should a chained search reach each reference target through an uncorrelated subquery instead of
+	 * a join?
+	 * <p>
+	 * This only applies when contained resource indexing is enabled. A chained search such as
+	 * {@code ServiceRequest?subject:Patient.identifier=sys|MRN} must then match the identifier indexed
+	 * on the ServiceRequest itself (a contained Patient) or on a referenced Patient. In database
+	 * partition mode, the two cases are combined with an {@code OR}, each matching the outer query on
+	 * {@code PARTITION_ID} and {@code RES_ID}.
+	 * <p>
+	 * Other databases match each case with an {@code EXISTS} correlated to the outer query, and reach
+	 * the referenced Patient with a join:
+	 * <pre>
+	 * EXISTS (SELECT ... FROM HFJ_RES_LINK s0
+	 *   INNER JOIN HFJ_SPIDX_TOKEN s1
+	 *     ON s0.TARGET_RES_PARTITION_ID = s1.PARTITION_ID AND s0.TARGET_RESOURCE_ID = s1.RES_ID
+	 *   WHERE ... AND s0.PARTITION_ID = t0.PARTITION_ID AND s0.SRC_RESOURCE_ID = t0.RES_ID)
+	 * </pre>
+	 * Citus distributes every table on {@code PARTITION_ID}. The join above uses
+	 * {@code TARGET_RES_PARTITION_ID} instead, and the target row may sit on another worker. Citus can
+	 * repartition such a join in a top-level query, but not inside a correlated subquery, and fails with
+	 * "complex joins are only supported when all distributed tables are co-located and joined on their
+	 * distribution columns". Enabling {@code citus.enable_repartition_joins} does not help.
+	 * <p>
+	 * With uncorrelated subqueries, the referenced-Patient case becomes:
+	 * <pre>
+	 * (t0.PARTITION_ID, t0.RES_ID) IN (SELECT s0.PARTITION_ID, s0.SRC_RESOURCE_ID FROM HFJ_RES_LINK s0
+	 *   WHERE ... AND (s0.TARGET_RES_PARTITION_ID, s0.TARGET_RESOURCE_ID) IN
+	 *     (SELECT s1.PARTITION_ID, s1.RES_ID FROM HFJ_SPIDX_TOKEN s1 WHERE s1.HASH_SYS_AND_VALUE = ?))
+	 * </pre>
+	 * The contained case uses the same outer tuple {@code IN}. No subquery depends on the outer row.
+	 * Citus runs each subquery once on its own and then uses its rows in the enclosing query, which
+	 * works with or without repartition joins. A correlated {@code EXISTS} around the link subquery
+	 * would instead make each worker re-scan the target rows for every row of {@code t0}. A longer chain
+	 * nests one subquery per link.
+	 * <p>
+	 * Only Postgres dialects use this form, in database partition mode only:
+	 * <ul>
+	 * <li>MSSQL rejects tuple {@code IN} syntax.</li>
+	 * <li>Without database partition mode, the two cases are combined with a {@code UNION ALL} on
+	 * {@code RES_ID} and no correlated subquery is generated.</li>
+	 * <li>Other databases keep the join and their existing query plans.</li>
+	 * </ul>
+	 */
+	public boolean isUseSubqueriesForChainedReferenceTargets() {
+		return isPostgres() && isIncludePartitionIdInJoins();
+	}
+
+	/**
+	 * Does a {@code :not} on the target of a reference, such as {@code Observation?encounter.class:not=AMB},
+	 * use an uncorrelated tuple {@code NOT IN}? See {@link TuplePredicateBuilder#toNotInSubquery}.
+	 * <p>
+	 * In database partition mode, every database that supports tuple {@code IN} syntax does. The others, such as MSSQL
+	 * and Derby, keep a correlated {@code NOT EXISTS}.
+	 */
+	public boolean isUseUncorrelatedNotInForReferenceTargets() {
+		return isIncludePartitionIdInJoins() && myDialect.supportsRowValueConstructorSyntaxInInSubQuery();
+	}
+
+	private boolean isPostgres() {
+		return myDialect instanceof PostgreSQLDialect;
+	}
+
+	/**
+	 * MariaDB is included: its Hibernate dialect extends {@link MySQLDialect}.
+	 */
+	private boolean isMySql() {
+		return myDialect instanceof MySQLDialect;
+	}
+
+	private boolean isMsSql() {
+		return myDialect instanceof SQLServerDialect;
+	}
+
+	/**
+	 * Can an {@code ORDER BY} use {@code NULLS FIRST} and {@code NULLS LAST}? MariaDB, MySQL and MSSQL
+	 * reject that syntax.
+	 */
+	private boolean supportsNullsFirstSyntax() {
+		return !isMySql() && !isMsSql();
 	}
 
 	public void addJoin(DbTable theFromTable, DbTable theToTable, DbColumn[] theFromColumn, DbColumn[] theToColumn) {
@@ -771,7 +890,8 @@ public class SearchQueryBuilder {
 	}
 
 	/**
-	 * Create a resource table predicate builder that optionally includes resource type and deleted predicates
+	 * Create a resource table predicate builder that optionally includes resource type and deleted predicates.
+	 * If the query root is already HFJ_RESOURCE, that root is reused instead of joining HFJ_RESOURCE to itself.
 	 *
 	 * @param theIncludeResourceTypeAndOrDeletedPredicate whether or not to include a resource type predicate, along with an optional deleted predicate based on the next parameter
 	 * @param theIncludeDeletedFlag Four possible values:
@@ -786,9 +906,16 @@ public class SearchQueryBuilder {
 			boolean theIncludeResourceTypeAndOrDeletedPredicate,
 			@Nullable SearchIncludeDeletedEnum theIncludeDeletedFlag) {
 		if (myResourceTableRoot == null) {
-			ResourceTablePredicateBuilder resourceTable =
-					mySqlBuilderFactory.resourceTable(this, theIncludeDeletedFlag);
-			addTable(resourceTable, null);
+			ResourceTablePredicateBuilder resourceTable;
+			if (myFirstPredicateBuilder instanceof ResourceTablePredicateBuilder existingRoot) {
+				// A self-join on the primary key would match the same row, but predicates on the joined
+				// alias can't be used to seek indexes on the root alias (e.g. a RES_UPDATED range when
+				// sorting by _lastUpdated)
+				resourceTable = existingRoot;
+			} else {
+				resourceTable = mySqlBuilderFactory.resourceTable(this, theIncludeDeletedFlag);
+				addTable(resourceTable, null);
+			}
 
 			if (theIncludeResourceTypeAndOrDeletedPredicate) {
 				addResourceTypeAndOrDeletedPredicate(theIncludeDeletedFlag, resourceTable);
@@ -834,6 +961,91 @@ public class SearchQueryBuilder {
 
 	public List<String> generatePlaceholders(Collection<?> theValues) {
 		return theValues.stream().map(this::generatePlaceholder).collect(Collectors.toList());
+	}
+
+	/**
+	 * Creates a predicate constraining the given column to the given list of resource IDs.
+	 * <p>
+	 * Lists holding more than {@link StorageSettings#getBindIdListAsJsonAboveSize()} IDs are bound as a
+	 * single JSON array string which the database unpacks with its own JSON function, instead of one bind
+	 * variable per ID. Useful for large ID lists (eg. the Search Narrowing Interceptor adds one ID per
+	 * authorized compartment - and there could be tens of thousands). It applies to PostgreSQL, Oracle and SQL Server only; every other
+	 * database, and every list at or under the threshold, keeps rendering
+	 * <code>IN (?,?,...)</code>.
+	 * </p>
+	 *
+	 * @param theColumn  the column to constrain
+	 * @param theIds     the resource IDs
+	 * @param theInverse <code>true</code> to negate the predicate
+	 */
+	@Nonnull
+	public Condition createPredicateIdsInList(
+			@Nonnull DbColumn theColumn, @Nonnull List<Long> theIds, boolean theInverse) {
+		String jsonIdListSubselect = createJsonIdListSubselectQueryOrNull(theIds);
+		if (jsonIdListSubselect == null) {
+			return QueryParameterUtils.toEqualToOrInPredicate(theColumn, generatePlaceholders(theIds), theInverse);
+		}
+
+		Condition condition = new BinaryCondition(SQL_IN_OPERATOR, theColumn, new CustomSql(jsonIdListSubselect));
+
+		return theInverse ? new NotCondition(condition) : condition;
+	}
+
+	/**
+	 * Returns the subselect which unpacks the given IDs from a single JSON array bind variable, or
+	 * null when {@link #getIdListJsonSubselectTemplateOrNull(List)} returns null.
+	 */
+	@Nullable
+	private String createJsonIdListSubselectQueryOrNull(List<Long> theIds) {
+		String template = getIdListJsonSubselectTemplateOrNull(theIds);
+		if (template == null) {
+			return null;
+		}
+
+		String json = toJsonArray(theIds);
+		Object bindValue = ((IHapiFhirDialect) myDialect).bindsIdListJsonAsClob()
+				? new TypedParameterValue<>(StandardBasicTypes.MATERIALIZED_CLOB, json)
+				: json;
+		return "(" + String.format(template, quotedPlaceholder(bindValue)) + ")";
+	}
+
+	/**
+	 * Returns the dialect's JSON subselect template, or null if:
+	 * - the number of IDs is at or below the configured threshold, or the threshold is
+	 *   {@link StorageSettings#BIND_ID_LIST_AS_JSON_DISABLED}
+	 * - the database type has no JSON unpacking function
+	 */
+	@Nullable
+	private String getIdListJsonSubselectTemplateOrNull(List<Long> theIds) {
+		int threshold = myStorageSettings.getBindIdListAsJsonAboveSize();
+		if (threshold == StorageSettings.BIND_ID_LIST_AS_JSON_DISABLED || theIds.size() <= threshold) {
+			return null;
+		}
+
+		if (!(myDialect instanceof IHapiFhirDialect hapiFhirDialect) || !myDialectProvider.isJsonUnpackingSupported()) {
+			return null;
+		}
+
+		return hapiFhirDialect.getIdListJsonSubselectTemplate();
+	}
+
+	/**
+	 * Returns a bind variable placeholder for the given value, wrapped in the single quotes
+	 * {@link #generate(Integer, Integer)} expects around a placeholder it is to replace with a
+	 * <code>?</code>. Custom SQL fragments have to add those quotes themselves, since the SQL builder
+	 * library only adds them to values it renders itself.
+	 */
+	@Nonnull
+	private String quotedPlaceholder(Object theValue) {
+		return "'" + generatePlaceholder(theValue) + "'";
+	}
+
+	/**
+	 * Renders the given IDs as a JSON array with no whitespace.
+	 */
+	@Nonnull
+	private static String toJsonArray(List<Long> theIds) {
+		return theIds.stream().map(String::valueOf).collect(Collectors.joining(",", "[", "]"));
 	}
 
 	public int countBindVariables() {
@@ -986,11 +1198,51 @@ public class SearchQueryBuilder {
 				mySqlBuilderFactory,
 				myBindVariableSubstitutionBase,
 				myDialect,
+				myDialectProvider,
 				false,
 				myBindVariableValues,
 				theSelectPartitionId,
 				false,
-				theSelectPartitionId ? CHILD_ALIAS_PREFIX : DEFAULT_ALIAS_PREFIX);
+				new DbSpec(theSelectPartitionId ? CHILD_ALIAS_PREFIX : DEFAULT_ALIAS_PREFIX));
+	}
+
+	/**
+	 * Creates a child builder for a subquery nested inside this builder's query. Its table aliases continue this
+	 * builder's sequence (s0, then s1, ...) instead of restarting, so the nested subquery never reuses an alias of
+	 * the query enclosing it.
+	 */
+	public SearchQueryBuilder newNestedChildSqlBuilder() {
+		return new SearchQueryBuilder(
+				myFhirContext,
+				myStorageSettings,
+				myPartitionSettings,
+				myRequestPartitionId,
+				myResourceType,
+				mySqlBuilderFactory,
+				myBindVariableSubstitutionBase,
+				myDialect,
+				myDialectProvider,
+				false,
+				myBindVariableValues,
+				true,
+				false,
+				new SharedAliasDbSpec(mySpec));
+	}
+
+	/**
+	 * A {@link DbSpec} that takes its table aliases from another spec's sequence.
+	 */
+	private static class SharedAliasDbSpec extends DbSpec {
+		private final DbSpec myAliasSource;
+
+		SharedAliasDbSpec(DbSpec theAliasSource) {
+			myAliasSource = theAliasSource;
+		}
+
+		@Override
+		public String getNextAlias() {
+			return myAliasSource.getNextAlias();
+		}
 	}
 
 	public SelectQuery getSelect() {
@@ -1068,8 +1320,7 @@ public class SearchQueryBuilder {
 			boolean theTheAscending,
 			OrderObject.NullOrder theNullOrder,
 			boolean theUseAggregate) {
-		if ((dialectIsMySql || dialectIsMsSql)) {
-			// MariaDB, MySQL and MSSQL do not support "NULLS FIRST" and "NULLS LAST" syntax.
+		if (!supportsNullsFirstSyntax()) {
 			String direction = theTheAscending ? " ASC" : " DESC";
 			String sortColumnName =
 					theTheColumnValueNormalized.getTable().getAlias() + "." + theTheColumnValueNormalized.getName();
@@ -1112,8 +1363,7 @@ public class SearchQueryBuilder {
 			boolean theAscending,
 			OrderObject.NullOrder theNullOrder,
 			boolean theUseAggregate) {
-		if ((dialectIsMySql || dialectIsMsSql)) {
-			// MariaDB, MySQL and MSSQL do not support "NULLS FIRST" and "NULLS LAST" syntax.
+		if (!supportsNullsFirstSyntax()) {
 			// Null values are always treated as less than non-null values.
 			// As such special handling is required here.
 			String direction;
@@ -1140,8 +1390,7 @@ public class SearchQueryBuilder {
 			boolean theTheAscending,
 			OrderObject.NullOrder theNullOrder,
 			boolean theUseAggregate) {
-		if ((dialectIsMySql || dialectIsMsSql)) {
-			// MariaDB, MySQL and MSSQL do not support "NULLS FIRST" and "NULLS LAST" syntax.
+		if (!supportsNullsFirstSyntax()) {
 			String direction = theTheAscending ? " ASC" : " DESC";
 			String sortColumnName =
 					theTheColumnValueNormalized.getTable().getAlias() + "." + theTheColumnValueNormalized.getName();

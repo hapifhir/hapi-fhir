@@ -34,6 +34,7 @@ import ca.uhn.fhir.batch2.coordinator.ReductionStepExecutorServiceImpl;
 import ca.uhn.fhir.batch2.coordinator.WorkChannelMessageListener;
 import ca.uhn.fhir.batch2.coordinator.WorkChunkProcessor;
 import ca.uhn.fhir.batch2.maintenance.JobMaintenanceServiceImpl;
+import ca.uhn.fhir.batch2.maintenance.WorkChunkHeartbeatService;
 import ca.uhn.fhir.batch2.model.JobWorkNotification;
 import ca.uhn.fhir.batch2.model.JobWorkNotificationJsonMessage;
 import ca.uhn.fhir.broker.api.ChannelConsumerSettings;
@@ -50,6 +51,7 @@ import ca.uhn.fhir.jpa.model.sched.ISchedulerService;
 import ca.uhn.fhir.jpa.partition.IRequestPartitionHelperSvc;
 import ca.uhn.fhir.jpa.searchparam.MatchUrlService;
 import jakarta.annotation.Nonnull;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Bean;
@@ -60,8 +62,13 @@ public abstract class BaseBatch2Config {
 
 	public static final String CHANNEL_NAME = "batch2-work-notification";
 
+	/**
+	 * A provider because subclasses declare the {@link IJobPersistence} bean themselves: injecting that bean here would
+	 * make the configuration depend on itself, and the application context would not start if the bean were requested
+	 * before the configuration exists.
+	 */
 	@Autowired
-	IJobPersistence myPersistence;
+	ObjectProvider<IJobPersistence> myJobPersistenceProvider;
 
 	@Autowired
 	IBrokerClient myBrokerClient;
@@ -79,9 +86,15 @@ public abstract class BaseBatch2Config {
 
 	@Bean
 	public WorkChunkProcessor jobStepExecutorService(
-			BatchJobSender theBatchJobSender, IJobStepExecutionServices theJobStepExecutionServices) {
+			BatchJobSender theBatchJobSender,
+			IJobStepExecutionServices theJobStepExecutionServices,
+			IReductionStepExecutorService theReductionStepExecutorService) {
 		return new WorkChunkProcessor(
-				myPersistence, theBatchJobSender, myHapiTransactionService, theJobStepExecutionServices);
+				myJobPersistenceProvider.getObject(),
+				theBatchJobSender,
+				myHapiTransactionService,
+				theJobStepExecutionServices,
+				theReductionStepExecutorService);
 	}
 
 	@Bean
@@ -93,7 +106,10 @@ public abstract class BaseBatch2Config {
 	public IJobCoordinator batch2JobCoordinator(
 			JobDefinitionRegistry theJobDefinitionRegistry, IHapiTransactionService theTransactionService) {
 		return new JobCoordinatorImpl(
-				myPersistence, theJobDefinitionRegistry, theTransactionService, myInterceptorService);
+				myJobPersistenceProvider.getObject(),
+				theJobDefinitionRegistry,
+				theTransactionService,
+				myInterceptorService);
 	}
 
 	@Bean
@@ -101,13 +117,15 @@ public abstract class BaseBatch2Config {
 			IJobPersistence theJobPersistence,
 			IHapiTransactionService theTransactionService,
 			JobDefinitionRegistry theJobDefinitionRegistry,
-			IJobStepExecutionServices theJobStepExecutionServices) {
+			IJobStepExecutionServices theJobStepExecutionServices,
+			WorkChunkHeartbeatService theWorkChunkHeartbeatService) {
 		return new ReductionStepExecutorServiceImpl(
 				theJobPersistence,
 				theTransactionService,
 				theJobDefinitionRegistry,
 				theJobStepExecutionServices,
-				myInterceptorService);
+				myInterceptorService,
+				theWorkChunkHeartbeatService);
 	}
 
 	@Bean
@@ -116,15 +134,17 @@ public abstract class BaseBatch2Config {
 			JobDefinitionRegistry theJobDefinitionRegistry,
 			JpaStorageSettings theStorageSettings,
 			BatchJobSender theBatchJobSender,
-			IReductionStepExecutorService theReductionStepExecutorService) {
+			IReductionStepExecutorService theReductionStepExecutorService,
+			IJobStepExecutionServices theJobStepExecutionServices) {
 		return new JobMaintenanceServiceImpl(
 				theSchedulerService,
-				myPersistence,
+				myJobPersistenceProvider.getObject(),
 				theStorageSettings,
 				theJobDefinitionRegistry,
 				theBatchJobSender,
 				theReductionStepExecutorService,
-				myInterceptorService);
+				myInterceptorService,
+				theJobStepExecutionServices);
 	}
 
 	@Bean
@@ -144,7 +164,8 @@ public abstract class BaseBatch2Config {
 			@Nonnull IJobMaintenanceService theJobMaintenanceService,
 			IHapiTransactionService theHapiTransactionService,
 			IInterceptorBroadcaster theInterceptorBroadcaster,
-			ISchedulerService theSchedulerSvc) {
+			WorkChunkHeartbeatService theWorkChunkHeartbeatService,
+			IJobStepExecutionServices theJobStepExecutionServices) {
 		return new WorkChannelMessageListener(
 				theJobPersistence,
 				theJobDefinitionRegistry,
@@ -154,7 +175,13 @@ public abstract class BaseBatch2Config {
 				theHapiTransactionService,
 				theInterceptorBroadcaster,
 				myInterceptorService,
-				theSchedulerSvc);
+				theWorkChunkHeartbeatService,
+				theJobStepExecutionServices);
+	}
+
+	@Bean
+	public WorkChunkHeartbeatService workchunkHeartbeatService(ISchedulerService theSchedulerSvc) {
+		return new WorkChunkHeartbeatService(theSchedulerSvc);
 	}
 
 	/**
@@ -170,8 +197,12 @@ public abstract class BaseBatch2Config {
 	@Bean
 	public SmartInitializingSingleton batch2AckTimeoutInitializer(
 			WorkChannelMessageListener theWorkChannelMessageListener,
-			IChannelConsumer<JobWorkNotification> theChannelConsumer) {
-		return () -> theWorkChannelMessageListener.setAckTimeout(theChannelConsumer.getAckTimeout());
+			IChannelConsumer<JobWorkNotification> theChannelConsumer,
+			WorkChunkHeartbeatService theWorkChunkHeartbeatService) {
+		return () -> {
+			theWorkChannelMessageListener.setAckTimeout(theChannelConsumer.getAckTimeout());
+			theWorkChunkHeartbeatService.setAckTimeout(theChannelConsumer.getAckTimeout());
+		};
 	}
 
 	@Bean

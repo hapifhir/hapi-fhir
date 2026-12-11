@@ -28,6 +28,7 @@ import ca.uhn.fhir.rest.api.SearchTotalModeEnum;
 import ca.uhn.fhir.system.HapiSystemProperties;
 import ca.uhn.fhir.util.HapiExtensions;
 import ca.uhn.fhir.validation.FhirValidator;
+import ca.uhn.hapi.fhir.sql.hibernatesvc.IdSequencePoolingStrategy;
 import com.google.common.annotations.Beta;
 import com.google.common.collect.Sets;
 import jakarta.annotation.Nonnull;
@@ -105,6 +106,29 @@ public class JpaStorageSettings extends StorageSettings {
 	public static final int DEFAULT_MAXIMUM_INCLUDES_TO_LOAD_PER_PAGE = 1000;
 
 	public static final int DEFAULT_EXPUNGE_BATCH_SIZE = 800;
+
+	/**
+	 * Default value for {@link #setSearchUrlCleanupBatchSize(int)}
+	 *
+	 * @since 9.0.0
+	 */
+	public static final int DEFAULT_SEARCH_URL_CLEANUP_BATCH_SIZE = 1_000;
+
+	/**
+	 * Smallest value accepted by {@link #setSearchUrlCleanupBatchSize(int)}.
+	 *
+	 * @since 9.0.0
+	 */
+	public static final int MIN_SEARCH_URL_CLEANUP_BATCH_SIZE = 500;
+
+	/**
+	 * Largest value accepted by {@link #setSearchUrlCleanupBatchSize(int)}. Keeps each batch's row locks well
+	 * under the ~5,000 locks per index at which MSSQL escalates row locks to a table lock.
+	 *
+	 * @since 9.0.0
+	 */
+	public static final int MAX_SEARCH_URL_CLEANUP_BATCH_SIZE = 2_000;
+
 	public static final int DEFAULT_BUNDLE_BATCH_QUEUE_CAPACITY = 200;
 
 	public static final int DEFAULT_BULK_EXPORT_FILE_MAXIMUM_CAPACITY = 1_000;
@@ -169,14 +193,10 @@ public class JpaStorageSettings extends StorageSettings {
 	 */
 	@Nullable
 	private Integer myMaximumIncludesToLoadPerPage = DEFAULT_MAXIMUM_INCLUDES_TO_LOAD_PER_PAGE;
-	/**
-	 * update setter javadoc if default changes
-	 */
-	private boolean myAllowInlineMatchUrlReferences = true;
 
 	private boolean myAllowMultipleDelete;
 	/**
-	 * update setter javadoc if default changes
+	 * No longer used, see {@link #setDeferIndexingForCodesystemsOfSize(int)}
 	 */
 	private int myDeferIndexingForCodesystemsOfSize = 100;
 
@@ -185,6 +205,7 @@ public class JpaStorageSettings extends StorageSettings {
 	private Set<String> myEnforceReferentialIntegrityOnDeleteDisableForPaths = Collections.emptySet();
 	private boolean myUniqueIndexesEnabled = true;
 	private boolean myEnforceReferentialIntegrityOnWrite = true;
+	private IdSequencePoolingStrategy myIdSequencePoolingStrategy = IdSequencePoolingStrategy.SHARED_POOL;
 	private SearchTotalModeEnum myDefaultTotalMode = null;
 	private int myEverythingIncludesFetchPageSize = 50;
 	/**
@@ -215,6 +236,7 @@ public class JpaStorageSettings extends StorageSettings {
 	private boolean myExpungeEnabled;
 	private boolean myDeleteExpungeEnabled;
 	private int myExpungeBatchSize = DEFAULT_EXPUNGE_BATCH_SIZE;
+	private int mySearchUrlCleanupBatchSize = DEFAULT_SEARCH_URL_CLEANUP_BATCH_SIZE;
 	private int myReindexThreadCount;
 	private int myExpungeThreadCount;
 	private Set<String> myBundleTypesAllowedForStorage;
@@ -378,6 +400,11 @@ public class JpaStorageSettings extends StorageSettings {
 	@Nonnull
 	private IValidationSupport.IssueSeverity myIssueSeverityForCodeDisplayMismatch =
 			IValidationSupport.IssueSeverity.WARNING;
+
+	/**
+	 * @since 9.0.0
+	 */
+	private boolean myUseCurrentVersionForUnknownCodeSystemVersion;
 
 	/**
 	 * This setting helps to enforce a threshold in number of resolved resources for DELETE by URL REST calls
@@ -888,25 +915,23 @@ public class JpaStorageSettings extends StorageSettings {
 	}
 
 	/**
-	 * When a code system is added that contains more than this number of codes,
-	 * the code system will be indexed later in an incremental process in order to
-	 * avoid overwhelming Lucene with a huge number of codes in a single operation.
-	 * <p>
-	 * Defaults to 100
-	 * </p>
+	 * No longer used, see {@link #setDeferIndexingForCodesystemsOfSize(int)}
+	 *
+	 * @deprecated The value is ignored
 	 */
+	@Deprecated(since = "9.2.0", forRemoval = true)
 	public int getDeferIndexingForCodesystemsOfSize() {
 		return myDeferIndexingForCodesystemsOfSize;
 	}
 
 	/**
-	 * When a code system is added that contains more than this number of codes,
-	 * the code system will be indexed later in an incremental process in order to
-	 * avoid overwhelming Lucene with a huge number of codes in a single operation.
-	 * <p>
-	 * Defaults to 100
-	 * </p>
+	 * No longer used: the concepts of a CodeSystem resource are always stored in the
+	 * transaction that stores the resource. This was the number of concepts past which
+	 * the rest were stored later.
+	 *
+	 * @deprecated The value is ignored
 	 */
+	@Deprecated(since = "9.2.0", forRemoval = true)
 	public void setDeferIndexingForCodesystemsOfSize(int theDeferIndexingForCodesystemsOfSize) {
 		myDeferIndexingForCodesystemsOfSize = theDeferIndexingForCodesystemsOfSize;
 	}
@@ -1244,30 +1269,6 @@ public class JpaStorageSettings extends StorageSettings {
 	 */
 	public void setReuseCachedSearchResultsForMillis(Long theReuseCachedSearchResultsForMillis) {
 		myReuseCachedSearchResultsForMillis = theReuseCachedSearchResultsForMillis;
-	}
-
-	/**
-	 * @see #setAllowInlineMatchUrlReferences(boolean)
-	 */
-	public boolean isAllowInlineMatchUrlReferences() {
-		return myAllowInlineMatchUrlReferences;
-	}
-
-	/**
-	 * Should references containing match URLs be resolved and replaced in create and update operations. For
-	 * example, if this property is set to true and a resource is created containing a reference
-	 * to "Patient?identifier=12345", this is reference match URL will be resolved and replaced according
-	 * to the usual match URL rules.
-	 * <p>
-	 * Default is {@literal true} beginning in HAPI FHIR 2.4, since this
-	 * feature is now specified in the FHIR specification. (Previously it
-	 * was an experimental/proposed feature)
-	 * </p>
-	 *
-	 * @since 1.5
-	 */
-	public void setAllowInlineMatchUrlReferences(boolean theAllowInlineMatchUrlReferences) {
-		myAllowInlineMatchUrlReferences = theAllowInlineMatchUrlReferences;
 	}
 
 	public boolean isAllowMultipleDelete() {
@@ -1650,6 +1651,39 @@ public class JpaStorageSettings extends StorageSettings {
 	}
 
 	/**
+	 * The number of stale <code>HFJ_RES_SEARCH_URL</code> rows (conditional create guards past the cleanup cutoff)
+	 * that the scheduled cleanup deletes per database transaction. Each batch is deleted and committed before
+	 * the next one starts, so smaller values shorten the time any single batch holds row locks. The default is
+	 * {@link #DEFAULT_SEARCH_URL_CLEANUP_BATCH_SIZE}.
+	 *
+	 * @since 9.0.0
+	 */
+	public int getSearchUrlCleanupBatchSize() {
+		return mySearchUrlCleanupBatchSize;
+	}
+
+	/**
+	 * The number of stale <code>HFJ_RES_SEARCH_URL</code> rows (conditional create guards past the cleanup cutoff)
+	 * that the scheduled cleanup deletes per database transaction. Each batch is deleted and committed before
+	 * the next one starts, so smaller values shorten the time any single batch holds row locks. The default is
+	 * {@link #DEFAULT_SEARCH_URL_CLEANUP_BATCH_SIZE}.
+	 *
+	 * @param theSearchUrlCleanupBatchSize Must be between {@link #MIN_SEARCH_URL_CLEANUP_BATCH_SIZE} and
+	 *                                     {@link #MAX_SEARCH_URL_CLEANUP_BATCH_SIZE}
+	 * @throws IllegalArgumentException If the value is out of range
+	 * @since 9.0.0
+	 */
+	public void setSearchUrlCleanupBatchSize(int theSearchUrlCleanupBatchSize) {
+		Validate.inclusiveBetween(
+				MIN_SEARCH_URL_CLEANUP_BATCH_SIZE,
+				MAX_SEARCH_URL_CLEANUP_BATCH_SIZE,
+				theSearchUrlCleanupBatchSize,
+				"theSearchUrlCleanupBatchSize must be between " + MIN_SEARCH_URL_CLEANUP_BATCH_SIZE + " and "
+						+ MAX_SEARCH_URL_CLEANUP_BATCH_SIZE);
+		mySearchUrlCleanupBatchSize = theSearchUrlCleanupBatchSize;
+	}
+
+	/**
 	 * Should resources be marked as needing reindexing when a
 	 * SearchParameter resource is added or changed. This should generally
 	 * be true (which is the default)
@@ -1743,6 +1777,35 @@ public class JpaStorageSettings extends StorageSettings {
 	}
 
 	/**
+	 * The strategy the database sequence id generator uses to allocate new resource ids. The default is
+	 * {@link IdSequencePoolingStrategy#SHARED_POOL}. {@link IdSequencePoolingStrategy#PER_THREAD_POOL} lets concurrent
+	 * writers each allocate from their own pool so they do not serialize on a single shared pool lock while the
+	 * pool is refilled from the database; switching to it should be done across an entire cluster at once (see
+	 * the upgrade notes), never node by node, because the two strategies interpret the same database sequence
+	 * differently.
+	 *
+	 * @since 8.12.0
+	 */
+	public IdSequencePoolingStrategy getIdSequencePoolingStrategy() {
+		return myIdSequencePoolingStrategy;
+	}
+
+	/**
+	 * The strategy the database sequence id generator uses to allocate new resource ids. The default is
+	 * {@link IdSequencePoolingStrategy#SHARED_POOL}. {@link IdSequencePoolingStrategy#PER_THREAD_POOL} lets concurrent
+	 * writers each allocate from their own pool so they do not serialize on a single shared pool lock while the
+	 * pool is refilled from the database; switching to it should be done across an entire cluster at once (see
+	 * the upgrade notes), never node by node, because the two strategies interpret the same database sequence
+	 * differently.
+	 *
+	 * @since 8.12.0
+	 */
+	public void setIdSequencePoolingStrategy(IdSequencePoolingStrategy theIdSequencePoolingStrategy) {
+		Validate.notNull(theIdSequencePoolingStrategy, "theIdSequencePoolingStrategy must not be null");
+		myIdSequencePoolingStrategy = theIdSequencePoolingStrategy;
+	}
+
+	/**
 	 * If <code>true</code> (default is <code>true</code>), before allowing a
 	 * SearchParameter resource to be stored (create, update, etc.) the
 	 * expression will be performed against an empty resource to ensure that
@@ -1801,14 +1864,19 @@ public class JpaStorageSettings extends StorageSettings {
 	 * </p>
 	 */
 	public void setSearchPreFetchThresholds(List<Integer> thePreFetchThresholds) {
-		Validate.isTrue(thePreFetchThresholds.size() > 0, "thePreFetchThresholds must not be empty");
-		int last = 0;
-		for (Integer nextInt : thePreFetchThresholds) {
-			Validate.isTrue(nextInt > 0 || nextInt == -1, nextInt + " is not a valid prefetch threshold");
-			Validate.isTrue(nextInt != last, "Prefetch thresholds must be sequential");
-			Validate.isTrue(nextInt > last || nextInt == -1, "Prefetch thresholds must be sequential");
-			Validate.isTrue(last != -1, "Prefetch thresholds must be sequential");
-			last = nextInt;
+		Validate.isTrue(!thePreFetchThresholds.isEmpty(), "thePreFetchThresholds must not be empty");
+		int previousThreshold = 0;
+		for (Integer nextThreshold : thePreFetchThresholds) {
+			Validate.isTrue(nextThreshold != null, "null is not a valid prefetch threshold");
+			Validate.isTrue(
+					nextThreshold > 0 || nextThreshold == -1, nextThreshold + " is not a valid prefetch threshold");
+			Validate.isTrue(nextThreshold != previousThreshold, "Prefetch thresholds must be sequential");
+			Validate.isTrue(
+					nextThreshold > previousThreshold || nextThreshold == -1, "Prefetch thresholds must be sequential");
+			Validate.isTrue(
+					previousThreshold != -1,
+					"Prefetch thresholds must be sequential, and -1 can only be used as the final entry");
+			previousThreshold = nextThreshold;
 		}
 		mySearchPreFetchThresholds = thePreFetchThresholds;
 	}
@@ -2663,6 +2731,35 @@ public class JpaStorageSettings extends StorageSettings {
 		Validate.notNull(
 				theIssueSeverityForCodeDisplayMismatch, "theIssueSeverityForCodeDisplayMismatch must not be null");
 		myIssueSeverityForCodeDisplayMismatch = theIssueSeverityForCodeDisplayMismatch;
+	}
+
+	/**
+	 * Whether a ValueSet include or exclude that names a CodeSystem version the server does not have is applied to the
+	 * current version of that CodeSystem instead, with a warning naming both versions, in {@code $expand},
+	 * {@code $validate-code}, resource validation, pre-expansion, {@code :in} / {@code :not-in} searches and
+	 * authorization rules over a ValueSet. When {@literal false}, or when the server has the CodeSystem in no version,
+	 * the include or exclude cannot be used. An authorization rule over the ValueSet does not treat a code the current
+	 * version lacks as outside the ValueSet, so it denies. Defaults to {@literal false}.
+	 *
+	 * @since 9.0.0
+	 */
+	// Created by Claude Opus 5.5
+	public boolean isUseCurrentVersionForUnknownCodeSystemVersion() {
+		return myUseCurrentVersionForUnknownCodeSystemVersion;
+	}
+
+	/**
+	 * Sets whether a ValueSet include or exclude that names a CodeSystem version the server does not have is applied
+	 * to the current version of that CodeSystem instead, see
+	 * {@link #isUseCurrentVersionForUnknownCodeSystemVersion()}. A ValueSet pre-expanded with the other value keeps
+	 * its expansion until it is expanded again, and cached validation results are kept until they expire.
+	 *
+	 * @since 9.0.0
+	 */
+	// Created by Claude Opus 5.5
+	public void setUseCurrentVersionForUnknownCodeSystemVersion(
+			boolean theUseCurrentVersionForUnknownCodeSystemVersion) {
+		myUseCurrentVersionForUnknownCodeSystemVersion = theUseCurrentVersionForUnknownCodeSystemVersion;
 	}
 
 	/**

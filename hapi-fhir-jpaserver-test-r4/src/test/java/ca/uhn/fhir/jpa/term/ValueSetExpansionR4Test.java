@@ -2,6 +2,7 @@ package ca.uhn.fhir.jpa.term;
 
 import ca.uhn.fhir.batch2.jobs.reindex.ReindexJobParameters;
 import ca.uhn.fhir.batch2.jobs.reindex.ReindexUtils;
+import ca.uhn.fhir.batch2.model.JobInstance;
 import ca.uhn.fhir.batch2.model.JobInstanceStartRequest;
 import ca.uhn.fhir.context.FhirVersionEnum;
 import ca.uhn.fhir.context.RuntimeSearchParam;
@@ -13,6 +14,7 @@ import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.api.dao.IFhirResourceDaoValueSet;
 import ca.uhn.fhir.jpa.batch.models.Batch2JobStartResponse;
+import ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetResultJson;
 import ca.uhn.fhir.jpa.entity.TermCodeSystem;
 import ca.uhn.fhir.jpa.entity.TermCodeSystemVersion;
 import ca.uhn.fhir.jpa.entity.TermConcept;
@@ -26,7 +28,7 @@ import ca.uhn.fhir.jpa.model.util.JpaConstants;
 import ca.uhn.fhir.jpa.search.builder.SearchBuilder;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import ca.uhn.fhir.jpa.term.api.ITermDeferredStorageSvc;
-import ca.uhn.fhir.jpa.term.api.ITermReadSvc;
+import ca.uhn.fhir.jpa.test.Batch2JobHelper;
 import ca.uhn.fhir.jpa.util.SqlQuery;
 import ca.uhn.fhir.jpa.util.ValueSetTestUtil;
 import ca.uhn.fhir.parser.IParser;
@@ -37,7 +39,6 @@ import ca.uhn.fhir.rest.server.exceptions.InternalErrorException;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.util.ISearchParamRegistry;
 import com.google.common.collect.Lists;
-import jakarta.annotation.Nonnull;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.Bundle;
@@ -57,26 +58,24 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Pageable;
-import org.springframework.transaction.TransactionStatus;
-import org.springframework.transaction.support.TransactionCallbackWithoutResult;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.IOException;
 import java.time.Duration;
 import java.time.temporal.ChronoUnit;
-import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static ca.uhn.fhir.batch2.jobs.reindex.ReindexUtils.JOB_REINDEX;
 import static ca.uhn.fhir.jpa.term.TerminologySvcDeltaR4Test.newDeltaCodeSystem;
 import static ca.uhn.fhir.util.HapiExtensions.EXT_VALUESET_EXPANSION_MESSAGE;
+import static java.util.Objects.requireNonNull;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -85,12 +84,12 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
-
 @SuppressWarnings("LoggingSimilarMessage")
 public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSetExpansionIT {
 	private static final Logger ourLog = LoggerFactory.getLogger(ValueSetExpansionR4Test.class);
 
 	private final ValueSetTestUtil myValueSetTestUtil = new ValueSetTestUtil(FhirVersionEnum.R4);
+
 
 	private final List<String> myCodesInExtensionValueSet = List.of(
 		"8450-9",
@@ -123,16 +122,16 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 	public void afterEach() {
 		SearchBuilder.setMaxPageSizeForTest(null);
 		TermReadSvcImpl.setForceDisableHibernateSearchForUnitTest(false);
+		setUseCurrentVersionForUnknownCodeSystemVersion(new JpaStorageSettings().isUseCurrentVersionForUnknownCodeSystemVersion());
+	}
+
+	private void setUseCurrentVersionForUnknownCodeSystemVersion(boolean theUseCurrentVersion) {
+		myStorageSettings.setUseCurrentVersionForUnknownCodeSystemVersion(theUseCurrentVersion);
 	}
 
 	@Override
 	public ITermDeferredStorageSvc getTerminologyDefferedStorageService() {
 		return myTerminologyDeferredStorageSvc;
-	}
-
-	@Override
-	public ITermReadSvc getTerminologyReadSvc() {
-		return myTermSvc;
 	}
 
 	@Override
@@ -148,6 +147,11 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 	@Override
 	public JpaStorageSettings getJpaStorageSettings() {
 		return myStorageSettings;
+	}
+
+	@Override
+	public Batch2JobHelper getBatch2JobHelper() {
+		return myBatch2JobHelper;
 	}
 
 	@Test
@@ -167,9 +171,8 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 
 		ValueSet valueSet = myValueSetDao.read(myExtensionalVsId, newSrd());
 		ourLog.debug("ValueSet:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(valueSet));
-		updateValueSetActiveStatus(true, valueSet);
 
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
+		myBatch2JobHelper.awaitNoJobsRunning();
 
 		myCaptureQueriesListener.clear();
 
@@ -186,45 +189,6 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		assertThat(expandedValueSet.getExpansion().getContains()).hasSize(24);
 	}
 
-
-	@Test
-	public void testDontExpandNonActiveValueSets() {
-		myStorageSettings.setPreExpandValueSets(true);
-
-		// Given a ValueSet that is in DRAFT status
-
-		ValueSet valueSet = new ValueSet();
-		valueSet.setId("vs");
-		valueSet.setUrl("http://foo/vs");
-		valueSet.setStatus(Enumerations.PublicationStatus.DRAFT);
-		valueSet.getCompose().addInclude().setSystem(Enumerations.AdministrativeGender.MALE.getSystem());
-		myValueSetDao.update(valueSet, newSrd());
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
-
-		// Validate we're not expanding this value set right now
-
-		runInTransaction(() -> {
-			Optional<TermValueSet> optionalValueSetByUrl = myTermValueSetDao.findTermValueSetByUrlAndNullVersion("http://foo/vs");
-			assertTrue(optionalValueSetByUrl.isPresent());
-			TermValueSet termValueSet = optionalValueSetByUrl.get();
-			assertEquals(TermValueSetPreExpansionStatusEnum.NOT_ACTIVE, termValueSet.getExpansionStatus());
-		});
-
-		// Given that we switch it to active
-
-		valueSet.setStatus(Enumerations.PublicationStatus.ACTIVE);
-		myValueSetDao.update(valueSet, newSrd());
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
-
-		// Validate that it's now expanded
-
-		runInTransaction(() -> {
-			Optional<TermValueSet> optionalValueSetByUrl = myTermValueSetDao.findTermValueSetByUrlAndNullVersion("http://foo/vs");
-			assertTrue(optionalValueSetByUrl.isPresent());
-			TermValueSet termValueSet = optionalValueSetByUrl.get();
-			assertEquals(TermValueSetPreExpansionStatusEnum.EXPANDED, termValueSet.getExpansionStatus());
-		});
-	}
 
 	@Test
 	public void testExpandInline_IncludeCodeSystem_FilterOnDisplay_NoFilter() throws Exception {
@@ -515,7 +479,8 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		vs.setUrl("http://foo/vs");
 		vs.getCompose().addInclude().setSystem("http://foo/cs");
 		IIdType vsId = myValueSetDao.create(vs, newSrd()).getId().toUnqualifiedVersionless();
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
+
+		myBatch2JobHelper.awaitNoJobsRunning();
 
 		// Confirm we pre-expanded successfully
 		runInTransaction(() -> {
@@ -594,9 +559,8 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 
 		ValueSet valueSet = myValueSetDao.read(myExtensionalVsId, newSrd());
 		ourLog.debug("ValueSet:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(valueSet));
-		updateValueSetActiveStatus(true, valueSet);
 
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
+		myBatch2JobHelper.awaitNoJobsRunning();
 
 		myCaptureQueriesListener.clear();
 
@@ -638,7 +602,7 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		myValueSetDao.create(valueSet, newSrd());
 
 
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
+		myBatch2JobHelper.awaitNoJobsRunning();
 
 		myCaptureQueriesListener.clear();
 
@@ -716,7 +680,7 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		ValueSet valueSet = myValueSetDao.read(myExtensionalVsId, newSrd());
 		ourLog.debug("ValueSet:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(valueSet));
 
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
+		myBatch2JobHelper.awaitNoJobsRunning();
 
 		ValueSet expandedValueSet = myTermSvc.expandValueSet(null, valueSet);
 		ourLog.debug("Expanded ValueSet:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(expandedValueSet));
@@ -754,9 +718,8 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 
 		ValueSet valueSet = myValueSetDao.read(myExtensionalVsId, newSrd());
 		ourLog.debug("ValueSet:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(valueSet));
-		updateValueSetActiveStatus(true, valueSet);
 
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
+		myBatch2JobHelper.awaitNoJobsRunning();
 
 		List<String> expandedConceptCodes = getExpandedConceptsByValueSetUrl("http://www.healthintersections.com.au/fhir/ValueSet/extensional-case-2");
 
@@ -796,16 +759,15 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		myStorageSettings.setPreExpandValueSets(true);
 		TermReadSvcImpl.setForceDisableHibernateSearchForUnitTest(theForceDisableHibernateSearch);
 
-		loadAndPersistCodeSystemAndValueSetWithDesignations(HttpVerb.POST);
+		loadAndPersistCodeSystemAndValueSetWithDesignations(HttpVerb.POST, theValueSetActive);
 
 		CodeSystem codeSystem = myCodeSystemDao.read(myExtensionalCsId, newSrd());
 		ourLog.debug("CodeSystem:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(codeSystem));
 
 		ValueSet valueSet = myValueSetDao.read(myExtensionalVsId, newSrd());
 		ourLog.debug("ValueSet:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(valueSet));
-		updateValueSetActiveStatus(theValueSetActive, valueSet);
 
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
+		myBatch2JobHelper.awaitNoJobsRunning();
 
 		ValueSetExpansionOptions options = new ValueSetExpansionOptions()
 			.setOffset(0)
@@ -842,7 +804,7 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		myStorageSettings.setPreExpandValueSets(true);
 		TermReadSvcImpl.setForceDisableHibernateSearchForUnitTest(theForceDisableHibernateSearch);
 
-		loadAndPersistCodeSystemAndValueSetWithDesignations(HttpVerb.PUT);
+		loadAndPersistCodeSystemAndValueSetWithDesignations(HttpVerb.PUT, theValueSetActive);
 
 		CodeSystem codeSystem = myCodeSystemDao.read(myExtensionalCsId, newSrd());
 		ourLog.debug("CodeSystem:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(codeSystem));
@@ -854,9 +816,8 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 
 		ValueSet valueSet = myValueSetDao.read(myExtensionalVsId, newSrd());
 		ourLog.debug("ValueSet:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(valueSet));
-		updateValueSetActiveStatus(theValueSetActive, valueSet);
 
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
+		myBatch2JobHelper.awaitNoJobsRunning();
 
 		ValueSetExpansionOptions options = new ValueSetExpansionOptions()
 			.setOffset(0)
@@ -865,7 +826,7 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		String expandedValueSetString = myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(expandedValueSet);
 		ourLog.info("Expanded ValueSet:\n{}", expandedValueSetString);
 		if (theValueSetActive) {
-			assertThat(expandedValueSetString).contains("ValueSet was expanded using an expansion that was pre-calculated");
+			assertThat(expandedValueSetString).contains("ValueSet was expanded using an expansion that was pre-calculated at 2"); // this test will fail in the year 3000
 		} else {
 			assertThat(expandedValueSetString).contains("The ValueSet is not active and will not be pre-expanded until it is activated");
 		}
@@ -897,7 +858,7 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 	public void testExpandTermValueSetAndChildrenWithCountOfZero(boolean theActivateValueSet) throws Exception {
 		myStorageSettings.setPreExpandValueSets(true);
 
-		loadAndPersistCodeSystemAndValueSetWithDesignations(HttpVerb.POST);
+		loadAndPersistCodeSystemAndValueSetWithDesignations(HttpVerb.POST, theActivateValueSet);
 
 		CodeSystem codeSystem = myCodeSystemDao.read(myExtensionalCsId, newSrd());
 		ourLog.debug("CodeSystem:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(codeSystem));
@@ -905,9 +866,7 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		ValueSet valueSet = myValueSetDao.read(myExtensionalVsId, newSrd());
 		ourLog.debug("ValueSet:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(valueSet));
 
-		updateValueSetActiveStatus(theActivateValueSet, valueSet);
-
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
+		myBatch2JobHelper.awaitNoJobsRunning();
 
 		ValueSetExpansionOptions options = new ValueSetExpansionOptions()
 			.setOffset(0)
@@ -926,15 +885,6 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		assertThat(expandedValueSet.getExpansion().getContains()).isEmpty();
 	}
 
-	private void updateValueSetActiveStatus(boolean theActivateValueSet, ValueSet valueSet) {
-		if (theActivateValueSet) {
-			valueSet.setStatus(Enumerations.PublicationStatus.ACTIVE);
-		} else {
-			valueSet.setStatus(Enumerations.PublicationStatus.DRAFT);
-		}
-		myValueSetDao.update(valueSet, newSrd());
-	}
-
 	@Test
 	public void testExpandTermValueSetAndChildrenWithCountOfZeroWithClientAssignedId() throws Exception {
 		myStorageSettings.setPreExpandValueSets(true);
@@ -947,7 +897,7 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		ValueSet valueSet = myValueSetDao.read(myExtensionalVsId, newSrd());
 		ourLog.debug("ValueSet:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(valueSet));
 
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
+		myBatch2JobHelper.awaitNoJobsRunning();
 
 		ValueSetExpansionOptions options = new ValueSetExpansionOptions()
 			.setOffset(0)
@@ -978,7 +928,7 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		myStorageSettings.setPreExpandValueSets(true);
 		TermReadSvcImpl.setForceDisableHibernateSearchForUnitTest(theForceDisableHibernateSearch);
 
-		loadAndPersistCodeSystemAndValueSetWithDesignations(HttpVerb.POST);
+		loadAndPersistCodeSystemAndValueSetWithDesignations(HttpVerb.POST, theValueSetActive);
 
 		CodeSystem codeSystem = myCodeSystemDao.read(myExtensionalCsId, newSrd());
 		ourLog.debug("CodeSystem:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(codeSystem));
@@ -986,14 +936,13 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		ValueSet valueSet = myValueSetDao.read(myExtensionalVsId, newSrd());
 		ourLog.debug("ValueSet:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(valueSet));
 
-		updateValueSetActiveStatus(theValueSetActive, valueSet);
+		myBatch2JobHelper.awaitNoJobsRunning();
 
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
 		ValueSetExpansionOptions options = new ValueSetExpansionOptions()
 			.setOffset(1)
 			.setCount(1000);
 		ValueSet expandedValueSet = myTermSvc.expandValueSet(options, valueSet);
-		ourLog.debug("Expanded ValueSet:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(expandedValueSet));
+		ourLog.info("Expanded ValueSet:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(expandedValueSet));
 
 		assertExpansionTotalIsAppropriate(theValueSetActive, theForceDisableHibernateSearch, expandedValueSet);
 
@@ -1022,16 +971,15 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		myStorageSettings.setPreExpandValueSets(true);
 		TermReadSvcImpl.setForceDisableHibernateSearchForUnitTest(theForceDisableHibernateSearch);
 
-		loadAndPersistCodeSystemAndValueSetWithDesignations(HttpVerb.PUT);
+		loadAndPersistCodeSystemAndValueSetWithDesignations(HttpVerb.PUT, theValueSetActive);
 
 		CodeSystem codeSystem = myCodeSystemDao.read(myExtensionalCsId, newSrd());
 		ourLog.debug("CodeSystem:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(codeSystem));
 
 		ValueSet valueSet = myValueSetDao.read(myExtensionalVsId, newSrd());
 		ourLog.debug("ValueSet:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(valueSet));
-		updateValueSetActiveStatus(theValueSetActive, valueSet);
 
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
+		myBatch2JobHelper.awaitNoJobsRunning();
 
 		ValueSetExpansionOptions options = new ValueSetExpansionOptions()
 			.setOffset(1)
@@ -1065,16 +1013,15 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		myStorageSettings.setPreExpandValueSets(true);
 		TermReadSvcImpl.setForceDisableHibernateSearchForUnitTest(theForceDisableHibernateSearch);
 
-		loadAndPersistCodeSystemAndValueSetWithDesignations(HttpVerb.POST);
+		loadAndPersistCodeSystemAndValueSetWithDesignations(HttpVerb.POST, theValueSetActive);
 
 		CodeSystem codeSystem = myCodeSystemDao.read(myExtensionalCsId, newSrd());
 		ourLog.debug("CodeSystem:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(codeSystem));
 
 		ValueSet valueSet = myValueSetDao.read(myExtensionalVsId, newSrd());
 		ourLog.debug("ValueSet:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(valueSet));
-		updateValueSetActiveStatus(theValueSetActive, valueSet);
 
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
+		myBatch2JobHelper.awaitNoJobsRunning();
 
 		ValueSetExpansionOptions options = new ValueSetExpansionOptions()
 			.setOffset(1)
@@ -1118,8 +1065,8 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		try {
 			myValueSetDao.expand(vs, new ValueSetExpansionOptions());
 			fail();
-		} catch (InternalErrorException e) {
-			assertEquals(Msg.code(888) + "org.hl7.fhir.common.hapi.validation.support.InMemoryTerminologyServerValidationSupport$ExpansionCouldNotBeCompletedInternallyException: " + Msg.code(702) + "Unable to expand ValueSet because CodeSystem could not be found: http://unknown-system", e.getMessage());
+		} catch (InvalidRequestException e) {
+			assertEquals(Msg.code(888) + Msg.code(702) + "Unable to expand ValueSet because CodeSystem could not be found: http://unknown-system", e.getMessage());
 		}
 
 		// Try validating a code against this VS - This code isn't in a system that's included by the VS, so we know
@@ -1140,8 +1087,7 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		assertEquals("error", outcome.getSeverityCode());
 
 		// Perform Pre-Expansion
-		myTerminologyDeferredStorageSvc.saveAllDeferred();
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
+		myBatch2JobHelper.awaitNoJobsRunning();
 
 		// Make sure it's done
 		runInTransaction(() -> assertNull(myTermCodeSystemDao.findByCodeSystemUri("http://snomed.info/sct")));
@@ -1151,11 +1097,17 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		try {
 			myValueSetDao.expand(vs, new ValueSetExpansionOptions());
 			fail();
-		} catch (InternalErrorException e) {
-			assertEquals(Msg.code(888) + "org.hl7.fhir.common.hapi.validation.support.InMemoryTerminologyServerValidationSupport$ExpansionCouldNotBeCompletedInternallyException: " + Msg.code(702) + "Unable to expand ValueSet because CodeSystem could not be found: http://unknown-system", e.getMessage());
+		} catch (InvalidRequestException e) {
+			assertEquals(Msg.code(888) + Msg.code(702) + "Unable to expand ValueSet because CodeSystem could not be found: http://unknown-system", e.getMessage());
 		}
 
+		runInTransaction(()->{
+			assertEquals(1, myTermValueSetDao.count());
+			assertEquals(0, myTermValueSetConceptDao.count());
+		});
+
 	}
+
 
 	@ParameterizedTest
 	@CsvSource(textBlock = """
@@ -1169,16 +1121,15 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		myStorageSettings.setPreExpandValueSets(true);
 		TermReadSvcImpl.setForceDisableHibernateSearchForUnitTest(theForceDisableHibernateSearch);
 
-		loadAndPersistCodeSystemAndValueSetWithDesignations(HttpVerb.PUT);
+		loadAndPersistCodeSystemAndValueSetWithDesignations(HttpVerb.PUT, theValueSetActive);
 
 		CodeSystem codeSystem = myCodeSystemDao.read(myExtensionalCsId, newSrd());
 		ourLog.debug("CodeSystem:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(codeSystem));
 
 		ValueSet valueSet = myValueSetDao.read(myExtensionalVsId, newSrd());
 		ourLog.debug("ValueSet:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(valueSet));
-		updateValueSetActiveStatus(theValueSetActive, valueSet);
 
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
+		myBatch2JobHelper.awaitNoJobsRunning();
 
 		ValueSetExpansionOptions options = new ValueSetExpansionOptions()
 			.setOffset(1)
@@ -1272,10 +1223,11 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 
 		// Non Pre-Expanded
 		ValueSet outcome = myValueSetDao.expand(vs, new ValueSetExpansionOptions());
-		assertEquals("ValueSet \"ValueSet.url[http://vs]\" has not yet been pre-expanded. Performing in-memory expansion without parameters. Current status: NOT_EXPANDED | The ValueSet is waiting to be picked up and pre-expanded by a scheduled task.", outcome.getMeta().getExtensionString(EXT_VALUESET_EXPANSION_MESSAGE));
+		assertEquals("ValueSet \"ValueSet.url[http://vs]\" has not yet been pre-expanded. Performing in-memory expansion without parameters. Current status: NOT_EXPANDED | The ValueSet is waiting to be picked up and pre-expanded by a batch job.", outcome.getMeta().getExtensionString(EXT_VALUESET_EXPANSION_MESSAGE));
 		assertThat(myValueSetTestUtil.toCodes(outcome)).as(myValueSetTestUtil.toCodes(outcome).toString()).containsExactly("code5", "code4", "code3", "code2", "code1");
 
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
+		// Perform pre-expansion
+		myTerminologyTestHelper.startValueSetExpansionJobAndWaitForCompletion("http://vs", null);
 
 		// Pre-Expanded
 		myCaptureQueriesListener.clear();
@@ -1293,64 +1245,61 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		CodeSystem codeSystem = myCodeSystemDao.read(myExtensionalCsId, newSrd());
 		ourLog.debug("CodeSystem:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(codeSystem));
 
-		new TransactionTemplate(myTxManager).execute(new TransactionCallbackWithoutResult() {
-			@Override
-			protected void doInTransactionWithoutResult(@Nonnull TransactionStatus theStatus) {
-				TermCodeSystem codeSystem = myTermCodeSystemDao.findByResourcePid(myExtensionalCsIdOnResourceTable);
-				assertEquals("http://acme.org", codeSystem.getCodeSystemUri());
-				assertNull(codeSystem.getName());
+		new TransactionTemplate(myTxManager).executeWithoutResult(theStatus -> {
+			TermCodeSystem termCodeSystem = myTermCodeSystemDao.findByResourcePid(myExtensionalCsIdOnResourceTable);
+			assertEquals("http://acme.org", termCodeSystem.getCodeSystemUri());
+			assertNull(termCodeSystem.getName());
 
-				TermCodeSystemVersion codeSystemVersion = codeSystem.getCurrentVersion();
-				assertEquals(24, codeSystemVersion.getConcepts().size());
+			TermCodeSystemVersion codeSystemVersion = termCodeSystem.getCurrentVersion();
+			assertEquals(24, codeSystemVersion.getConcepts().size());
 
-				List<TermConcept> concepts = myTermConceptDao.findByCodeSystemVersion(codeSystemVersion);
+			List<TermConcept> concepts = myTermConceptDao.findByCodeSystemVersion(codeSystemVersion);
 
-				TermConcept concept = concepts.get(0);
-				assertEquals("8450-9", concept.getCode());
-				assertEquals("Systolic blood pressure--expiration", concept.getDisplay());
-				assertEquals(2, concept.getDesignations().size());
-				assertThat(concept.toString()).contains("8450");
+			TermConcept concept = concepts.get(0);
+			assertEquals("8450-9", concept.getCode());
+			assertEquals("Systolic blood pressure--expiration", concept.getDisplay());
+			assertEquals(2, concept.getDesignations().size());
+			assertThat(concept.toString()).contains("8450");
 
-				List<TermConceptDesignation> designations = Lists.newArrayList(concept.getDesignations().iterator());
+			List<TermConceptDesignation> designations = Lists.newArrayList(concept.getDesignations().iterator());
 
-				TermConceptDesignation designation = designations.get(0);
-				assertEquals("nl", designation.getLanguage());
-				assertEquals("http://snomed.info/sct", designation.getUseSystem());
-				assertEquals("900000000000013009", designation.getUseCode());
-				assertEquals("Synonym", designation.getUseDisplay());
-				assertEquals("Systolische bloeddruk - expiratie", designation.getValue());
+			TermConceptDesignation designation = designations.get(0);
+			assertEquals("nl", designation.getLanguage());
+			assertEquals("http://snomed.info/sct", designation.getUseSystem());
+			assertEquals("900000000000013009", designation.getUseCode());
+			assertEquals("Synonym", designation.getUseDisplay());
+			assertEquals("Systolische bloeddruk - expiratie", designation.getValue());
 
-				designation = designations.get(1);
-				assertEquals("sv", designation.getLanguage());
-				assertEquals("http://snomed.info/sct", designation.getUseSystem());
-				assertEquals("900000000000013009", designation.getUseCode());
-				assertEquals("Synonym", designation.getUseDisplay());
-				assertEquals("Systoliskt blodtryck - utgång", designation.getValue());
+			designation = designations.get(1);
+			assertEquals("sv", designation.getLanguage());
+			assertEquals("http://snomed.info/sct", designation.getUseSystem());
+			assertEquals("900000000000013009", designation.getUseCode());
+			assertEquals("Synonym", designation.getUseDisplay());
+			assertEquals("Systoliskt blodtryck - utgång", designation.getValue());
 
-				concept = concepts.get(1);
-				assertEquals("11378-7", concept.getCode());
-				assertEquals("Systolic blood pressure at First encounter", concept.getDisplay());
-				assertEquals(0, concept.getDesignations().size());
+			concept = concepts.get(1);
+			assertEquals("11378-7", concept.getCode());
+			assertEquals("Systolic blood pressure at First encounter", concept.getDisplay());
+			assertEquals(0, concept.getDesignations().size());
 
-				// ...
+			// ...
 
-				concept = concepts.get(22);
-				assertEquals("8491-3", concept.getCode());
-				assertEquals("Systolic blood pressure 1 hour minimum", concept.getDisplay());
-				assertEquals(1, concept.getDesignations().size());
+			concept = concepts.get(22);
+			assertEquals("8491-3", concept.getCode());
+			assertEquals("Systolic blood pressure 1 hour minimum", concept.getDisplay());
+			assertEquals(1, concept.getDesignations().size());
 
-				designation = concept.getDesignations().iterator().next();
-				assertEquals("nl", designation.getLanguage());
-				assertEquals("http://snomed.info/sct", designation.getUseSystem());
-				assertEquals("900000000000013009", designation.getUseCode());
-				assertEquals("Synonym", designation.getUseDisplay());
-				assertEquals("Systolische bloeddruk minimaal 1 uur", designation.getValue());
+			designation = concept.getDesignations().iterator().next();
+			assertEquals("nl", designation.getLanguage());
+			assertEquals("http://snomed.info/sct", designation.getUseSystem());
+			assertEquals("900000000000013009", designation.getUseCode());
+			assertEquals("Synonym", designation.getUseDisplay());
+			assertEquals("Systolische bloeddruk minimaal 1 uur", designation.getValue());
 
-				concept = concepts.get(23);
-				assertEquals("8492-1", concept.getCode());
-				assertEquals("Systolic blood pressure 8 hour minimum", concept.getDisplay());
-				assertEquals(0, concept.getDesignations().size());
-			}
+			concept = concepts.get(23);
+			assertEquals("8492-1", concept.getCode());
+			assertEquals("Systolic blood pressure 8 hour minimum", concept.getDisplay());
+			assertEquals(0, concept.getDesignations().size());
 		});
 	}
 
@@ -1361,63 +1310,60 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		CodeSystem codeSystem = myCodeSystemDao.read(myExtensionalCsId, newSrd());
 		ourLog.debug("CodeSystem:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(codeSystem));
 
-		new TransactionTemplate(myTxManager).execute(new TransactionCallbackWithoutResult() {
-			@Override
-			protected void doInTransactionWithoutResult(@Nonnull TransactionStatus theStatus) {
-				TermCodeSystem codeSystem = myTermCodeSystemDao.findByResourcePid(myExtensionalCsIdOnResourceTable);
-				assertEquals("http://acme.org", codeSystem.getCodeSystemUri());
-				assertNull(codeSystem.getName());
+		new TransactionTemplate(myTxManager).executeWithoutResult(theStatus -> {
+			TermCodeSystem termCodeSystem = myTermCodeSystemDao.findByResourcePid(myExtensionalCsIdOnResourceTable);
+			assertEquals("http://acme.org", termCodeSystem.getCodeSystemUri());
+			assertNull(termCodeSystem.getName());
 
-				TermCodeSystemVersion codeSystemVersion = codeSystem.getCurrentVersion();
-				assertEquals(24, codeSystemVersion.getConcepts().size());
+			TermCodeSystemVersion codeSystemVersion = termCodeSystem.getCurrentVersion();
+			assertEquals(24, codeSystemVersion.getConcepts().size());
 
-				List<TermConcept> concepts = myTermConceptDao.findByCodeSystemVersion(codeSystemVersion);
+			List<TermConcept> concepts = myTermConceptDao.findByCodeSystemVersion(codeSystemVersion);
 
-				TermConcept concept = concepts.get(0);
-				assertEquals("8450-9", concept.getCode());
-				assertEquals("Systolic blood pressure--expiration", concept.getDisplay());
-				assertEquals(2, concept.getDesignations().size());
+			TermConcept concept = concepts.get(0);
+			assertEquals("8450-9", concept.getCode());
+			assertEquals("Systolic blood pressure--expiration", concept.getDisplay());
+			assertEquals(2, concept.getDesignations().size());
 
-				List<TermConceptDesignation> designations = Lists.newArrayList(concept.getDesignations().iterator());
+			List<TermConceptDesignation> designations = Lists.newArrayList(concept.getDesignations().iterator());
 
-				TermConceptDesignation designation = designations.get(0);
-				assertEquals("nl", designation.getLanguage());
-				assertEquals("http://snomed.info/sct", designation.getUseSystem());
-				assertEquals("900000000000013009", designation.getUseCode());
-				assertEquals("Synonym", designation.getUseDisplay());
-				assertEquals("Systolische bloeddruk - expiratie", designation.getValue());
+			TermConceptDesignation designation = designations.get(0);
+			assertEquals("nl", designation.getLanguage());
+			assertEquals("http://snomed.info/sct", designation.getUseSystem());
+			assertEquals("900000000000013009", designation.getUseCode());
+			assertEquals("Synonym", designation.getUseDisplay());
+			assertEquals("Systolische bloeddruk - expiratie", designation.getValue());
 
-				designation = designations.get(1);
-				assertEquals("sv", designation.getLanguage());
-				assertEquals("http://snomed.info/sct", designation.getUseSystem());
-				assertEquals("900000000000013009", designation.getUseCode());
-				assertEquals("Synonym", designation.getUseDisplay());
-				assertEquals("Systoliskt blodtryck - utgång", designation.getValue());
+			designation = designations.get(1);
+			assertEquals("sv", designation.getLanguage());
+			assertEquals("http://snomed.info/sct", designation.getUseSystem());
+			assertEquals("900000000000013009", designation.getUseCode());
+			assertEquals("Synonym", designation.getUseDisplay());
+			assertEquals("Systoliskt blodtryck - utgång", designation.getValue());
 
-				concept = concepts.get(1);
-				assertEquals("11378-7", concept.getCode());
-				assertEquals("Systolic blood pressure at First encounter", concept.getDisplay());
-				assertEquals(0, concept.getDesignations().size());
+			concept = concepts.get(1);
+			assertEquals("11378-7", concept.getCode());
+			assertEquals("Systolic blood pressure at First encounter", concept.getDisplay());
+			assertEquals(0, concept.getDesignations().size());
 
-				// ...
+			// ...
 
-				concept = concepts.get(22);
-				assertEquals("8491-3", concept.getCode());
-				assertEquals("Systolic blood pressure 1 hour minimum", concept.getDisplay());
-				assertEquals(1, concept.getDesignations().size());
+			concept = concepts.get(22);
+			assertEquals("8491-3", concept.getCode());
+			assertEquals("Systolic blood pressure 1 hour minimum", concept.getDisplay());
+			assertEquals(1, concept.getDesignations().size());
 
-				designation = concept.getDesignations().iterator().next();
-				assertEquals("nl", designation.getLanguage());
-				assertEquals("http://snomed.info/sct", designation.getUseSystem());
-				assertEquals("900000000000013009", designation.getUseCode());
-				assertEquals("Synonym", designation.getUseDisplay());
-				assertEquals("Systolische bloeddruk minimaal 1 uur", designation.getValue());
+			designation = concept.getDesignations().iterator().next();
+			assertEquals("nl", designation.getLanguage());
+			assertEquals("http://snomed.info/sct", designation.getUseSystem());
+			assertEquals("900000000000013009", designation.getUseCode());
+			assertEquals("Synonym", designation.getUseDisplay());
+			assertEquals("Systolische bloeddruk minimaal 1 uur", designation.getValue());
 
-				concept = concepts.get(23);
-				assertEquals("8492-1", concept.getCode());
-				assertEquals("Systolic blood pressure 8 hour minimum", concept.getDisplay());
-				assertEquals(0, concept.getDesignations().size());
-			}
+			concept = concepts.get(23);
+			assertEquals("8492-1", concept.getCode());
+			assertEquals("Systolic blood pressure 8 hour minimum", concept.getDisplay());
+			assertEquals(0, concept.getDesignations().size());
 		});
 	}
 
@@ -1427,98 +1373,95 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		CodeSystem codeSystemResource = myCodeSystemDao.read(codeSystemId, newSrd());
 		ourLog.debug("CodeSystem:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(codeSystemResource));
 
-		new TransactionTemplate(myTxManager).execute(new TransactionCallbackWithoutResult() {
-			@Override
-			protected void doInTransactionWithoutResult(@Nonnull TransactionStatus theStatus) {
-				ResourceTable resourceTable = (ResourceTable) myCodeSystemDao.readEntity(codeSystemResource.getIdElement().toVersionless(), null);
-				JpaPid codeSystemResourcePid = resourceTable.getId();
-				TermCodeSystem codeSystem = myTermCodeSystemDao.findByResourcePid(codeSystemResourcePid);
-				assertEquals(CS_URL, codeSystem.getCodeSystemUri());
-				assertEquals("SYSTEM NAME", codeSystem.getName());
+		new TransactionTemplate(myTxManager).executeWithoutResult(theStatus -> {
+			ResourceTable resourceTable = (ResourceTable) myCodeSystemDao.readEntity(codeSystemResource.getIdElement().toVersionless(), null);
+			JpaPid codeSystemResourcePid = resourceTable.getId();
+			TermCodeSystem codeSystem = myTermCodeSystemDao.findByResourcePid(codeSystemResourcePid);
+			assertEquals(CS_URL, codeSystem.getCodeSystemUri());
+			assertEquals("SYSTEM NAME", codeSystem.getName());
 
-				TermCodeSystemVersion codeSystemVersion = codeSystem.getCurrentVersion();
-				assertEquals(9, codeSystemVersion.getConcepts().size());
+			TermCodeSystemVersion codeSystemVersion = codeSystem.getCurrentVersion();
+			assertEquals(9, codeSystemVersion.getConcepts().size());
 
-				List<TermConcept> concepts = myTermConceptDao.findByCodeSystemVersion(codeSystemVersion);
-				concepts.sort(Comparator.comparing(TermConcept::getCode));
+			List<TermConcept> concepts = myTermConceptDao.findByCodeSystemVersion(codeSystemVersion);
+			concepts.sort(Comparator.comparing(TermConcept::getCode));
 
-				int index = 0;
+			int index = 0;
 
-				TermConcept parentA = concepts.get(index++);
-				assertEquals("ParentA", parentA.getCode());
-				assertNull(parentA.getDisplay());
-				assertEquals(2, parentA.getChildren().size());
-				assertEquals(0, parentA.getParents().size());
-				assertEquals(0, parentA.getDesignations().size());
-				assertEquals(0, parentA.getProperties().size());
+			TermConcept parentA = concepts.get(index++);
+			assertEquals("ParentA", parentA.getCode());
+			assertNull(parentA.getDisplay());
+			assertEquals(2, parentA.getChildren().size());
+			assertEquals(0, parentA.getParents().size());
+			assertEquals(0, parentA.getDesignations().size());
+			assertEquals(0, parentA.getProperties().size());
 
-				TermConcept parentB = concepts.get(index++);
-				assertEquals("ParentB", parentB.getCode());
-				assertNull(parentB.getDisplay());
-				assertEquals(0, parentB.getChildren().size());
-				assertEquals(0, parentB.getParents().size());
-				assertEquals(0, parentB.getDesignations().size());
-				assertEquals(0, parentB.getProperties().size());
-				TermConcept parentWithNoChildrenA = concepts.get(index++);
-				assertEquals("ParentWithNoChildrenA", parentWithNoChildrenA.getCode());
-				assertNull(parentWithNoChildrenA.getDisplay());
-				assertEquals(0, parentWithNoChildrenA.getChildren().size());
-				assertEquals(0, parentWithNoChildrenA.getParents().size());
-				assertEquals(0, parentWithNoChildrenA.getDesignations().size());
-				assertEquals(0, parentWithNoChildrenA.getProperties().size());
+			TermConcept parentB = concepts.get(index++);
+			assertEquals("ParentB", parentB.getCode());
+			assertNull(parentB.getDisplay());
+			assertEquals(0, parentB.getChildren().size());
+			assertEquals(0, parentB.getParents().size());
+			assertEquals(0, parentB.getDesignations().size());
+			assertEquals(0, parentB.getProperties().size());
+			TermConcept parentWithNoChildrenA = concepts.get(index++);
+			assertEquals("ParentWithNoChildrenA", parentWithNoChildrenA.getCode());
+			assertNull(parentWithNoChildrenA.getDisplay());
+			assertEquals(0, parentWithNoChildrenA.getChildren().size());
+			assertEquals(0, parentWithNoChildrenA.getParents().size());
+			assertEquals(0, parentWithNoChildrenA.getDesignations().size());
+			assertEquals(0, parentWithNoChildrenA.getProperties().size());
 
-				TermConcept parentWithNoChildrenB = concepts.get(index++);
-				assertEquals("ParentWithNoChildrenB", parentWithNoChildrenB.getCode());
-				assertNull(parentWithNoChildrenB.getDisplay());
-				assertEquals(0, parentWithNoChildrenB.getChildren().size());
-				assertEquals(0, parentWithNoChildrenB.getParents().size());
-				assertEquals(0, parentWithNoChildrenB.getDesignations().size());
-				assertEquals(0, parentWithNoChildrenB.getProperties().size());
+			TermConcept parentWithNoChildrenB = concepts.get(index++);
+			assertEquals("ParentWithNoChildrenB", parentWithNoChildrenB.getCode());
+			assertNull(parentWithNoChildrenB.getDisplay());
+			assertEquals(0, parentWithNoChildrenB.getChildren().size());
+			assertEquals(0, parentWithNoChildrenB.getParents().size());
+			assertEquals(0, parentWithNoChildrenB.getDesignations().size());
+			assertEquals(0, parentWithNoChildrenB.getProperties().size());
 
-				TermConcept parentWithNoChildrenC = concepts.get(index++);
-				assertEquals("ParentWithNoChildrenC", parentWithNoChildrenC.getCode());
-				assertNull(parentWithNoChildrenC.getDisplay());
-				assertEquals(0, parentWithNoChildrenC.getChildren().size());
-				assertEquals(0, parentWithNoChildrenC.getParents().size());
-				assertEquals(0, parentWithNoChildrenC.getDesignations().size());
-				assertEquals(0, parentWithNoChildrenC.getProperties().size());
+			TermConcept parentWithNoChildrenC = concepts.get(index++);
+			assertEquals("ParentWithNoChildrenC", parentWithNoChildrenC.getCode());
+			assertNull(parentWithNoChildrenC.getDisplay());
+			assertEquals(0, parentWithNoChildrenC.getChildren().size());
+			assertEquals(0, parentWithNoChildrenC.getParents().size());
+			assertEquals(0, parentWithNoChildrenC.getDesignations().size());
+			assertEquals(0, parentWithNoChildrenC.getProperties().size());
 
-				TermConcept childAA = concepts.get(index++);
-				assertEquals("childAA", childAA.getCode());
-				assertNull(childAA.getDisplay());
-				assertEquals(2, childAA.getChildren().size());
-				assertEquals(1, childAA.getParents().size());
-				assertSame(parentA, childAA.getParents().iterator().next().getParent());
-				assertEquals(0, childAA.getDesignations().size());
-				assertEquals(0, childAA.getProperties().size());
+			TermConcept childAA = concepts.get(index++);
+			assertEquals("childAA", childAA.getCode());
+			assertNull(childAA.getDisplay());
+			assertEquals(2, childAA.getChildren().size());
+			assertEquals(1, childAA.getParents().size());
+			assertSame(parentA, childAA.getParents().iterator().next().getParent());
+			assertEquals(0, childAA.getDesignations().size());
+			assertEquals(0, childAA.getProperties().size());
 
-				TermConcept childAAA = concepts.get(index++);
-				assertEquals("childAAA", childAAA.getCode());
-				assertNull(childAAA.getDisplay());
-				assertEquals(0, childAAA.getChildren().size());
-				assertEquals(1, childAAA.getParents().size());
-				assertSame(childAA, childAAA.getParents().iterator().next().getParent());
-				assertEquals(0, childAAA.getDesignations().size());
-				assertEquals(2, childAAA.getProperties().size());
+			TermConcept childAAA = concepts.get(index++);
+			assertEquals("childAAA", childAAA.getCode());
+			assertNull(childAAA.getDisplay());
+			assertEquals(0, childAAA.getChildren().size());
+			assertEquals(1, childAAA.getParents().size());
+			assertSame(childAA, childAAA.getParents().iterator().next().getParent());
+			assertEquals(0, childAAA.getDesignations().size());
+			assertEquals(2, childAAA.getProperties().size());
 
-				TermConcept childAAB = concepts.get(index++);
-				assertEquals("childAAB", childAAB.getCode());
-				assertNull(childAAB.getDisplay());
-				assertEquals(0, childAAB.getChildren().size());
-				assertEquals(1, childAAB.getParents().size());
-				assertSame(childAA, childAAB.getParents().iterator().next().getParent());
-				assertEquals(1, childAAB.getDesignations().size());
-				assertEquals(2, childAAB.getProperties().size());
+			TermConcept childAAB = concepts.get(index++);
+			assertEquals("childAAB", childAAB.getCode());
+			assertNull(childAAB.getDisplay());
+			assertEquals(0, childAAB.getChildren().size());
+			assertEquals(1, childAAB.getParents().size());
+			assertSame(childAA, childAAB.getParents().iterator().next().getParent());
+			assertEquals(1, childAAB.getDesignations().size());
+			assertEquals(2, childAAB.getProperties().size());
 
-				TermConcept childAB = concepts.get(index);
-				assertEquals("childAB", childAB.getCode());
-				assertNull(childAB.getDisplay());
-				assertEquals(0, childAB.getChildren().size());
-				assertEquals(1, childAB.getParents().size());
-				assertSame(parentA, childAB.getParents().iterator().next().getParent());
-				assertEquals(0, childAB.getDesignations().size());
-				assertEquals(0, childAB.getProperties().size());
-			}
+			TermConcept childAB = concepts.get(index);
+			assertEquals("childAB", childAB.getCode());
+			assertNull(childAB.getDisplay());
+			assertEquals(0, childAB.getChildren().size());
+			assertEquals(1, childAB.getParents().size());
+			assertSame(parentA, childAB.getParents().iterator().next().getParent());
+			assertEquals(0, childAB.getDesignations().size());
+			assertEquals(0, childAB.getProperties().size());
 		});
 	}
 
@@ -1533,17 +1476,17 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 
 		ValueSet valueSet = myValueSetDao.read(myExtensionalVsId, newSrd());
 		ourLog.debug("ValueSet:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(valueSet));
-		updateValueSetActiveStatus(true, valueSet);
 
 		runInTransaction(() -> {
-			Optional<TermValueSet> optionalValueSetByResourcePid = myTermValueSetDao.findByResourcePid(myExtensionalVsIdOnResourceTable);
-			assertTrue(optionalValueSetByResourcePid.isPresent());
+			List<TermValueSet> optionalValueSetByResourcePid = myTermValueSetDao.findByResourcePid(myExtensionalVsIdOnResourceTable);
+			assertFalse(optionalValueSetByResourcePid.isEmpty());
 
 			Optional<TermValueSet> optionalValueSetByUrl = myTermValueSetDao.findTermValueSetByUrlAndNullVersion("http://www.healthintersections.com.au/fhir/ValueSet/extensional-case-2");
 			assertTrue(optionalValueSetByUrl.isPresent());
 
 			TermValueSet termValueSet = optionalValueSetByUrl.get();
-			assertSame(optionalValueSetByResourcePid.get(), termValueSet);
+			assertSame(optionalValueSetByResourcePid.get(0), termValueSet);
+			assertThat(optionalValueSetByResourcePid).hasSize(1);
 			ourLog.info("ValueSet:\n{}", termValueSet);
 			assertEquals("http://www.healthintersections.com.au/fhir/ValueSet/extensional-case-2", termValueSet.getUrl());
 			assertEquals("Terminology Services Connectation #1 Extensional case #2", termValueSet.getName());
@@ -1551,17 +1494,18 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 			assertEquals(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED, termValueSet.getExpansionStatus());
 		});
 
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
+		myBatch2JobHelper.awaitNoJobsRunning();
 
 		runInTransaction(() -> {
-			Optional<TermValueSet> optionalValueSetByResourcePid = myTermValueSetDao.findByResourcePid(myExtensionalVsIdOnResourceTable);
-			assertTrue(optionalValueSetByResourcePid.isPresent());
+			List<TermValueSet> optionalValueSetByResourcePid = myTermValueSetDao.findByResourcePid(myExtensionalVsIdOnResourceTable);
+			assertFalse(optionalValueSetByResourcePid.isEmpty());
 
 			Optional<TermValueSet> optionalValueSetByUrl = myTermValueSetDao.findTermValueSetByUrlAndNullVersion("http://www.healthintersections.com.au/fhir/ValueSet/extensional-case-2");
 			assertTrue(optionalValueSetByUrl.isPresent());
 
 			TermValueSet termValueSet = optionalValueSetByUrl.get();
-			assertSame(optionalValueSetByResourcePid.get(), termValueSet);
+			assertSame(optionalValueSetByResourcePid.get(0), termValueSet);
+			assertThat(optionalValueSetByResourcePid).hasSize(1);
 			ourLog.info("ValueSet:\n{}", termValueSet);
 			assertEquals("http://www.healthintersections.com.au/fhir/ValueSet/extensional-case-2", termValueSet.getUrl());
 			assertEquals("Terminology Services Connectation #1 Extensional case #2", termValueSet.getName());
@@ -1595,17 +1539,17 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 
 		ValueSet valueSet = myValueSetDao.read(myExtensionalVsId, newSrd());
 		ourLog.debug("ValueSet:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(valueSet));
-		updateValueSetActiveStatus(true, valueSet);
 
 		runInTransaction(() -> {
-			Optional<TermValueSet> optionalValueSetByResourcePid = myTermValueSetDao.findByResourcePid(myExtensionalVsIdOnResourceTable);
-			assertTrue(optionalValueSetByResourcePid.isPresent());
+			List<TermValueSet> optionalValueSetByResourcePid = myTermValueSetDao.findByResourcePid(myExtensionalVsIdOnResourceTable);
+			assertFalse(optionalValueSetByResourcePid.isEmpty());
 
 			Optional<TermValueSet> optionalValueSetByUrl = myTermValueSetDao.findTermValueSetByUrlAndNullVersion("http://www.healthintersections.com.au/fhir/ValueSet/extensional-case-2");
 			assertTrue(optionalValueSetByUrl.isPresent());
 
 			TermValueSet termValueSet = optionalValueSetByUrl.get();
-			assertSame(optionalValueSetByResourcePid.get(), termValueSet);
+			assertSame(optionalValueSetByResourcePid.get(0), termValueSet);
+			assertThat(optionalValueSetByResourcePid).hasSize(1);
 			ourLog.info("ValueSet:\n{}", termValueSet);
 			assertEquals("http://www.healthintersections.com.au/fhir/ValueSet/extensional-case-2", termValueSet.getUrl());
 			assertEquals("Terminology Services Connectation #1 Extensional case #2", termValueSet.getName());
@@ -1613,17 +1557,18 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 			assertEquals(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED, termValueSet.getExpansionStatus());
 		});
 
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
+		myBatch2JobHelper.awaitNoJobsRunning();
 
 		runInTransaction(() -> {
-			Optional<TermValueSet> optionalValueSetByResourcePid = myTermValueSetDao.findByResourcePid(myExtensionalVsIdOnResourceTable);
-			assertTrue(optionalValueSetByResourcePid.isPresent());
+			List<TermValueSet> optionalValueSetByResourcePid = myTermValueSetDao.findByResourcePid(myExtensionalVsIdOnResourceTable);
+			assertFalse(optionalValueSetByResourcePid.isEmpty());
 
 			Optional<TermValueSet> optionalValueSetByUrl = myTermValueSetDao.findTermValueSetByUrlAndNullVersion("http://www.healthintersections.com.au/fhir/ValueSet/extensional-case-2");
 			assertTrue(optionalValueSetByUrl.isPresent());
 
 			TermValueSet termValueSet = optionalValueSetByUrl.get();
-			assertSame(optionalValueSetByResourcePid.get(), termValueSet);
+			assertSame(optionalValueSetByResourcePid.get(0), termValueSet);
+			assertThat(optionalValueSetByResourcePid).hasSize(1);
 			ourLog.info("ValueSet:\n{}", termValueSet);
 			assertEquals("http://www.healthintersections.com.au/fhir/ValueSet/extensional-case-2", termValueSet.getUrl());
 			assertEquals("Terminology Services Connectation #1 Extensional case #2", termValueSet.getName());
@@ -1654,17 +1599,17 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 
 		ValueSet valueSet = myValueSetDao.read(myExtensionalVsId, newSrd());
 		ourLog.debug("ValueSet:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(valueSet));
-		updateValueSetActiveStatus(true, valueSet);
 
 		runInTransaction(() -> {
-			Optional<TermValueSet> optionalValueSetByResourcePid = myTermValueSetDao.findByResourcePid(myExtensionalVsIdOnResourceTable);
-			assertTrue(optionalValueSetByResourcePid.isPresent());
+			List<TermValueSet> optionalValueSetByResourcePid = myTermValueSetDao.findByResourcePid(myExtensionalVsIdOnResourceTable);
+			assertFalse(optionalValueSetByResourcePid.isEmpty());
 
 			Optional<TermValueSet> optionalValueSetByUrl = myTermValueSetDao.findTermValueSetByUrlAndNullVersion("http://www.healthintersections.com.au/fhir/ValueSet/extensional-case-2");
 			assertTrue(optionalValueSetByUrl.isPresent());
 
 			TermValueSet termValueSet = optionalValueSetByUrl.get();
-			assertSame(optionalValueSetByResourcePid.get(), termValueSet);
+			assertSame(optionalValueSetByResourcePid.get(0), termValueSet);
+			assertThat(optionalValueSetByResourcePid).hasSize(1);
 			ourLog.info("ValueSet:\n{}", termValueSet);
 			assertEquals("http://www.healthintersections.com.au/fhir/ValueSet/extensional-case-2", termValueSet.getUrl());
 			assertEquals("Terminology Services Connectation #1 Extensional case #2", termValueSet.getName());
@@ -1672,17 +1617,18 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 			assertEquals(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED, termValueSet.getExpansionStatus());
 		});
 
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
+		myBatch2JobHelper.awaitNoJobsRunning();
 
 		runInTransaction(() -> {
-			Optional<TermValueSet> optionalValueSetByResourcePid = myTermValueSetDao.findByResourcePid(myExtensionalVsIdOnResourceTable);
-			assertTrue(optionalValueSetByResourcePid.isPresent());
+			List<TermValueSet> optionalValueSetByResourcePid = myTermValueSetDao.findByResourcePid(myExtensionalVsIdOnResourceTable);
+			assertFalse(optionalValueSetByResourcePid.isEmpty());
 
 			Optional<TermValueSet> optionalValueSetByUrl = myTermValueSetDao.findTermValueSetByUrlAndNullVersion("http://www.healthintersections.com.au/fhir/ValueSet/extensional-case-2");
 			assertTrue(optionalValueSetByUrl.isPresent());
 
 			TermValueSet termValueSet = optionalValueSetByUrl.get();
-			assertSame(optionalValueSetByResourcePid.get(), termValueSet);
+			assertSame(optionalValueSetByResourcePid.get(0), termValueSet);
+			assertThat(optionalValueSetByResourcePid).hasSize(1);
 			ourLog.info("ValueSet:\n{}", termValueSet);
 			assertEquals("http://www.healthintersections.com.au/fhir/ValueSet/extensional-case-2", termValueSet.getUrl());
 			assertEquals("Terminology Services Connectation #1 Extensional case #2", termValueSet.getName());
@@ -1715,17 +1661,17 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 
 		ValueSet valueSet = myValueSetDao.read(myExtensionalVsId, newSrd());
 		ourLog.debug("ValueSet:\n{}", myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(valueSet));
-		updateValueSetActiveStatus(true, valueSet);
 
 		runInTransaction(() -> {
-			Optional<TermValueSet> optionalValueSetByResourcePid = myTermValueSetDao.findByResourcePid(myExtensionalVsIdOnResourceTable);
-			assertTrue(optionalValueSetByResourcePid.isPresent());
+			List<TermValueSet> optionalValueSetByResourcePid = myTermValueSetDao.findByResourcePid(myExtensionalVsIdOnResourceTable);
+			assertFalse(optionalValueSetByResourcePid.isEmpty());
 
 			Optional<TermValueSet> optionalValueSetByUrl = myTermValueSetDao.findTermValueSetByUrlAndNullVersion("http://www.healthintersections.com.au/fhir/ValueSet/extensional-case-2");
 			assertTrue(optionalValueSetByUrl.isPresent());
 
 			TermValueSet termValueSet = optionalValueSetByUrl.get();
-			assertSame(optionalValueSetByResourcePid.get(), termValueSet);
+			assertSame(optionalValueSetByResourcePid.get(0), termValueSet);
+			assertThat(optionalValueSetByResourcePid).hasSize(1);
 			ourLog.info("ValueSet:\n{}", termValueSet);
 			assertEquals("http://www.healthintersections.com.au/fhir/ValueSet/extensional-case-2", termValueSet.getUrl());
 			assertEquals("Terminology Services Connectation #1 Extensional case #2", termValueSet.getName());
@@ -1733,17 +1679,18 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 			assertEquals(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED, termValueSet.getExpansionStatus());
 		});
 
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
+		myBatch2JobHelper.awaitNoJobsRunning();
 
 		runInTransaction(() -> {
-			Optional<TermValueSet> optionalValueSetByResourcePid = myTermValueSetDao.findByResourcePid(myExtensionalVsIdOnResourceTable);
-			assertTrue(optionalValueSetByResourcePid.isPresent());
+			List<TermValueSet> optionalValueSetByResourcePid = myTermValueSetDao.findByResourcePid(myExtensionalVsIdOnResourceTable);
+			assertFalse(optionalValueSetByResourcePid.isEmpty());
 
 			Optional<TermValueSet> optionalValueSetByUrl = myTermValueSetDao.findTermValueSetByUrlAndNullVersion("http://www.healthintersections.com.au/fhir/ValueSet/extensional-case-2");
 			assertTrue(optionalValueSetByUrl.isPresent());
 
 			TermValueSet termValueSet = optionalValueSetByUrl.get();
-			assertSame(optionalValueSetByResourcePid.get(), termValueSet);
+			assertSame(optionalValueSetByResourcePid.get(0), termValueSet);
+			assertThat(optionalValueSetByResourcePid).hasSize(1);
 			ourLog.info("ValueSet:\n{}", termValueSet);
 			assertEquals("http://www.healthintersections.com.au/fhir/ValueSet/extensional-case-2", termValueSet.getUrl());
 			assertEquals("Terminology Services Connectation #1 Extensional case #2", termValueSet.getName());
@@ -1768,6 +1715,11 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		});
 	}
 
+	/**
+	 * The include enumerates a code from version 0.17, and only another version is installed. R5
+	 * {@code ValueSet/$expand} requires an error when the server "has the wrong version", so neither the
+	 * expansion, validation nor the pre-expansion takes the enumeration at face value.
+	 */
 	@Test
 	public void testExpandValueSet_VsIsEnumeratedWithVersionedSystem_CsOnlyDifferentVersionPresent() {
 		CodeSystem cs = new CodeSystem();
@@ -1800,96 +1752,32 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 
 		TermReadSvcImpl.setForceDisableHibernateSearchForUnitTest(true);
 
-		// Expand VS
-		expansion = myValueSetDao.expand(vsId, new ValueSetExpansionOptions(), mySrd);
-		assertThat(myValueSetTestUtil.extractExpansionMessage(expansion)).contains("Current status: NOT_EXPANDED");
-		assertThat(myValueSetTestUtil.toCodes(expansion)).containsExactly("28571000087109");
+		// Expand VS - the include names version 0.17, which is not installed
+		assertThatThrownBy(() -> myValueSetDao.expand(vsId, new ValueSetExpansionOptions(), mySrd))
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessageContaining("http://snomed.info/sct|0.17");
 
-		// Validate code - good
+		// Validate code - listed in the ValueSet, but no current version backs it
 		codeSystemUrl = "http://snomed.info/sct";
 		code = "28571000087109";
-		String display;
 		IValidationSupport.CodeValidationResult outcome = myValueSetDao.validateCode(null, vsId, new CodeType(code), new UriType(codeSystemUrl), new StringType(null), null, null, mySrd);
-		assertTrue(outcome.isOk(), outcome.getMessage() + "\n" + myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(outcome.toParameters(myFhirContext)) + "\n" + outcome.getSourceDetails());
-		assertEquals("28571000087109", outcome.getCode());
-		assertEquals("MODERNA COVID-19 mRNA-1273", outcome.getDisplay());
-		assertEquals("0.17", outcome.getCodeSystemVersion());
-		assertThat(outcome.getSourceDetails()).contains("Code was validated against in-memory expansion of ValueSet: http://ehealthontario.ca/fhir/ValueSet/vaccinecode");
-
-		// Validate code - good code, bad display
-		codeSystemUrl = "http://snomed.info/sct";
-		code = "28571000087109";
-		display = "BLAH";
-		outcome = myValueSetDao.validateCode(null, vsId, new CodeType(code), new UriType(codeSystemUrl), new StringType(display), null, null, mySrd);
-		assertTrue(outcome.isOk());
-		assertEquals("28571000087109", outcome.getCode());
-		assertEquals("MODERNA COVID-19 mRNA-1273", outcome.getDisplay());
-		assertThat(outcome.getMessage()).contains("Concept Display \"BLAH\" does not match expected \"MODERNA COVID-19 mRNA-1273\" for 'http://snomed.info/sct#28571000087109' for in-memory expansion of ValueSet 'http://ehealthontario.ca/fhir/ValueSet/vaccinecode'");
-		assertEquals("Code was validated against in-memory expansion of ValueSet: http://ehealthontario.ca/fhir/ValueSet/vaccinecode", outcome.getSourceDetails());
-		assertEquals("0.17", outcome.getCodeSystemVersion());
-
-		// Validate code - good code, good display
-		codeSystemUrl = "http://snomed.info/sct";
-		code = "28571000087109";
-		display = "MODERNA COVID-19 mRNA-1273";
-		outcome = myValueSetDao.validateCode(null, vsId, new CodeType(code), new UriType(codeSystemUrl), new StringType(display), null, null, mySrd);
-		assertTrue(outcome.isOk());
-		assertEquals("28571000087109", outcome.getCode());
-		assertEquals("MODERNA COVID-19 mRNA-1273", outcome.getDisplay());
-		assertEquals("0.17", outcome.getCodeSystemVersion());
+		assertFalse(outcome.isOk());
+		assertThat(outcome.getMessage()).contains("http://snomed.info/sct|0.17");
 
 		// Validate code - bad code
-		codeSystemUrl = "http://snomed.info/sct";
 		code = "BLAH";
-		outcome = myValueSetDao.validateCode(null, vsId, new CodeType(code), new UriType(codeSystemUrl), new StringType(display), null, null, mySrd);
+		outcome = myValueSetDao.validateCode(null, vsId, new CodeType(code), new UriType(codeSystemUrl), new StringType(null), null, null, mySrd);
 		assertFalse(outcome.isOk());
 		assertNull(outcome.getCode());
 		assertNull(outcome.getDisplay());
 		assertNull(outcome.getCodeSystemVersion());
 
-		// Calculate pre-expansions
-		myTerminologyDeferredStorageSvc.saveAllDeferred();
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
-
-		// Validate code - good
-		codeSystemUrl = "http://snomed.info/sct";
+		// Pre-expansion fails too, and stores nothing for later validation to answer from
+		myBatch2JobHelper.awaitNoJobsRunning();
+		runInTransaction(() -> assertEquals(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, myTermValueSetDao.findTermValueSetByUrlAndVersion("http://ehealthontario.ca/fhir/ValueSet/vaccinecode", "0.1.17").orElseThrow().getExpansionStatus()));
 		code = "28571000087109";
 		outcome = myValueSetDao.validateCode(null, vsId, new CodeType(code), new UriType(codeSystemUrl), new StringType(null), null, null, mySrd);
-		assertTrue(outcome.isOk());
-		assertEquals("28571000087109", outcome.getCode());
-		assertEquals("MODERNA COVID-19 mRNA-1273", outcome.getDisplay());
-		assertEquals("0.17", outcome.getCodeSystemVersion());
-		assertThat(outcome.getMessage()).startsWith("Code validation occurred using a ValueSet expansion that was pre-calculated at ");
-
-		// Validate code - good code, bad display
-		codeSystemUrl = "http://snomed.info/sct";
-		code = "28571000087109";
-		display = "BLAH";
-		outcome = myValueSetDao.validateCode(null, vsId, new CodeType(code), new UriType(codeSystemUrl), new StringType(display), null, null, mySrd);
-		assertTrue(outcome.isOk());
-		assertEquals("28571000087109", outcome.getCode());
-		assertEquals("MODERNA COVID-19 mRNA-1273", outcome.getDisplay());
-		assertEquals("0.17", outcome.getCodeSystemVersion());
-		assertEquals("Concept Display \"BLAH\" does not match expected \"MODERNA COVID-19 mRNA-1273\" for 'http://snomed.info/sct#28571000087109'", outcome.getMessage());
-
-		// Validate code - good code, good display
-		codeSystemUrl = "http://snomed.info/sct";
-		code = "28571000087109";
-		display = "MODERNA COVID-19 mRNA-1273";
-		outcome = myValueSetDao.validateCode(null, vsId, new CodeType(code), new UriType(codeSystemUrl), new StringType(display), null, null, mySrd);
-		assertTrue(outcome.isOk());
-		assertEquals("28571000087109", outcome.getCode());
-		assertEquals("MODERNA COVID-19 mRNA-1273", outcome.getDisplay());
-		assertEquals("0.17", outcome.getCodeSystemVersion());
-
-		// Validate code - bad code
-		codeSystemUrl = "http://snomed.info/sct";
-		code = "BLAH";
-		outcome = myValueSetDao.validateCode(null, vsId, new CodeType(code), new UriType(codeSystemUrl), new StringType(display), null, null, mySrd);
 		assertFalse(outcome.isOk());
-		assertNull(outcome.getCode());
-		assertNull(outcome.getDisplay());
-		assertNull(outcome.getCodeSystemVersion());
 	}
 
 
@@ -1936,6 +1824,11 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		assertThat(outcome.getMessage()).contains("Empty compose list for include");
 	}
 
+	/**
+	 * As {@link #testExpandValueSet_VsIsEnumeratedWithVersionedSystem_CsOnlyDifferentVersionPresent}, for a
+	 * fragment CodeSystem: the enumerated code is not taken at face value for a version that is not installed, and
+	 * the pre-expansion fails instead of storing it.
+	 */
 	@Test
 	public void testExpandValueSet_VsIsEnumeratedWithVersionedSystem_CsIsFragmentWithWrongVersion() {
 		CodeSystem cs = new CodeSystem();
@@ -1966,34 +1859,27 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		runInTransaction(() -> assertNull(myTermCodeSystemDao.findByCodeSystemUri("http://snomed.info/sct")));
 		runInTransaction(() -> assertEquals(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED, myTermValueSetDao.findTermValueSetByUrlAndVersion("http://ehealthontario.ca/fhir/ValueSet/vaccinecode", "0.1.17").orElseThrow().getExpansionStatus()));
 
-		// In memory expansion
-		ValueSet expansion = myValueSetDao.expand(vs, new ValueSetExpansionOptions());
-		ourLog.debug(myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(expansion));
-		assertThat(myValueSetTestUtil.extractExpansionMessage(expansion)).contains("has not yet been pre-expanded");
-		assertThat(myValueSetTestUtil.extractExpansionMessage(expansion)).contains("Current status: NOT_EXPANDED");
-		assertThat(myValueSetTestUtil.toCodes(expansion)).containsExactly("28571000087109");
+		// In memory expansion - http://foo-cs is installed, but not at version 0.17
+		assertThatThrownBy(() -> myValueSetDao.expand(vs, new ValueSetExpansionOptions()))
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessageContaining("http://foo-cs|0.17");
 
-		codeSystemUrl = "http://snomed.info/sct";
+		// Validate against the include's own system, so the code is rejected for the missing version alone
+		codeSystemUrl = "http://foo-cs";
 		valueSetUrl = "http://ehealthontario.ca/fhir/ValueSet/vaccinecode";
 		code = "28571000087109";
 		IValidationSupport.CodeValidationResult outcome = myValueSetDao.validateCode(new CodeType(valueSetUrl), null, new CodeType(code), new CodeType(codeSystemUrl), null, null, null, mySrd);
 		assertFalse(outcome.isOk());
-		assertThat(outcome.getMessage()).contains("Unknown code 'http://snomed.info/sct#28571000087109' for in-memory expansion of ValueSet 'http://ehealthontario.ca/fhir/ValueSet/vaccinecode'");
 		assertEquals("error", outcome.getSeverityCode());
+		assertThat(outcome.getUnknownSystems()).containsExactly("http://foo-cs|0.17");
 
-		// Perform Pre-Expansion
-		myTerminologyDeferredStorageSvc.saveAllDeferred();
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
-
-		// Make sure it's done
+		// Pre-expansion fails, so nothing is stored to serve later expansions from
+		myBatch2JobHelper.awaitNoJobsRunning();
 		runInTransaction(() -> assertNull(myTermCodeSystemDao.findByCodeSystemUri("http://snomed.info/sct")));
-		runInTransaction(() -> assertEquals(TermValueSetPreExpansionStatusEnum.EXPANDED, myTermValueSetDao.findTermValueSetByUrlAndVersion("http://ehealthontario.ca/fhir/ValueSet/vaccinecode", "0.1.17").orElseThrow().getExpansionStatus()));
-
-		// Try expansion again
-		expansion = myValueSetDao.expand(vs, new ValueSetExpansionOptions());
-		ourLog.debug(myFhirContext.newJsonParser().setPrettyPrint(true).encodeResourceToString(expansion));
-		assertThat(myValueSetTestUtil.extractExpansionMessage(expansion)).contains("ValueSet was expanded using an expansion that was pre-calculated");
-		assertThat(myValueSetTestUtil.toCodes(expansion)).containsExactly("28571000087109");
+		runInTransaction(() -> assertEquals(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, myTermValueSetDao.findTermValueSetByUrlAndVersion("http://ehealthontario.ca/fhir/ValueSet/vaccinecode", "0.1.17").orElseThrow().getExpansionStatus()));
+		assertThatThrownBy(() -> myValueSetDao.expand(vs, new ValueSetExpansionOptions()))
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessageContaining("http://foo-cs|0.17");
 	}
 
 	@Test
@@ -2026,36 +1912,278 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		runInTransaction(() -> assertEquals(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED, myTermValueSetDao.findTermValueSetByUrlAndVersion("http://ehealthontario.ca/fhir/ValueSet/vaccinecode", "0.1.17").orElseThrow().getExpansionStatus()));
 
 		// In memory expansion
-		try {
-			myValueSetDao.expand(vs, new ValueSetExpansionOptions());
-		} catch (InternalErrorException e) {
-			assertEquals(Msg.code(888) + "org.hl7.fhir.common.hapi.validation.support.InMemoryTerminologyServerValidationSupport$ExpansionCouldNotBeCompletedInternallyException: " + Msg.code(702) + "Unable to expand ValueSet because CodeSystem could not be found: http://foo-cs|0.17", e.getMessage());
-		}
+		assertThatThrownBy(() -> myValueSetDao.expand(vs, new ValueSetExpansionOptions()))
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessage(Msg.code(888) + Msg.code(702) + "Unable to expand ValueSet because CodeSystem could not be found: http://foo-cs|0.17");
 
-		codeSystemUrl = "http://snomed.info/sct";
+		// Validate against the include's own system, so the code is rejected for the missing version alone
+		codeSystemUrl = "http://foo-cs";
 		valueSetUrl = "http://ehealthontario.ca/fhir/ValueSet/vaccinecode";
 		code = "28571000087109";
 		IValidationSupport.CodeValidationResult outcome = myValueSetDao.validateCode(new CodeType(valueSetUrl), null, new CodeType(code), new CodeType(codeSystemUrl), null, null, null, mySrd);
 		assertFalse(outcome.isOk());
-		assertThat(outcome.getMessage()).contains("Unknown code 'http://snomed.info/sct#28571000087109' for in-memory expansion of ValueSet 'http://ehealthontario.ca/fhir/ValueSet/vaccinecode'");
+		assertThat(outcome.getMessage()).contains("http://foo-cs|0.17");
 		assertEquals("error", outcome.getSeverityCode());
+		assertThat(outcome.getUnknownSystems()).containsExactly("http://foo-cs|0.17");
 
 		// Perform Pre-Expansion
-		myTerminologyDeferredStorageSvc.saveAllDeferred();
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
+		myBatch2JobHelper.awaitNoJobsRunning();
 
 		// Make sure it's done
 		runInTransaction(() -> assertNull(myTermCodeSystemDao.findByCodeSystemUri("http://snomed.info/sct")));
 		runInTransaction(() -> assertEquals(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, myTermValueSetDao.findTermValueSetByUrlAndVersion("http://ehealthontario.ca/fhir/ValueSet/vaccinecode", "0.1.17").orElseThrow().getExpansionStatus()));
 
 		// Try expansion again
-		try {
-			myValueSetDao.expand(vs, new ValueSetExpansionOptions());
-		} catch (InternalErrorException e) {
-			assertEquals(Msg.code(888) + "org.hl7.fhir.common.hapi.validation.support.InMemoryTerminologyServerValidationSupport$ExpansionCouldNotBeCompletedInternallyException: " + Msg.code(702) + "Unable to expand ValueSet because CodeSystem could not be found: http://foo-cs|0.17", e.getMessage());
-		}
+		assertThatThrownBy(() -> myValueSetDao.expand(vs, new ValueSetExpansionOptions()))
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessage(Msg.code(888) + Msg.code(702) + "Unable to expand ValueSet because CodeSystem could not be found: http://foo-cs|0.17");
 	}
 
+
+	/**
+	 * With {@code useCurrentVersionForUnknownCodeSystemVersion} on, an include naming a version that is not
+	 * installed is expanded from the current version: listed codes that version lacks drop out, and a
+	 * warning names both versions.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void expandValueSet_useCurrentVersionAndListedCodes_expandsFromCurrentVersion() {
+		// Setup
+		setUseCurrentVersionForUnknownCodeSystemVersion(true);
+		createCodeSystemAndValueSetNamingAnotherVersion(true);
+
+		// Test
+		ValueSet expansion = myValueSetDao.expand(new IdType("ValueSet/unknown-version"), new ValueSetExpansionOptions(), mySrd);
+
+		// Verify
+		assertThat(myValueSetTestUtil.toCodes(expansion)).containsExactly("A");
+		assertThat(expansion.getMeta().getExtensionsByUrl(EXT_VALUESET_EXPANSION_MESSAGE))
+			.extracting(t -> t.getValue().primitiveValue())
+			.contains(VERSION_REPLACED_WARNING);
+	}
+
+	/**
+	 * As {@link #expandValueSet_useCurrentVersionAndListedCodes_expandsFromCurrentVersion} without Hibernate Search,
+	 * whose database expansion takes listed codes as listed.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void expandValueSet_useCurrentVersionAndListedCodesWithoutHibernateSearch_leavesOutCodesTheCurrentVersionLacks() {
+		// Setup
+		TermReadSvcImpl.setForceDisableHibernateSearchForUnitTest(true);
+		setUseCurrentVersionForUnknownCodeSystemVersion(true);
+		createCodeSystemAndValueSetNamingAnotherVersion(true);
+
+		// Test
+		ValueSet expansion = myValueSetDao.expand(new IdType("ValueSet/unknown-version"), new ValueSetExpansionOptions(), mySrd);
+
+		// Verify
+		assertThat(myValueSetTestUtil.toCodes(expansion)).containsExactly("A");
+	}
+
+	/**
+	 * When the current version has none of the listed codes, the include contributes nothing, rather than standing
+	 * for the whole code system.
+	 */
+	// Created by Claude Opus 5.5
+	@ParameterizedTest
+	@ValueSource(booleans = {true, false})
+	void expandValueSet_useCurrentVersionAndNoListedCodeInCurrentVersion_isEmpty(boolean theHibernateSearchDisabled) {
+		// Setup
+		TermReadSvcImpl.setForceDisableHibernateSearchForUnitTest(theHibernateSearchDisabled);
+		setUseCurrentVersionForUnknownCodeSystemVersion(true);
+		createCodeSystemAndValueSetNamingAnotherVersion(true);
+		ValueSet vs = myValueSetDao.read(new IdType("ValueSet/unknown-version"), mySrd);
+		vs.getCompose().getIncludeFirstRep().getConcept().removeIf(t -> t.getCode().equals("A"));
+		myValueSetDao.update(vs, mySrd);
+
+		// Test
+		ValueSet expansion = myValueSetDao.expand(new IdType("ValueSet/unknown-version"), new ValueSetExpansionOptions(), mySrd);
+
+		// Verify
+		assertThat(myValueSetTestUtil.toCodes(expansion)).isEmpty();
+	}
+
+	// Created by Claude Opus 5.5
+	@Test
+	void expandValueSet_useCurrentVersionAndWholeSystemInclude_expandsEveryInstalledCode() {
+		// Setup
+		setUseCurrentVersionForUnknownCodeSystemVersion(true);
+		createCodeSystemAndValueSetNamingAnotherVersion(false);
+
+		// Test
+		ValueSet expansion = myValueSetDao.expand(new IdType("ValueSet/unknown-version"), new ValueSetExpansionOptions(), mySrd);
+
+		// Verify
+		assertThat(myValueSetTestUtil.toCodes(expansion)).containsExactlyInAnyOrder("A", "C");
+	}
+
+	// Created by Claude Opus 5.5
+	@Test
+	void validateCode_useCurrentVersion_acceptsInstalledCodesBeforeAndAfterPreExpansion() {
+		// Setup
+		setUseCurrentVersionForUnknownCodeSystemVersion(true);
+		createCodeSystemAndValueSetNamingAnotherVersion(true);
+
+		// Test
+		IValidationSupport.CodeValidationResult beforePreExpansionA = validateCodeInValueSetNamingUnknownVersion("A");
+		IValidationSupport.CodeValidationResult beforePreExpansionB = validateCodeInValueSetNamingUnknownVersion("B");
+		myBatch2JobHelper.awaitNoJobsRunning();
+		IValidationSupport.CodeValidationResult afterPreExpansionA = validateCodeInValueSetNamingUnknownVersion("A");
+		IValidationSupport.CodeValidationResult afterPreExpansionB = validateCodeInValueSetNamingUnknownVersion("B");
+
+		// Verify
+		assertThat(beforePreExpansionA.isOk()).as(beforePreExpansionA.getMessage()).isTrue();
+		assertThat(beforePreExpansionA.getMessage()).contains(VERSION_REPLACED_WARNING);
+		assertThat(beforePreExpansionA.getUnknownSystems()).isEmpty();
+		assertThat(beforePreExpansionB.isOk()).isFalse();
+		runInTransaction(() -> assertThat(myTermValueSetDao
+				.findTermValueSetByUrlAndNullVersion("http://example.org/ValueSet/unknown-version")
+				.orElseThrow()
+				.getExpansionStatus())
+			.isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED));
+		assertThat(afterPreExpansionA.isOk()).as(afterPreExpansionA.getMessage()).isTrue();
+		assertThat(afterPreExpansionB.isOk()).isFalse();
+	}
+
+	// Created by Claude Opus 5.5
+	@Test
+	void expandValueSet_settingOff_failsNamingTheUnknownVersion() {
+		// Setup
+		createCodeSystemAndValueSetNamingAnotherVersion(true);
+
+		// Test & Verify
+		assertThatThrownBy(() -> myValueSetDao.expand(new IdType("ValueSet/unknown-version"), new ValueSetExpansionOptions(), mySrd))
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessageContaining("http://example.org/CodeSystem/versioned|0.0.1");
+	}
+
+	/**
+	 * A listed code the code system doesn't have is left out of the expansion, with or without Hibernate Search. A
+	 * {@code not-present} code system has none of the listed codes, so the expansion is empty.
+	 */
+	// Created by Claude Opus 5.5
+	@ParameterizedTest
+	@CsvSource(textBlock = """
+		true,  COMPLETE,   A
+		false, COMPLETE,   A
+		true,  NOTPRESENT,
+		false, NOTPRESENT,
+		""")
+	void expandValueSet_listedCodeMissingFromCodeSystem_leavesItOut(
+			boolean theHibernateSearchDisabled, CodeSystem.CodeSystemContentMode theContent, String theExpectedCode) {
+		// Setup
+		TermReadSvcImpl.setForceDisableHibernateSearchForUnitTest(theHibernateSearchDisabled);
+		createCodeSystemAndValueSetListingMissingCode(theContent);
+
+		// Test
+		ValueSet expansion = myValueSetDao.expand(new IdType("ValueSet/listed-missing"), new ValueSetExpansionOptions(), mySrd);
+
+		// Verify
+		assertThat(myValueSetTestUtil.toCodes(expansion))
+			.containsExactlyElementsOf(Stream.ofNullable(theExpectedCode).toList());
+	}
+
+	/**
+	 * The stored pre-expansion leaves out a listed code the code system doesn't have, so {@code $validate-code}
+	 * answered from it rejects that code.
+	 */
+	// Created by Claude Opus 5.5
+	@ParameterizedTest
+	@ValueSource(booleans = {true, false})
+	void validateCode_preExpandedValueSetListsCodeMissingFromCodeSystem_rejectsIt(boolean theHibernateSearchDisabled) {
+		// Setup
+		TermReadSvcImpl.setForceDisableHibernateSearchForUnitTest(theHibernateSearchDisabled);
+		createCodeSystemAndValueSetListingMissingCode(CodeSystem.CodeSystemContentMode.COMPLETE);
+		myBatch2JobHelper.awaitNoJobsRunning();
+
+		// Test
+		IValidationSupport.CodeValidationResult listedAndStored = validateCodeInValueSetListingMissingCode("A");
+		IValidationSupport.CodeValidationResult listedNotStored = validateCodeInValueSetListingMissingCode("NOT-STORED");
+
+		// Verify
+		runInTransaction(() -> assertThat(myTermValueSetDao
+				.findTermValueSetByUrlAndNullVersion("http://example.org/ValueSet/listed-missing")
+				.orElseThrow()
+				.getExpansionStatus())
+			.isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED));
+		assertThat(listedAndStored.isOk()).as(listedAndStored.getMessage()).isTrue();
+		assertThat(listedAndStored.getMessage()).contains("pre-calculated");
+		assertThat(listedNotStored.isOk()).as(listedNotStored.getMessage()).isFalse();
+	}
+
+	private void createCodeSystemAndValueSetListingMissingCode(CodeSystem.CodeSystemContentMode theContent) {
+		CodeSystem cs = new CodeSystem();
+		cs.setId("listed-missing");
+		cs.setUrl("http://example.org/CodeSystem/listed-missing");
+		cs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		cs.setContent(theContent);
+		if (theContent != CodeSystem.CodeSystemContentMode.NOTPRESENT) {
+			cs.addConcept().setCode("A");
+		}
+		myCodeSystemDao.update(cs, mySrd);
+
+		ValueSet vs = new ValueSet();
+		vs.setId("listed-missing");
+		vs.setUrl("http://example.org/ValueSet/listed-missing");
+		vs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		ValueSet.ConceptSetComponent include =
+			vs.getCompose().addInclude().setSystem("http://example.org/CodeSystem/listed-missing");
+		include.addConcept().setCode("A");
+		include.addConcept().setCode("NOT-STORED");
+		myValueSetDao.update(vs, mySrd);
+	}
+
+	private IValidationSupport.CodeValidationResult validateCodeInValueSetListingMissingCode(String theCode) {
+		return myValueSetDao.validateCode(
+			new CodeType("http://example.org/ValueSet/listed-missing"),
+			null,
+			new CodeType(theCode),
+			new CodeType("http://example.org/CodeSystem/listed-missing"),
+			null,
+			null,
+			null,
+			mySrd);
+	}
+
+	private static final String VERSION_REPLACED_WARNING = "CodeSystem 'http://example.org/CodeSystem/versioned' "
+		+ "version '0.0.1' is unknown, so version '1.0.0' was used instead";
+
+	private void createCodeSystemAndValueSetNamingAnotherVersion(boolean theListCodes) {
+		CodeSystem cs = new CodeSystem();
+		cs.setId("versioned");
+		cs.setUrl("http://example.org/CodeSystem/versioned");
+		cs.setVersion("1.0.0");
+		cs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		cs.setContent(CodeSystem.CodeSystemContentMode.COMPLETE);
+		cs.addConcept().setCode("A").setDisplay("Code A");
+		cs.addConcept().setCode("C").setDisplay("Code C");
+		myCodeSystemDao.update(cs, mySrd);
+
+		ValueSet vs = new ValueSet();
+		vs.setId("unknown-version");
+		vs.setUrl("http://example.org/ValueSet/unknown-version");
+		vs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		ValueSet.ConceptSetComponent include =
+			vs.getCompose().addInclude().setSystem("http://example.org/CodeSystem/versioned").setVersion("0.0.1");
+		if (theListCodes) {
+			include.addConcept().setCode("A");
+			include.addConcept().setCode("B");
+		}
+		myValueSetDao.update(vs, mySrd);
+	}
+
+	private IValidationSupport.CodeValidationResult validateCodeInValueSetNamingUnknownVersion(String theCode) {
+		return myValueSetDao.validateCode(
+			new CodeType("http://example.org/ValueSet/unknown-version"),
+			null,
+			new CodeType(theCode),
+			new CodeType("http://example.org/CodeSystem/versioned"),
+			null,
+			null,
+			null,
+			mySrd);
+	}
 
 	@Test
 	public void testExpandValueSet_VsUsesVersionedSystem_CsIsFragmentWithoutCode() {
@@ -2146,8 +2274,7 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		assertEquals("MODERNA COVID-19 mRNA-1273", expansionCode.getDisplay());
 		assertEquals("http://snomed.info/sct/20611000087101/version/20210331", expansionCode.getVersion());
 
-		myTerminologyDeferredStorageSvc.saveAllDeferred();
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
+		myBatch2JobHelper.awaitNoJobsRunning();
 
 		valueSet = myValueSetDao.expand(vs, new ValueSetExpansionOptions());
 		assertNotNull(valueSet);
@@ -2227,8 +2354,7 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		myValueSetDao.update(vs, mySrd);
 
 		// Perform pre-expansion
-		myTerminologyDeferredStorageSvc.saveAllDeferred();
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
+		myBatch2JobHelper.awaitNoJobsRunning();
 
 		// Expand
 		ValueSet expansion = myValueSetDao.expand(new IdType("ValueSet/vs"), new ValueSetExpansionOptions(), mySrd);
@@ -2258,13 +2384,7 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		});
 
 		// Perform pre-expansion
-		await().until(() -> {
-			myBatch2JobHelper.runActiveJobMaintenancePass();
-			myTerminologyDeferredStorageSvc.saveAllDeferred();
-			return myTerminologyDeferredStorageSvc.isStorageQueueEmpty(true);
-		});
-
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
+		myTerminologyTestHelper.startValueSetExpansionJobAndWaitForCompletion("http://vs", null);
 
 		runInTransaction(() -> {
 			List<TermValueSetPreExpansionStatusEnum> statuses = myTermValueSetDao
@@ -2322,8 +2442,7 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 		myValueSetDao.update(vs, mySrd);
 
 		// Pre-expand the ValueSet
-		myTerminologyDeferredStorageSvc.saveAllDeferred();
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
+		myBatch2JobHelper.awaitNoJobsRunning();
 
 		// Verify the expansion is pre-calculated and contains the v1 codes
 		ValueSet expansion = myValueSetDao.expand(new IdType("ValueSet/fmc-order-status-vs"), new ValueSetExpansionOptions(), mySrd);
@@ -2345,19 +2464,9 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 	}
 
 	@Test
-	public void reindexCodeSystems_withDeferredCodeSystems_reindexesAllCodeSystems() {
+	public void reindexCodeSystems_withQueuedCodeSystemVersionDeletion_reindexesAllCodeSystems() {
 		// setup
-		int deferredIndexingDefault = myStorageSettings.getDeferIndexingForCodesystemsOfSize();
-
 		try {
-			/// The deferred count must be less than the number of
-			/// concepts we are going to be uploading.
-			/// That way, when we do the reindex, it will defer
-			/// the additional code systems for a later job run.
-			/// See [TermCodeSystemStorageSvcImpl#addConceptInHierarchy(TermCodeSystemVersion, Collection, TermConcept, UploadStatistics, Map, int)]
-			/// Our CodeSystem below only has 6 Concepts to add.
-			/// So we'll set the deferred count to 3 (so 3 will be deferred)
-			myStorageSettings.setDeferIndexingForCodesystemsOfSize(3);
 			/*
 			 * We're also setting our retry delay to a short timeframe
 			 * so this test doesn't run too long.
@@ -2450,8 +2559,26 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 			// create our ValueSet
 			myValueSetDao.update(vs, rq);
 
+			/*
+			 * Storing the ValueSet starts its pre-expansion. Let it finish before the
+			 * code system exists, so that storing the code system discards it. A
+			 * pre-expansion still running at that point would be kept, with no concepts.
+			 */
+			myBatch2JobHelper.awaitNoJobsRunning();
+
 			// and the code system
 			myCodeSystemDao.update(cs, rq);
+
+			/*
+			 * Storing the code system again queues the version it supersedes
+			 * for deletion. That way, when we do the reindex, there is deferred
+			 * terminology work that it has to wait for.
+			 */
+			cs.setTitle("IDMS Internal Submission Types");
+			myCodeSystemDao.update(cs, rq);
+			assertThat(myTerminologyDeferredStorageSvc.isStorageQueueEmpty(true))
+				.as("Test setup expects the superseded CodeSystem version to be queued for deletion")
+				.isFalse();
 
 			// sanity check to make sure our code system was actually created
 			SearchParameterMap spMap = new SearchParameterMap();
@@ -2502,17 +2629,67 @@ public class ValueSetExpansionR4Test extends BaseTermR4Test implements IValueSet
 			assertEquals(cs.getConcept().size(), expanded.getExpansion().getTotal());
 		} finally {
 			// set back to standard values
-			myStorageSettings.setDeferIndexingForCodesystemsOfSize(deferredIndexingDefault);
 			ReindexUtils.setRetryDelay(null);
 		}
 	}
 
+	@Test
+	void testPreExpand_UnknownValueSet() {
+		assertThatThrownBy(()->myTerminologyTestHelper.startValueSetExpansionJobAndWaitForFailure("http://foo", "123"))
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessageContaining("ValueSet not found: http://foo|123");
+	}
+
+	@Test
+	void testPreExpand_Report() throws IOException {
+		loadAndPersistCodeSystemAndValueSetWithDesignations(HttpVerb.POST);
+
+		String instanceId = myTerminologyTestHelper.startValueSetExpansionJobAndWaitForCompletion("http://www.healthintersections.com.au/fhir/ValueSet/extensional-case-2", null);
+		JobInstance instance = myJobCoordinator.getInstance(instanceId);
+		String report = requireNonNull(instance.getReport(PreExpandValueSetResultJson.class)).getReport();
+
+		assertThat(report).containsSubsequence("ValueSet Expansion Report",
+			"URL: http://www.healthintersections.com.au/fhir/ValueSet/extensional-case-2",
+			"Version: (none)",
+			"Concepts Added               : 24",
+			"Concept Designations Added   : 3",
+			"Compose: {\"include\":[{\"system\":\"http://acme.org\"}]}",
+			"   Concepts Added               : 24",
+			"   Concept Designations Added   : 3"
+		);
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {true, false})
+	void testPreExpand_NoConcepts(boolean theIncludeCompose) {
+		CodeSystem cs = new CodeSystem();
+		cs.setUrl(CS_URL);
+		cs.setContent(CodeSystem.CodeSystemContentMode.NOTPRESENT);
+		cs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		myCodeSystemDao.create(cs, newSrd());
+
+		ValueSet vs = new ValueSet();
+		vs.setUrl(VS_URL);
+		vs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		if (theIncludeCompose) {
+			vs.getCompose().addInclude().setSystem(CS_URL);
+		}
+		myValueSetDao.create(vs, newSrd());
+
+		String instanceId = myTerminologyTestHelper.startValueSetExpansionJobAndWaitForCompletion(VS_URL, null);
+		JobInstance instance = myJobCoordinator.getInstance(instanceId);
+		String report = requireNonNull(instance.getReport(PreExpandValueSetResultJson.class)).getReport();
+
+		assertThat(report).contains("No concepts matched");
+	}
+
 	private void assertExpansionTotalIsAppropriate(boolean theValueSetActive, boolean theForceDisableHibernateSearch, ValueSet expandedValueSet) {
 		if (!theValueSetActive && theForceDisableHibernateSearch) {
-			assertTrue(expandedValueSet.getExpansion().getTotalElement().isEmpty());
+			assertTrue(expandedValueSet.getExpansion().getTotalElement().isEmpty(), ()->expandedValueSet.getExpansion().getTotalElement().getValueAsString());
 		} else {
 			assertEquals(myCodesInExtensionValueSet.size(), expandedValueSet.getExpansion().getTotal());
 		}
 	}
+
 
 }

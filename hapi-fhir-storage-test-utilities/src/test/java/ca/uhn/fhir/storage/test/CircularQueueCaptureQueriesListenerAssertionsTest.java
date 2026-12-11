@@ -51,7 +51,7 @@ class CircularQueueCaptureQueriesListenerAssertionsTest {
 			// Verify
 			.isInstanceOf(AssertionError.class)
 			.hasMessageContaining(theVerb + "         1              | 1")
-			.hasMessageContaining(theVerb + "     Expected[2] Actual[1]");
+			.hasMessageContaining(theVerb + "               Expected[2] Actual[1]");
 
 	}
 
@@ -71,8 +71,8 @@ class CircularQueueCaptureQueriesListenerAssertionsTest {
 		})
 			// Verify
 			.isInstanceOf(AssertionError.class)
-			.hasMessageContaining("Expected SQL: SELECT")
-			.hasMessageContaining("to contain: hello");
+			.hasMessageContaining("Expected SQL[0]: SELECT")
+			.hasMessageContaining("to contain   : hello");
 
 	}
 

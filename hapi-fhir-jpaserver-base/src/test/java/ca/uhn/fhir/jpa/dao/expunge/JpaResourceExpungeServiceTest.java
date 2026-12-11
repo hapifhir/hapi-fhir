@@ -1,12 +1,16 @@
 package ca.uhn.fhir.jpa.dao.expunge;
 
+import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.interceptor.api.IInterceptorBroadcaster;
+import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.dao.data.IResourceHistoryTableDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceHistoryTagDao;
+import ca.uhn.fhir.jpa.dao.data.IResourceLinkDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceTableDao;
 import ca.uhn.fhir.jpa.esr.ExternallyStoredResourceServiceRegistry;
 import ca.uhn.fhir.jpa.esr.IExternallyStoredResourceService;
+import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.model.entity.ResourceEncodingEnum;
 import ca.uhn.fhir.jpa.model.entity.ResourceHistoryTable;
@@ -14,6 +18,7 @@ import ca.uhn.fhir.jpa.model.entity.ResourceHistoryTablePk;
 import ca.uhn.fhir.jpa.model.entity.ResourceTable;
 import ca.uhn.fhir.model.primitive.IdDt;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
+import ca.uhn.fhir.rest.server.exceptions.InternalErrorException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -27,6 +32,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -68,12 +74,29 @@ public class JpaResourceExpungeServiceTest {
 	@Mock
 	private IResourceHistoryTagDao myResourceHistoryTagDao;
 
+	@Mock
+	private IResourceLinkDao myResourceLinkDao;
+
+	@Mock
+	private PartitionSettings myPartitionSettings;
+
 	@Test
-	public void testExpungeDoesNotDeleteAllSearchParams() {
+	void testFindHistoricalVersionsOfNonDeletedResources_partitionWithoutIds_throwsWithMsgCode() {
+		when(myPartitionSettings.isPartitioningEnabled()).thenReturn(true);
+		RequestPartitionId namesOnly = RequestPartitionId.fromPartitionNames("PART-A");
+
+		assertThatThrownBy(() -> myService.findHistoricalVersionsOfNonDeletedResources("Patient", null, namesOnly, 10))
+			.isInstanceOf(InternalErrorException.class)
+			.hasMessageStartingWith(Msg.code(3092));
+	}
+
+	@Test
+	public void testExpungeCurrentVersionOfResource_DeletesLinksNotSearchParams() {
 		when(myResourceTableDao.findById(any(JpaPid.class))).thenReturn(Optional.of(myResourceTable));
 		when(myResourceTable.getIdDt()).thenReturn(new IdDt());
-		when(myResourceTable.getId()).thenReturn(new JpaPid());
+		when(myResourceTable.getId()).thenReturn(JpaPid.fromId(1L));
 		myService.expungeCurrentVersionOfResource(myRequestDetails, JpaPid.fromId(1L), new AtomicInteger(1));
+		verify(myResourceLinkDao).deleteAllLinksByResourcePid(JpaPid.fromId(1L));
 		verify(myService, never()).deleteAllSearchParams(any());
 	}
 

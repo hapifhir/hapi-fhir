@@ -23,12 +23,14 @@ import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.api.svc.IIdHelperService;
 import ca.uhn.fhir.jpa.mdm.dao.MdmLinkDaoSvc;
+import ca.uhn.fhir.jpa.mdm.models.FindGoldenResourceCandidatesParams;
 import ca.uhn.fhir.mdm.api.IMdmLink;
 import ca.uhn.fhir.mdm.api.IMdmMatchFinderSvc;
 import ca.uhn.fhir.mdm.api.MatchedTarget;
 import ca.uhn.fhir.mdm.api.MdmMatchResultEnum;
 import ca.uhn.fhir.mdm.log.Logs;
 import ca.uhn.fhir.mdm.util.MdmPartitionHelper;
+import ca.uhn.fhir.mdm.util.MdmResourceUtil;
 import ca.uhn.fhir.rest.api.server.storage.IResourcePersistentId;
 import org.hl7.fhir.instance.model.api.IAnyResource;
 import org.hl7.fhir.instance.model.api.IBaseResource;
@@ -41,6 +43,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 @Service
@@ -71,15 +74,39 @@ public class FindCandidateByExampleSvc<P extends IResourcePersistentId<?>> exten
 	 * @return an Optional list of {@link MatchedGoldenResourceCandidate} indicating matches.
 	 */
 	@Override
-	protected List<MatchedGoldenResourceCandidate> findMatchGoldenResourceCandidates(IAnyResource theTarget) {
+	CandidateList findCandidates(FindGoldenResourceCandidatesParams theParams) {
+		CandidateList candidateList = new CandidateList(getStrategy());
+		candidateList.addAll(
+				getStrategy(),
+				findMatchGoldenResourceCandidates(theParams, candidateList::addUnlinkedMatchedSourcePid));
+		return candidateList;
+	}
+
+	@Override
+	protected List<MatchedGoldenResourceCandidate> findMatchGoldenResourceCandidates(
+			FindGoldenResourceCandidatesParams theParams) {
+		return findMatchGoldenResourceCandidates(theParams, thePid -> {});
+	}
+
+	/**
+	 * @param theUnlinkedSourceConsumer receives each matching source resource that has no MATCH link and was
+	 *                                  found by scoring rather than by EID. Such a source may be being
+	 *                                  processed concurrently, so the caller has to claim it.
+	 */
+	private List<MatchedGoldenResourceCandidate> findMatchGoldenResourceCandidates(
+			FindGoldenResourceCandidatesParams theParams,
+			Consumer<IResourcePersistentId<?>> theUnlinkedSourceConsumer) {
+		IAnyResource target = theParams.getResource();
 		List<MatchedGoldenResourceCandidate> retval = new ArrayList<>();
 
-		List<P> goldenResourcePidsToExclude = getNoMatchGoldenResourcePids(theTarget);
+		List<P> goldenResourcePidsToExclude = getNoMatchGoldenResourcePids(target);
 
+		// TODO - pass this down and get the value onto the context to say 'too many results'
 		List<MatchedTarget> matchedCandidates = myMdmMatchFinderSvc.getMatchedTargets(
-				myFhirContext.getResourceType(theTarget),
-				theTarget,
-				myMdmPartitionHelper.getRequestPartitionIdFromResourceForSearch(theTarget));
+				myFhirContext.getResourceType(target),
+				target,
+				myMdmPartitionHelper.getRequestPartitionIdFromResourceForSearch(target),
+				theParams.getContext());
 
 		// Convert all possible match targets to their equivalent Golden Resources by looking up in the MdmLink table,
 		// while ensuring that the matches aren't in our NO_MATCH list.
@@ -95,9 +122,12 @@ public class FindCandidateByExampleSvc<P extends IResourcePersistentId<?>> exten
 		// note, all these resources are the same type, so we only need the Long value
 		Set<String> currentIds = new HashSet<>();
 		for (MatchedTarget match : matchedCandidates) {
-			Optional<? extends IMdmLink> optionalMdmLink = myMdmLinkDaoSvc.getMatchedLinkForSourcePid(
-					myIdHelperService.getPidOrNull(RequestPartitionId.allPartitions(), match.getTarget()));
+			P matchPid = myIdHelperService.getPidOrNull(RequestPartitionId.allPartitions(), match.getTarget());
+			Optional<? extends IMdmLink> optionalMdmLink = myMdmLinkDaoSvc.getMatchedLinkForSourcePid(matchPid);
 			if (!optionalMdmLink.isPresent()) {
+				if (matchPid != null && isUnlinkedSourceToClaim(match)) {
+					theUnlinkedSourceConsumer.accept(matchPid);
+				}
 				if (ourLog.isDebugEnabled()) {
 					skippedLogMessages.add(String.format(
 							"%s does not link to a Golden Resource (it may be a Golden Resource itself).  Removing candidate.",
@@ -143,6 +173,18 @@ public class FindCandidateByExampleSvc<P extends IResourcePersistentId<?>> exten
 			}
 		}
 		return retval;
+	}
+
+	/**
+	 * A source found through the EID branch shares an EID with the target, and EIDs are claimed directly,
+	 * so only scored matches that are real (not golden, not MDM-managed) sources need a claim.
+	 */
+	private static boolean isUnlinkedSourceToClaim(MatchedTarget theMatch) {
+		IAnyResource target = theMatch.getTarget();
+		return !theMatch.getMatchResult().isEidMatch()
+				&& MdmResourceUtil.isMdmAllowed(target)
+				&& !MdmResourceUtil.isMdmManaged(target)
+				&& !MdmResourceUtil.hasGoldenRecordSystemTag(target);
 	}
 
 	private List<P> getNoMatchGoldenResourcePids(IBaseResource theBaseResource) {

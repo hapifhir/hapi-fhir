@@ -24,11 +24,6 @@ import ca.uhn.fhir.rest.server.interceptor.validation.address.AddressValidationR
 import ca.uhn.fhir.rest.server.interceptor.validation.helpers.AddressHelper;
 import ca.uhn.fhir.util.ExtensionUtil;
 import ca.uhn.fhir.util.TerserUtil;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Validate;
@@ -40,6 +35,11 @@ import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.util.Properties;
@@ -100,7 +100,7 @@ public class LoquateAddressValidator extends BaseRestfulValidator {
 		ourLog.debug("Address validation flag {}", theResult.isValid());
 		JsonNode addressNode = theMatch.get("Address");
 		if (addressNode != null) {
-			theResult.setValidatedAddressString(addressNode.asText());
+			theResult.setValidatedAddressString(addressNode.asString());
 		}
 
 		ourLog.debug("Validated address string {}", theResult.getValidatedAddressString());
@@ -116,7 +116,7 @@ public class LoquateAddressValidator extends BaseRestfulValidator {
 	private String getField(JsonNode theMatch, String theFieldName) {
 		String field = null;
 		if (theMatch.has(theFieldName)) {
-			field = theMatch.get(theFieldName).asText();
+			field = theMatch.get(theFieldName).asString();
 		}
 		ourLog.debug("Found {}={}", theFieldName, field);
 		return field;
@@ -210,7 +210,7 @@ public class LoquateAddressValidator extends BaseRestfulValidator {
 			if (node == null) {
 				continue;
 			}
-			theAddressLine = theAddressLine.replaceAll(node.asText(), "");
+			theAddressLine = theAddressLine.replaceAll(node.asString(), "");
 		}
 		return theAddressLine.trim().isEmpty();
 	}
@@ -222,11 +222,11 @@ public class LoquateAddressValidator extends BaseRestfulValidator {
 		}
 
 		JsonNode field = theNode.get(theField);
-		if (field.asText().isEmpty()) {
+		if (field.asString().isEmpty()) {
 			return null;
 		}
 
-		String text = theNode.get(theField).asText();
+		String text = theNode.get(theField).asString();
 		if (StringUtils.isEmpty(text)) {
 			return "";
 		}
@@ -264,8 +264,8 @@ public class LoquateAddressValidator extends BaseRestfulValidator {
 		return StringUtils.isEmpty(endpoint) ? DEFAULT_DATA_CLEANSE_ENDPOINT : endpoint;
 	}
 
-	protected String getRequestBody(FhirContext theFhirContext, IBase... theAddresses) throws JsonProcessingException {
-		ObjectMapper mapper = new ObjectMapper();
+	protected String getRequestBody(FhirContext theFhirContext, IBase... theAddresses) throws JacksonException {
+		JsonMapper mapper = new JsonMapper();
 		ObjectNode rootNode = mapper.createObjectNode();
 		if (!StringUtils.isEmpty(getApiKey())) {
 			rootNode.put("Key", getApiKey());
@@ -283,7 +283,7 @@ public class LoquateAddressValidator extends BaseRestfulValidator {
 		return mapper.writerWithDefaultPrettyPrinter().writeValueAsString(rootNode);
 	}
 
-	protected ObjectNode toJsonNode(IBase theAddress, ObjectMapper mapper, FhirContext theFhirContext) {
+	protected ObjectNode toJsonNode(IBase theAddress, JsonMapper mapper, FhirContext theFhirContext) {
 		AddressHelper helper = new AddressHelper(theFhirContext, theAddress);
 		ObjectNode addressNode = mapper.createObjectNode();
 

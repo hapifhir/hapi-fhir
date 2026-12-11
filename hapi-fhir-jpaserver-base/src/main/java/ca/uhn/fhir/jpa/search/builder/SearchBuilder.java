@@ -39,8 +39,11 @@ import ca.uhn.fhir.jpa.dao.BaseStorageDao;
 import ca.uhn.fhir.jpa.dao.IFulltextSearchSvc;
 import ca.uhn.fhir.jpa.dao.IResultIterator;
 import ca.uhn.fhir.jpa.dao.ISearchBuilder;
+import ca.uhn.fhir.jpa.dao.ISearchResultConsumer;
+import ca.uhn.fhir.jpa.dao.SearchProgressTracker;
 import ca.uhn.fhir.jpa.dao.data.IResourceHistoryTableDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceTagDao;
+import ca.uhn.fhir.jpa.dao.data.ITagDefinitionDao;
 import ca.uhn.fhir.jpa.dao.search.ResourceNotFoundInIndexException;
 import ca.uhn.fhir.jpa.interceptor.JpaPreResourceAccessDetails;
 import ca.uhn.fhir.jpa.model.config.PartitionSettings;
@@ -57,6 +60,7 @@ import ca.uhn.fhir.jpa.partition.IRequestPartitionHelperSvc;
 import ca.uhn.fhir.jpa.search.BatchResourceLoader;
 import ca.uhn.fhir.jpa.search.BatchResourceLoader.ResourceLoadResult;
 import ca.uhn.fhir.jpa.search.SearchConstants;
+import ca.uhn.fhir.jpa.search.builder.models.EmptyResultsIterator;
 import ca.uhn.fhir.jpa.search.builder.models.ResolvedSearchQueryExecutor;
 import ca.uhn.fhir.jpa.search.builder.models.SearchQueryProperties;
 import ca.uhn.fhir.jpa.search.builder.predicate.ResourceLinkPredicateBuilder;
@@ -67,6 +71,7 @@ import ca.uhn.fhir.jpa.search.builder.sql.SearchQueryExecutor;
 import ca.uhn.fhir.jpa.search.builder.sql.SqlObjectFactory;
 import ca.uhn.fhir.jpa.search.lastn.IElasticsearchSvc;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
+import ca.uhn.fhir.jpa.searchparam.util.ComboParamUtil;
 import ca.uhn.fhir.jpa.searchparam.util.Dstu3DistanceHelper;
 import ca.uhn.fhir.jpa.searchparam.util.JpaParamUtil;
 import ca.uhn.fhir.jpa.searchparam.util.LastNParameterHelper;
@@ -100,6 +105,7 @@ import ca.uhn.fhir.rest.param.ParameterUtil;
 import ca.uhn.fhir.rest.param.ReferenceParam;
 import ca.uhn.fhir.rest.param.StringParam;
 import ca.uhn.fhir.rest.param.TokenParam;
+import ca.uhn.fhir.rest.server.exceptions.InternalErrorException;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
 import ca.uhn.fhir.rest.server.servlet.ServletRequestDetails;
@@ -122,6 +128,7 @@ import com.healthmarketscience.sqlbuilder.UnaryCondition;
 import com.healthmarketscience.sqlbuilder.dbspec.basic.DbColumn;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import jakarta.annotation.PostConstruct;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import jakarta.persistence.PersistenceContextType;
@@ -151,6 +158,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -179,6 +187,7 @@ import static ca.uhn.fhir.rest.param.ParamPrefixEnum.EQUAL;
 import static ca.uhn.fhir.rest.param.ParameterUtil.coerceToDateParam;
 import static java.util.Objects.requireNonNull;
 import static org.apache.commons.collections4.CollectionUtils.isNotEmpty;
+import static org.apache.commons.lang3.ArrayUtils.EMPTY_OBJECT_ARRAY;
 import static org.apache.commons.lang3.ObjectUtils.getIfNull;
 import static org.apache.commons.lang3.StringUtils.isBlank;
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
@@ -213,24 +222,55 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 	private static final String MY_TARGET_RESOURCE_VERSION = "myTargetResourceVersion";
 	public static final JpaPid[] EMPTY_JPA_PID_ARRAY = new JpaPid[0];
 	public static Integer myMaxPageSizeForTests = null;
-	protected final IInterceptorBroadcaster myInterceptorBroadcaster;
-	protected final IResourceTagDao myResourceTagDao;
-	private final PerformanceTracingLogger myPerformanceTracingLogger;
-	private final DialectSvc myDialectSvc;
 	private String myResourceName;
 	private final Class<? extends IBaseResource> myResourceType;
-	private final HapiFhirLocalContainerEntityManagerFactoryBean myEntityManagerFactory;
-	private final SqlObjectFactory mySqlBuilderFactory;
-	private final HibernatePropertiesProvider myDialectProvider;
-	private final ISearchParamRegistry mySearchParamRegistry;
-	private final PartitionSettings myPartitionSettings;
-	private final DaoRegistry myDaoRegistry;
-	private final FhirContext myContext;
-	private final IIdHelperService<JpaPid> myIdHelperService;
-	private final JpaStorageSettings myStorageSettings;
-	private final SearchQueryProperties mySearchProperties;
-	private final IResourceHistoryTableDao myResourceHistoryTableDao;
-	private final BatchResourceLoader myBatchResourceLoader;
+	protected final SearchQueryProperties mySearchProperties;
+	private PerformanceTracingLogger myPerformanceTracingLogger;
+
+	@Autowired
+	protected IInterceptorBroadcaster myInterceptorBroadcaster;
+
+	@Autowired
+	protected IResourceTagDao myResourceTagDao;
+
+	@Autowired
+	private DialectSvc myDialectSvc;
+
+	@Autowired
+	private HapiFhirLocalContainerEntityManagerFactoryBean myEntityManagerFactory;
+
+	@Autowired
+	private SqlObjectFactory mySqlBuilderFactory;
+
+	@Autowired
+	private HibernatePropertiesProvider myDialectProvider;
+
+	@Autowired
+	private ISearchParamRegistry mySearchParamRegistry;
+
+	@Autowired
+	private PartitionSettings myPartitionSettings;
+
+	@Autowired
+	private DaoRegistry myDaoRegistry;
+
+	@Autowired
+	private FhirContext myContext;
+
+	@Autowired
+	private IIdHelperService<JpaPid> myIdHelperService;
+
+	@Autowired
+	private JpaStorageSettings myStorageSettings;
+
+	@Autowired
+	private IResourceHistoryTableDao myResourceHistoryTableDao;
+
+	@Autowired
+	private ITagDefinitionDao myTagDefinitionDao;
+
+	@Autowired
+	private BatchResourceLoader myBatchResourceLoader;
 
 	@PersistenceContext(type = PersistenceContextType.TRANSACTION)
 	protected EntityManager myEntityManager;
@@ -266,44 +306,38 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 	/**
 	 * Constructor
 	 */
-	@SuppressWarnings({"rawtypes", "unchecked"})
-	public SearchBuilder(
-			String theResourceName,
-			JpaStorageSettings theStorageSettings,
-			HapiFhirLocalContainerEntityManagerFactoryBean theEntityManagerFactory,
-			SqlObjectFactory theSqlBuilderFactory,
-			HibernatePropertiesProvider theDialectProvider,
-			ISearchParamRegistry theSearchParamRegistry,
-			PartitionSettings thePartitionSettings,
-			IInterceptorBroadcaster theInterceptorBroadcaster,
-			IResourceTagDao theResourceTagDao,
-			DaoRegistry theDaoRegistry,
-			FhirContext theContext,
-			IIdHelperService theIdHelperService,
-			IResourceHistoryTableDao theResourceHistoryTagDao,
-			BatchResourceLoader theBatchResourceLoader,
-			Class<? extends IBaseResource> theResourceType,
-			DialectSvc theDialectSvc) {
+	public SearchBuilder(String theResourceName, Class<? extends IBaseResource> theResourceType) {
 		myResourceName = theResourceName;
 		myResourceType = theResourceType;
-		myStorageSettings = theStorageSettings;
-
-		myEntityManagerFactory = theEntityManagerFactory;
-		mySqlBuilderFactory = theSqlBuilderFactory;
-		myDialectProvider = theDialectProvider;
-		mySearchParamRegistry = theSearchParamRegistry;
-		myPartitionSettings = thePartitionSettings;
-		myInterceptorBroadcaster = theInterceptorBroadcaster;
-		myResourceTagDao = theResourceTagDao;
-		myDaoRegistry = theDaoRegistry;
-		myContext = theContext;
-		myIdHelperService = theIdHelperService;
-		myResourceHistoryTableDao = theResourceHistoryTagDao;
-		myBatchResourceLoader = theBatchResourceLoader;
-		myDialectSvc = theDialectSvc;
-
 		mySearchProperties = new SearchQueryProperties();
-		myPerformanceTracingLogger = new PerformanceTracingLogger(theInterceptorBroadcaster);
+	}
+
+	/**
+	 * Unit Test Constructor
+	 */
+	public SearchBuilder(
+			String theResourceName,
+			Class<? extends IBaseResource> theResourceType,
+			FhirContext theFhirContext,
+			PartitionSettings thePartitionSettings,
+			DaoRegistry theDaoRegistry,
+			ISearchParamRegistry theSearchParamRegistry,
+			JpaStorageSettings theStorageSettings,
+			IResourceHistoryTableDao theResourceHistoryTableDao,
+			BatchResourceLoader theBatchResourceLoader) {
+		this(theResourceName, theResourceType);
+		myContext = theFhirContext;
+		myPartitionSettings = thePartitionSettings;
+		myDaoRegistry = theDaoRegistry;
+		mySearchParamRegistry = theSearchParamRegistry;
+		myStorageSettings = theStorageSettings;
+		myResourceHistoryTableDao = theResourceHistoryTableDao;
+		myBatchResourceLoader = theBatchResourceLoader;
+	}
+
+	@PostConstruct
+	void start() {
+		myPerformanceTracingLogger = new PerformanceTracingLogger(myInterceptorBroadcaster);
 	}
 
 	@VisibleForTesting
@@ -440,6 +474,12 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 
 		init(theParams, theSearchUuid, theRequestPartitionId);
 
+		if (theParams.isReturnNothing()) {
+			// init just sets state variables, so we let it run
+			// we don't need anything it sets though
+			return 0L;
+		}
+
 		if (checkUseHibernateSearch()) {
 			return myFulltextSearchSvc.count(myResourceName, theParams.clone());
 		}
@@ -459,11 +499,46 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 	}
 
 	/**
-	 * @param thePidSet May be null
+	 * @param thePidSet May not be null
 	 */
 	@Override
-	public void setPreviouslyAddedResourcePids(@Nonnull List<JpaPid> thePidSet) {
+	public void setPreviouslyAddedResourcePids(@Nonnull Collection<JpaPid> thePidSet) {
+		Validate.notNull(thePidSet, "thePidSet must not be null");
 		myPidSet = new HashSet<>(thePidSet);
+	}
+
+	protected Set<JpaPid> getPreviouslyAddedResourcePids() {
+		return myPidSet;
+	}
+
+	@Override
+	public SearchProgressTracker performSearchForPids(
+			ISearchResultConsumer<JpaPid> theConsumer,
+			SearchParameterMap theParams,
+			SearchRuntimeDetails theSearchRuntime,
+			RequestDetails theRequest,
+			@Nonnull RequestPartitionId theRequestPartitionId) {
+		try (IResultIterator<JpaPid> query =
+				createQuery(theParams, theSearchRuntime, theRequest, theRequestPartitionId)) {
+			while (query.hasNext()) {
+				JpaPid nextPid = query.next();
+				SearchProgressTracker progress = newSearchProgressTracker(query);
+				ISearchResultConsumer.Outcome outcome = theConsumer.consume(progress, nextPid);
+				if (!outcome.isContinue()) {
+					break;
+				}
+			}
+			theConsumer.consumptionComplete();
+			return newSearchProgressTracker(query);
+		} catch (IOException e) {
+			ourLog.error("IO failure during database access", e);
+			throw new InternalErrorException(Msg.code(1164) + e);
+		}
+	}
+
+	@Nonnull
+	private static SearchProgressTracker newSearchProgressTracker(IResultIterator<JpaPid> theResultIterator) {
+		return new SearchProgressTracker(theResultIterator.getSkippedCount(), theResultIterator.getNonSkippedCount());
 	}
 
 	@SuppressWarnings("ConstantConditions")
@@ -477,6 +552,12 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 		assert TransactionSynchronizationManager.isActualTransactionActive();
 
 		init(theParams, theSearchRuntimeDetails.getSearchUuid(), theRequestPartitionId);
+
+		if (theParams.isReturnNothing()) {
+			// we let init run just so the state of the builder is the
+			// same as any other search (and it's cheap). not because it's doing anything we need
+			return new EmptyResultsIterator<>();
+		}
 
 		if (myPidSet == null) {
 			myPidSet = new HashSet<>();
@@ -782,7 +863,8 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 				myContext,
 				sqlBuilder,
 				mySearchParamRegistry,
-				myPartitionSettings);
+				myPartitionSettings,
+				myTagDefinitionDao);
 
 		if (theParams.keySet().size() > 1
 				|| theParams.getSort() != null
@@ -860,9 +942,24 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 		 * parameters in one query. So we only do this optimization if there aren't too
 		 * many results.
 		 */
-		if (myHasNextIteratorQuery) {
-			if (myPidSet.size() + sqlBuilder.countBindVariables() < 900) {
-				sqlBuilder.excludeResourceIdsPredicate(myPidSet);
+		if (myPidSet != null && !myPidSet.isEmpty()) {
+			boolean excluded = false;
+			if (myHasNextIteratorQuery) {
+				if (myPidSet.size() + sqlBuilder.countBindVariables() < 900) {
+					sqlBuilder.excludeResourceIdsPredicate(myPidSet);
+					excluded = true;
+				}
+			}
+			/*
+			 * If we haven't explicitly added a "WHERE pid NOT IN (previous_pids)" to the
+			 * generated SQL, then we need to increase the maximum number of rows to fetch
+			 * since we'll presumably see the previous results again this time.
+			 */
+			if (!excluded) {
+				if (theSearchProperties.getMaxResultsRequested() != null) {
+					theSearchProperties.setMaxResultsRequested(
+							theSearchProperties.getMaxResultsRequested() + myPidSet.size());
+				}
 			}
 		}
 
@@ -933,7 +1030,8 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 				myContext,
 				sqlBuilder,
 				mySearchParamRegistry,
-				myPartitionSettings);
+				myPartitionSettings,
+				myTagDefinitionDao);
 
 		JdbcTemplate jdbcTemplate = initializeJdbcTemplate(theSearchQueryProperties.getMaxResultsRequested());
 
@@ -972,10 +1070,11 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 					myDialectProvider,
 					theSearchQueryProperties.isDoCountOnlyFlag(),
 					false);
+
 			GeneratedSql allTargetsSql = fetchPidsSqlBuilder.generate(
-					theSearchQueryProperties.getOffset(), mySearchProperties.getMaxResultsRequested());
+					theSearchQueryProperties.getOffset(), theSearchQueryProperties.getMaxResultsRequested());
 			String sql = allTargetsSql.getSql();
-			Object[] args = allTargetsSql.getBindVariables().toArray(new Object[0]);
+			Object[] args = allTargetsSql.getBindVariables().toArray(EMPTY_OBJECT_ARRAY);
 
 			List<JpaPid> output =
 					jdbcTemplate.query(sql, new JpaPidRowMapper(myPartitionSettings.isPartitioningEnabled()), args);
@@ -1427,7 +1526,7 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 		}
 
 		List<ResourceLoadResult> resourceLoadResults =
-				myBatchResourceLoader.loadResources(resourceSearchViewList, theForHistoryOperation);
+				myBatchResourceLoader.loadResources(theRequest, resourceSearchViewList, theForHistoryOperation);
 
 		for (ResourceLoadResult next : resourceLoadResults) {
 			if (next.isDeleted()) {
@@ -1452,10 +1551,6 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 				ResourceMetadataKeyEnum.ENTRY_SEARCH_MODE.put(next.resource(), BundleEntrySearchModeEnum.MATCH);
 			}
 
-			// ensure there's enough space; "<=" because of 0-indexing
-			while (theResourceListToPopulate.size() <= index) {
-				theResourceListToPopulate.add(null);
-			}
 			theResourceListToPopulate.set(index, next.resource());
 		}
 	}
@@ -1603,6 +1698,7 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 		if (isUsingElasticSearch) {
 			try {
 				theResourceListToPopulate.addAll(loadResourcesFromElasticSearch(thePids));
+				growResourceListToMatchPidListSize(thePids, theResourceListToPopulate);
 				return;
 
 			} catch (ResourceNotFoundInIndexException theE) {
@@ -1611,6 +1707,8 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 						"Some resources were not found in index. Make sure all resources were indexed. Resorting to database search.");
 			}
 		}
+
+		growResourceListToMatchPidListSize(thePids, theResourceListToPopulate);
 
 		// We only chunk because some jdbc drivers can't handle long param lists.
 		QueryChunker.chunk(
@@ -1668,31 +1766,7 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 	 * The JpaPid returned will have resource type populated.
 	 */
 	@Override
-	public Set<JpaPid> loadIncludes(
-			FhirContext theContext,
-			EntityManager theEntityManager,
-			Collection<JpaPid> theMatches,
-			Collection<Include> theIncludes,
-			boolean theReverseMode,
-			DateRangeParam theLastUpdated,
-			String theSearchIdOrDescription,
-			RequestDetails theRequest,
-			Integer theMaxCount) {
-		SearchBuilderLoadIncludesParameters<JpaPid> parameters = new SearchBuilderLoadIncludesParameters<>();
-		parameters.setFhirContext(theContext);
-		parameters.setEntityManager(theEntityManager);
-		parameters.setMatches(theMatches);
-		parameters.setIncludeFilters(theIncludes);
-		parameters.setReverseMode(theReverseMode);
-		parameters.setLastUpdated(theLastUpdated);
-		parameters.setSearchIdOrDescription(theSearchIdOrDescription);
-		parameters.setRequestDetails(theRequest);
-		parameters.setMaxCount(theMaxCount);
-		return loadIncludes(parameters);
-	}
-
-	@Override
-	public Set<JpaPid> loadIncludes(SearchBuilderLoadIncludesParameters<JpaPid> theParameters) {
+	public FetchedIncludes<JpaPid> loadIncludes(SearchBuilderLoadIncludesParameters<JpaPid> theParameters) {
 		Collection<JpaPid> matches = theParameters.getMatches();
 		Collection<Include> currentIncludes = theParameters.getIncludeFilters();
 		boolean reverseMode = theParameters.isReverseMode();
@@ -1710,10 +1784,10 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 			CurrentThreadCaptureQueriesListener.startCapturing();
 		}
 		if (matches.isEmpty()) {
-			return new HashSet<>();
+			return new FetchedIncludes<>();
 		}
 		if (currentIncludes == null || currentIncludes.isEmpty()) {
-			return new HashSet<>();
+			return new FetchedIncludes<>();
 		}
 		String searchPidFieldName = reverseMode ? MY_TARGET_RESOURCE_PID : MY_SOURCE_RESOURCE_PID;
 		String searchPartitionIdFieldName =
@@ -1827,12 +1901,18 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 		// Interceptor call: STORAGE_PREACCESS_RESOURCES
 		// This can be used to remove results from the search result details before
 		// the user has a chance to know that they were in the results
+		Map<JpaPid, IBaseResource> fetchedResourceMap = null;
 		if (!allAdded.isEmpty()) {
 
 			if (compositeBroadcaster.hasHooks(Pointcut.STORAGE_PREACCESS_RESOURCES)) {
 				List<JpaPid> includedPidList = new ArrayList<>(allAdded);
+				List<IBaseResource> fetchedResourceList = new ArrayList<>();
+				fetchedResourceMap = new HashMap<>();
+
+				loadResourcesByPid(includedPidList, Collections.emptySet(), fetchedResourceList, false, null);
 				JpaPreResourceAccessDetails accessDetails =
-						new JpaPreResourceAccessDetails(includedPidList, () -> this);
+						new JpaPreResourceAccessDetails(includedPidList, fetchedResourceList);
+
 				HookParams params = new HookParams()
 						.add(IPreResourceAccessDetails.class, accessDetails)
 						.add(RequestDetails.class, request)
@@ -1841,16 +1921,24 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 
 				for (int i = includedPidList.size() - 1; i >= 0; i--) {
 					if (accessDetails.isDontReturnResourceAtIndex(i)) {
-						JpaPid value = includedPidList.remove(i);
+						JpaPid value = includedPidList.get(i);
 						if (value != null) {
 							allAdded.remove(value);
+							fetchedResourceList.remove(i);
+						}
+					} else {
+						JpaPid pid = includedPidList.get(i);
+						IBaseResource resource = fetchedResourceList.get(i);
+						if (resource != null) {
+							ResourceMetadataKeyEnum.ENTRY_SEARCH_MODE.put(resource, BundleEntrySearchModeEnum.INCLUDE);
+							fetchedResourceMap.put(pid, resource);
 						}
 					}
 				}
 			}
 		}
 
-		return allAdded;
+		return new FetchedIncludes<>(allAdded, fetchedResourceMap);
 	}
 
 	private void loadIncludesMatchSpecific(
@@ -2066,7 +2154,7 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 		} else {
 			selectionList.add(cb.nullLiteral(Integer.class));
 		}
-		query.multiselect(selectionList);
+		query.select(cb.construct(IncludesRecord.class, selectionList.toArray(new Selection<?>[0])));
 
 		List<Predicate> predicates = new ArrayList<>();
 
@@ -2943,6 +3031,12 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 				myPerformanceTracingLogger.firePerformanceInfo(theRequest, message);
 				return false;
 			}
+
+			boolean include = ComboParamUtil.applyAllowListLogic(
+					theComboComponent.getComponent().getValueAllowList(), nextOrValue);
+			if (!include) {
+				return false;
+			}
 		}
 
 		return true;
@@ -3039,7 +3133,7 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 					if (!typeNames.isEmpty()) {
 						loadParams.setDesiredResourceTypes(typeNames);
 					}
-					Set<JpaPid> newPids = loadIncludes(loadParams);
+					Set<JpaPid> newPids = loadIncludes(loadParams).pids();
 					myCurrentIterator = newPids.iterator();
 				}
 
@@ -3065,6 +3159,7 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 			return retVal;
 		}
 	}
+
 	/**
 	 * Basic Query iterator, used to fetch the results of a query.
 	 */
@@ -3078,6 +3173,7 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 		private final Integer myOffset;
 		private final IInterceptorBroadcaster myCompositeBroadcaster;
 		private boolean myFirst = true;
+		private boolean myHaveFiredSelectComplete;
 		private IncludesIterator myIncludesIterator;
 		/**
 		 * The next JpaPid value of the next result in this query.
@@ -3176,10 +3272,14 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 							if (!myPidSet.contains(nextPid)) {
 								if (!mySearchProperties.isDeduplicateInDatabase()) {
 									/*
-									 * We only add to the map if we aren't fetching "everything";
-									 * otherwise, we let the de-duplication happen in the database
-									 * (see createChunkedQueryNormalSearch above), because it
-									 * saves memory that way.
+									 * We use a map to deduplicate results we're fetching when we're fetching
+									 * smaller chunks since it's more performant at small scale to handle
+									 * this at the app level. When we get to the unbounded threshold
+									 * (which can potentially return massive amounts of data) we deduplicate
+									 * in the database instead, so we don't need to use the local map.
+									 * We also deduplicate ocally when fetching _include values for
+									 * $everything queries since they can potentially return the
+									 * same resource multiple times.
 									 */
 									myPidSet.add(nextPid);
 								}
@@ -3231,7 +3331,7 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 					// if we got here, it means the current JpaPid has already been processed,
 					// and we will decide (here) if we need to fetch related resources recursively
 					if (myFetchIncludesForEverythingOperation) {
-						myIncludesIterator = new IncludesIterator(myPidSet, myRequest);
+						myIncludesIterator = new IncludesIterator(getPreviouslyAddedResourcePids(), myRequest);
 						myFetchIncludesForEverythingOperation = false;
 					}
 					if (myIncludesIterator != null) {
@@ -3273,6 +3373,13 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 			}
 
 			if (NO_MORE.equals(myNext)) {
+				fireSelectCompleteIfNotAlreadyFired();
+			}
+		}
+
+		private void fireSelectCompleteIfNotAlreadyFired() {
+			if (!myHaveFiredSelectComplete) {
+				myHaveFiredSelectComplete = true;
 				HookParams params = new HookParams()
 						.add(RequestDetails.class, myRequest)
 						.addIfMatchesType(ServletRequestDetails.class, myRequest)
@@ -3315,6 +3422,7 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 
 		private void initializeIteratorQuery(Integer theOffset, Integer theMaxResultsToFetch) {
 			Integer offset = theOffset;
+			Integer maxResultsToFetch = theMaxResultsToFetch;
 			if (myQueryList.isEmpty()) {
 				// Capture times for Lucene/Elasticsearch queries as well
 				mySearchRuntimeDetails.setQueryStopwatch(new StopWatch());
@@ -3323,12 +3431,15 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 				// correct output result for everything operation during paging
 				if (myParams.getEverythingMode() != null) {
 					offset = 0;
+					if (maxResultsToFetch != null && !myPidSet.isEmpty()) {
+						maxResultsToFetch += myPidSet.size();
+					}
 				}
 
 				SearchQueryProperties properties = mySearchProperties.clone();
 				properties
 						.setOffset(offset)
-						.setMaxResultsRequested(theMaxResultsToFetch)
+						.setMaxResultsRequested(maxResultsToFetch)
 						.setDoCountOnlyFlag(false)
 						.setDeduplicateInDatabase(properties.isDeduplicateInDatabase() || offset != null);
 				myQueryList = createQuery(myParams, properties, myRequest, mySearchRuntimeDetails);
@@ -3381,16 +3492,8 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 		}
 
 		@Override
-		public Collection<JpaPid> getNextResultBatch(long theBatchSize) {
-			Collection<JpaPid> batch = new ArrayList<>();
-			while (this.hasNext() && batch.size() < theBatchSize) {
-				batch.add(this.next());
-			}
-			return batch;
-		}
-
-		@Override
 		public void close() {
+			fireSelectCompleteIfNotAlreadyFired();
 			if (myResultsIterator != null) {
 				myResultsIterator.close();
 			}
@@ -3407,6 +3510,16 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 
 	public static void setMaxPageSizeForTest(Integer theTestSize) {
 		myMaxPageSizeForTests = theTestSize;
+	}
+
+	private static void growResourceListToMatchPidListSize(
+			Collection<JpaPid> thePids, List<IBaseResource> theResourceListToPopulate) {
+		if (theResourceListToPopulate instanceof ArrayList<IBaseResource> list) {
+			list.ensureCapacity(thePids.size());
+		}
+		while (theResourceListToPopulate.size() < thePids.size()) {
+			theResourceListToPopulate.add(null);
+		}
 	}
 
 	private static ScrollableResults<?> toScrollableResults(Query theQuery) {

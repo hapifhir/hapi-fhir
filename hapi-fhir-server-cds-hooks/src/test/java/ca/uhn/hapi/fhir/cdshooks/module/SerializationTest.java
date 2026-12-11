@@ -8,7 +8,8 @@ import ca.uhn.hapi.fhir.cdshooks.api.json.CdsServiceResponseJson;
 import ca.uhn.hapi.fhir.cdshooks.api.json.CdsServiceResponseSuggestionActionJson;
 import ca.uhn.hapi.fhir.cdshooks.api.json.CdsServiceResponseSuggestionJson;
 import ca.uhn.hapi.fhir.cdshooks.api.json.CdsServiceResponseSystemActionJson;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import com.google.common.base.Charsets;
 import org.apache.commons.io.IOUtils;
 import org.hl7.fhir.r4.model.Bundle;
@@ -126,6 +127,21 @@ class SerializationTest {
 		List<String> selections = cdsServiceRequestJson.getContext().getArray(CONTEXT_SELECTIONS_KEY);
 		assertThat(selections).containsExactly(CONTEXT_SELECTIONS_VALUE1, CONTEXT_SELECTIONS_VALUE2);
 		cdsServiceRequestJson.getContext().getResource(CONTEXT_DRAFT_ORDERS_KEY);
+	}
+
+	@Test
+	void testDeserializeRequestIgnoresUnknownProperty() throws Exception {
+		// setup
+		final String requestJson = """
+			{
+				"hook": "patient-view",
+				"unknown-key": "some-value"
+			}
+			""";
+		// execute
+		final CdsServiceRequestJson actual = ourObjectMapper.readValue(requestJson, CdsServiceRequestJson.class);
+		// validate
+		assertThat(ourObjectMapper.writeValueAsString(actual)).doesNotContain("unknown-key");
 	}
 
 	@Test

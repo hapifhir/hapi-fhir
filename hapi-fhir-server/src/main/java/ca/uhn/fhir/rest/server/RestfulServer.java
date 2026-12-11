@@ -53,6 +53,7 @@ import ca.uhn.fhir.rest.server.interceptor.ExceptionHandlingInterceptor;
 import ca.uhn.fhir.rest.server.interceptor.IServerInterceptor;
 import ca.uhn.fhir.rest.server.method.BaseMethodBinding;
 import ca.uhn.fhir.rest.server.method.ConformanceMethodBinding;
+import ca.uhn.fhir.rest.server.method.IMethodBinding;
 import ca.uhn.fhir.rest.server.method.MethodMatchEnum;
 import ca.uhn.fhir.rest.server.servlet.ServletRequestDetails;
 import ca.uhn.fhir.rest.server.tenant.ITenantIdentificationStrategy;
@@ -70,6 +71,7 @@ import jakarta.servlet.UnavailableException;
 import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Validate;
@@ -82,6 +84,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.Serial;
 import java.io.Writer;
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Method;
@@ -135,9 +138,26 @@ public class RestfulServer extends HttpServlet implements IRestfulServer<Servlet
 	 */
 	public static final PreferReturnEnum DEFAULT_PREFER_RETURN = PreferReturnEnum.REPRESENTATION;
 
+	/**
+	 * This constant (50 MB) is the default value for {@link #setRequestBodyHardLimit(Long)}
+	 *
+	 * @see #setRequestBodyHardLimit(Long)
+	 */
+	public static final long DEFAULT_REQUEST_BODY_HARD_LIMIT = 50 * FileUtils.ONE_MB;
+
+	/**
+	 * This constant (50 MB) is the default value for {@link #setParameterBodyHardLimit(Long)}
+	 *
+	 * @see #setParameterBodyHardLimit(Long)
+	 */
+	public static final long DEFAULT_PARAMETER_BODY_HARD_LIMIT = 50 * FileUtils.ONE_KB;
+
 	private static final ExceptionHandlingInterceptor DEFAULT_EXCEPTION_HANDLER = new ExceptionHandlingInterceptor();
 	private static final Logger ourLog = LoggerFactory.getLogger(RestfulServer.class);
+
+	@Serial
 	private static final long serialVersionUID = 1L;
+
 	private final List<Object> myPlainProviders = new ArrayList<>();
 	private final List<IResourceProvider> myResourceProviders = new ArrayList<>();
 	private IInterceptorService myInterceptorService;
@@ -171,6 +191,9 @@ public class RestfulServer extends HttpServlet implements IRestfulServer<Servlet
 	private ITenantIdentificationStrategy myTenantIdentificationStrategy;
 	private PreferReturnEnum myDefaultPreferReturn = DEFAULT_PREFER_RETURN;
 	private ElementsSupportEnum myElementsSupport = ElementsSupportEnum.EXTENDED;
+	private Long myRequestBodyHardLimit = DEFAULT_REQUEST_BODY_HARD_LIMIT;
+	private Long myParameterBodyHardLimit = DEFAULT_PARAMETER_BODY_HARD_LIMIT;
+	;
 
 	/**
 	 * Constructor. Note that if no {@link FhirContext} is passed in to the server (either through the constructor, or
@@ -268,7 +291,7 @@ public class RestfulServer extends HttpServlet implements IRestfulServer<Servlet
 		return result;
 	}
 
-	private List<BaseMethodBinding> getGlobalBindings() {
+	private List<IMethodBinding> getGlobalBindings() {
 		return myGlobalBinding.getMethodBindings();
 	}
 
@@ -374,11 +397,11 @@ public class RestfulServer extends HttpServlet implements IRestfulServer<Servlet
 	 * Figure out and return whichever method binding is appropriate for
 	 * the given request
 	 */
-	public BaseMethodBinding determineResourceMethod(RequestDetails requestDetails, String requestPath) {
+	public IMethodBinding determineResourceMethod(RequestDetails requestDetails, String requestPath) {
 		RequestTypeEnum requestType = requestDetails.getRequestType();
 
 		ResourceBinding resourceBinding = null;
-		BaseMethodBinding resourceMethod = null;
+		IMethodBinding resourceMethod = null;
 		String resourceName = requestDetails.getResourceName();
 		if (myServerConformanceMethod.incomingServerRequestMatchesMethod(requestDetails) != MethodMatchEnum.NONE) {
 			resourceMethod = myServerConformanceMethod;
@@ -562,6 +585,52 @@ public class RestfulServer extends HttpServlet implements IRestfulServer<Servlet
 		}
 
 		return count;
+	}
+
+	/**
+	 * If not <code>null</code> (default is {@link #DEFAULT_REQUEST_BODY_HARD_LIMIT}), any HTTP request body larger
+	 * than this limit will be rejected with a 413 error.
+	 * @see #DEFAULT_REQUEST_BODY_HARD_LIMIT The default value for this setting
+	 * @since 9.0.0
+	 */
+	public void setRequestBodyHardLimit(@Nullable Long theRequestBodyHardLimit) {
+		myRequestBodyHardLimit = theRequestBodyHardLimit;
+	}
+
+	/**
+	 * If not <code>null</code> (default is {@link #DEFAULT_REQUEST_BODY_HARD_LIMIT}), any HTTP request body larger
+	 * than this limit will be rejected with a 413 error.
+	 * @see #DEFAULT_REQUEST_BODY_HARD_LIMIT The default value for this setting
+	 * @since 9.0.0
+	 */
+	@Nullable
+	public Long getRequestBodyHardLimit() {
+		return myRequestBodyHardLimit;
+	}
+
+	/**
+	 * If not <code>null</code> (default is {@link #DEFAULT_PARAMETER_BODY_HARD_LIMIT}), any HTTP request parameters
+	 * (supplied with a content-type of {@link Constants#CT_X_FORM_URLENCODED}) will fail with
+	 * an HTTP 413 error if they exceed the given number of bytes.
+	 *
+	 * @see #DEFAULT_PARAMETER_BODY_HARD_LIMIT The default value for this setting
+	 * @since 9.0.0
+	 */
+	public void setParameterBodyHardLimit(@Nullable Long theParameterBodyHardLimit) {
+		myParameterBodyHardLimit = theParameterBodyHardLimit;
+	}
+
+	/**
+	 * If not <code>null</code> (default is {@link #DEFAULT_PARAMETER_BODY_HARD_LIMIT}), any HTTP request parameters
+	 * (supplied with a content-type of {@link Constants#CT_X_FORM_URLENCODED}) will fail with
+	 * an HTTP 413 error if they exceed the given number of bytes.
+	 *
+	 * @see #DEFAULT_PARAMETER_BODY_HARD_LIMIT The default value for this setting
+	 * @since 9.0.0
+	 */
+	@Nullable
+	public Long getParameterBodyHardLimit() {
+		return myParameterBodyHardLimit;
 	}
 
 	/**
@@ -854,10 +923,10 @@ public class RestfulServer extends HttpServlet implements IRestfulServer<Servlet
 		return myResourceNameToBinding.values();
 	}
 
-	public Collection<BaseMethodBinding> getProviderMethodBindings(Object theProvider) {
-		Set<BaseMethodBinding> retVal = new HashSet<>();
+	public Collection<IMethodBinding> getProviderMethodBindings(Object theProvider) {
+		Set<IMethodBinding> retVal = new HashSet<>();
 		for (ResourceBinding resourceBinding : getResourceBindings()) {
-			for (BaseMethodBinding methodBinding : resourceBinding.getMethodBindings()) {
+			for (IMethodBinding methodBinding : resourceBinding.getMethodBindings()) {
 				if (theProvider.equals(methodBinding.getProvider())) {
 					retVal.add(methodBinding);
 				}
@@ -936,7 +1005,7 @@ public class RestfulServer extends HttpServlet implements IRestfulServer<Servlet
 	 * internal to HAPI and developers generally do not need to interact with it. Use
 	 * with caution, as it may change.
 	 */
-	public List<BaseMethodBinding> getServerBindings() {
+	public List<IMethodBinding> getServerBindings() {
 		return myServerBinding.getMethodBindings();
 	}
 
@@ -1068,25 +1137,26 @@ public class RestfulServer extends HttpServlet implements IRestfulServer<Servlet
 			Map<String, String[]> params = null;
 			if (isNotBlank(theRequest.getQueryString())) {
 				completeUrl = requestUrl + "?" + theRequest.getQueryString();
-				/*
-				 * By default, we manually parse the request params (the URL params, or the body for
-				 * POST form queries) since Java containers can't be trusted to use UTF-8 encoding
-				 * when parsing. Specifically Tomcat 7 and Glassfish 4.0 use 8859-1 for some dumb
-				 * reason.... grr.....
-				 */
-				if (isIgnoreServerParsedRequestParameters()) {
-					String contentType = theRequest.getHeader(Constants.HEADER_CONTENT_TYPE);
-					if (theRequestType == RequestTypeEnum.POST
-							&& isNotBlank(contentType)
-							&& contentType.startsWith(Constants.CT_X_FORM_URLENCODED)) {
-						String requestBody = toUtf8String(requestDetails.loadRequestContents());
-						params = UrlUtil.parseQueryStrings(theRequest.getQueryString(), requestBody);
-					} else if (theRequestType == RequestTypeEnum.GET || theRequestType == RequestTypeEnum.POST) {
-						params = UrlUtil.parseQueryString(theRequest.getQueryString());
-					}
-				}
 			} else {
 				completeUrl = requestUrl.toString();
+			}
+
+			/*
+			 * By default, we manually parse the request params (the URL params, or the body for
+			 * POST form queries) since Java containers can't be trusted to use UTF-8 encoding
+			 * when parsing. Specifically Tomcat 7 and Glassfish 4.0 use 8859-1 for some dumb
+			 * reason.... grr.....
+			 */
+			if (isIgnoreServerParsedRequestParameters()) {
+				String contentType = theRequest.getHeader(Constants.HEADER_CONTENT_TYPE);
+				if (theRequestType == RequestTypeEnum.POST
+						&& isNotBlank(contentType)
+						&& contentType.startsWith(Constants.CT_X_FORM_URLENCODED)) {
+					String requestBody = toUtf8String(requestDetails.loadRequestContents(myParameterBodyHardLimit));
+					params = UrlUtil.parseQueryStrings(theRequest.getQueryString(), requestBody);
+				} else if (theRequestType == RequestTypeEnum.GET || theRequestType == RequestTypeEnum.POST) {
+					params = UrlUtil.parseQueryString(theRequest.getQueryString());
+				}
 			}
 
 			if (params == null) {
@@ -1174,7 +1244,7 @@ public class RestfulServer extends HttpServlet implements IRestfulServer<Servlet
 
 			validateRequest(requestDetails);
 
-			BaseMethodBinding resourceMethod = determineResourceMethod(requestDetails, requestPath);
+			IMethodBinding resourceMethod = determineResourceMethod(requestDetails, requestPath);
 
 			RestOperationTypeEnum operation = resourceMethod.getRestOperationType(requestDetails);
 			requestDetails.setRestOperationType(operation);
@@ -1212,72 +1282,10 @@ public class RestfulServer extends HttpServlet implements IRestfulServer<Servlet
 
 			unhandledException = e;
 
-			/*
-			 * We have caught an exception during request processing. This might be because a handling method threw
-			 * something they wanted to throw (e.g. UnprocessableEntityException because the request
-			 * had business requirement problems) or it could be due to bugs (e.g. NullPointerException).
-			 *
-			 * First we let the interceptors have a crack at converting the exception into something HAPI can use
-			 * (BaseServerResponseException)
-			 */
-			HookParams preProcessParams = new HookParams();
-			preProcessParams.add(RequestDetails.class, requestDetails);
-			preProcessParams.add(ServletRequestDetails.class, requestDetails);
-			preProcessParams.add(HttpServletRequest.class, theRequest);
-			preProcessParams.add(HttpServletResponse.class, theResponse);
-			preProcessParams.add(Throwable.class, e);
-			BaseServerResponseException exception =
-					(BaseServerResponseException) myInterceptorService.callHooksAndReturnObject(
-							Pointcut.SERVER_PRE_PROCESS_OUTGOING_EXCEPTION, preProcessParams);
-
-			/*
-			 * If none of the interceptors converted the exception, default behaviour is to keep the exception as-is if it
-			 * extends BaseServerResponseException, otherwise wrap it in an
-			 * InternalErrorException.
-			 */
-			if (exception == null) {
-				exception = DEFAULT_EXCEPTION_HANDLER.preProcessOutgoingException(requestDetails, e, theRequest);
-			}
-
-			/*
-			 * If it's a 410 Gone, we want to include a location header in the response
-			 * if we can, since that can include the resource version which is nice
-			 * for the user.
-			 */
-			if (exception instanceof ResourceGoneException) {
-				IIdType resourceId = ((ResourceGoneException) exception).getResourceId();
-				if (resourceId != null && resourceId.hasResourceType() && resourceId.hasIdPart()) {
-					String baseUrl =
-							myServerAddressStrategy.determineServerBase(theRequest.getServletContext(), theRequest);
-					resourceId = resourceId.withServerBase(baseUrl, resourceId.getResourceType());
-					requestDetails.getResponse().addHeader(Constants.HEADER_LOCATION, resourceId.getValue());
-				}
-			}
-
-			/*
-			 * Next, interceptors get a shot at handling the exception
-			 */
-			HookParams handleExceptionParams = new HookParams();
-			handleExceptionParams.add(RequestDetails.class, requestDetails);
-			handleExceptionParams.add(ServletRequestDetails.class, requestDetails);
-			handleExceptionParams.add(HttpServletRequest.class, theRequest);
-			handleExceptionParams.add(HttpServletResponse.class, theResponse);
-			handleExceptionParams.add(BaseServerResponseException.class, exception);
-			if (!myInterceptorService.callHooks(Pointcut.SERVER_HANDLE_EXCEPTION, handleExceptionParams)) {
+			if (handleException(theRequest, theResponse, e, requestDetails)) {
 				return;
 			}
 
-			/*
-			 * If we're handling an exception, no summary mode should be applied
-			 */
-			requestDetails.removeParameter(Constants.PARAM_SUMMARY);
-			requestDetails.removeParameter(Constants.PARAM_ELEMENTS);
-			requestDetails.removeParameter(Constants.PARAM_ELEMENTS + Constants.PARAM_ELEMENTS_EXCLUDE_MODIFIER);
-
-			/*
-			 * If nobody handles it, default behaviour is to stream back the OperationOutcome to the client.
-			 */
-			DEFAULT_EXCEPTION_HANDLER.handleException(requestDetails, exception, theRequest, theResponse);
 			unhandledException = null;
 
 		} finally {
@@ -1295,6 +1303,93 @@ public class RestfulServer extends HttpServlet implements IRestfulServer<Servlet
 			params.addIfMatchesType(ServletRequestDetails.class, requestDetails);
 			myInterceptorService.callHooks(Pointcut.SERVER_PROCESSING_COMPLETED, params);
 		}
+	}
+
+	/**
+	 * Method is public to allow exception handling without actually invoking a FHIR request. For example,
+	 * when applying authentication and authorization as a servlet filter, as Spring Security does.
+	 */
+	public final boolean handleException(HttpServletRequest theRequest, HttpServletResponse theResponse, Throwable e)
+			throws ServletException, IOException {
+		return handleException(
+				theRequest,
+				theResponse,
+				e,
+				newRequestDetails(RequestTypeEnum.valueOf(theRequest.getMethod()), theRequest, theResponse));
+	}
+	/**
+	 * We have caught an exception during request processing. This might be because a handling method threw
+	 * something they wanted to throw (e.g. UnprocessableEntityException because the request
+	 * had business requirement problems) or it could be due to bugs (e.g. NullPointerException).
+	 */
+	private boolean handleException(
+			HttpServletRequest theRequest,
+			HttpServletResponse theResponse,
+			Throwable e,
+			ServletRequestDetails requestDetails)
+			throws ServletException, IOException {
+
+		// First we let the interceptors have a crack at converting the exception into something HAPI can use
+		// (BaseServerResponseException)
+		HookParams preProcessParams = new HookParams();
+		preProcessParams.add(RequestDetails.class, requestDetails);
+		preProcessParams.add(ServletRequestDetails.class, requestDetails);
+		preProcessParams.add(HttpServletRequest.class, theRequest);
+		preProcessParams.add(HttpServletResponse.class, theResponse);
+		preProcessParams.add(Throwable.class, e);
+		BaseServerResponseException exception =
+				(BaseServerResponseException) myInterceptorService.callHooksAndReturnObject(
+						Pointcut.SERVER_PRE_PROCESS_OUTGOING_EXCEPTION, preProcessParams);
+
+		/*
+		 * If none of the interceptors converted the exception, default behaviour is to keep the exception as-is if it
+		 * extends BaseServerResponseException, otherwise wrap it in an
+		 * InternalErrorException.
+		 */
+		if (exception == null) {
+			exception = DEFAULT_EXCEPTION_HANDLER.preProcessOutgoingException(requestDetails, e, theRequest);
+		}
+
+		/*
+		 * If it's a 410 Gone, we want to include a location header in the response
+		 * if we can, since that can include the resource version which is nice
+		 * for the user.
+		 */
+		if (exception instanceof ResourceGoneException) {
+			IIdType resourceId = ((ResourceGoneException) exception).getResourceId();
+			if (resourceId != null && resourceId.hasResourceType() && resourceId.hasIdPart()) {
+				String baseUrl =
+						myServerAddressStrategy.determineServerBase(theRequest.getServletContext(), theRequest);
+				resourceId = resourceId.withServerBase(baseUrl, resourceId.getResourceType());
+				requestDetails.getResponse().addHeader(Constants.HEADER_LOCATION, resourceId.getValue());
+			}
+		}
+
+		/*
+		 * Next, interceptors get a shot at handling the exception
+		 */
+		HookParams handleExceptionParams = new HookParams();
+		handleExceptionParams.add(RequestDetails.class, requestDetails);
+		handleExceptionParams.add(ServletRequestDetails.class, requestDetails);
+		handleExceptionParams.add(HttpServletRequest.class, theRequest);
+		handleExceptionParams.add(HttpServletResponse.class, theResponse);
+		handleExceptionParams.add(BaseServerResponseException.class, exception);
+		if (!myInterceptorService.callHooks(Pointcut.SERVER_HANDLE_EXCEPTION, handleExceptionParams)) {
+			return true;
+		}
+
+		/*
+		 * If we're handling an exception, no summary mode should be applied
+		 */
+		requestDetails.removeParameter(Constants.PARAM_SUMMARY);
+		requestDetails.removeParameter(Constants.PARAM_ELEMENTS);
+		requestDetails.removeParameter(Constants.PARAM_ELEMENTS + Constants.PARAM_ELEMENTS_EXCLUDE_MODIFIER);
+
+		/*
+		 * If nobody handles it, default behaviour is to stream back the OperationOutcome to the client.
+		 */
+		DEFAULT_EXCEPTION_HANDLER.handleException(requestDetails, exception, theRequest, theResponse);
+		return false;
 	}
 
 	/**
@@ -1407,6 +1502,14 @@ public class RestfulServer extends HttpServlet implements IRestfulServer<Servlet
 				ourLog.info(
 						"Initializing HAPI FHIR restful server running in {} mode",
 						getFhirContext().getVersion().getVersion().name());
+
+				if (!RestfulServerUtils.isEncodingSupported(getFhirContext(), getDefaultResponseEncoding())) {
+					ourLog.warn(
+							"The default response encoding is {} but the RDF/Turtle encoding is not available"
+									+ " (Apache Jena is not on the classpath). {} will be used instead.",
+							getDefaultResponseEncoding(),
+							EncodingEnum.JSON);
+				}
 
 				Collection<IResourceProvider> resourceProvider = getResourceProviders();
 				// 'true' tells registerProviders() that
@@ -1602,7 +1705,9 @@ public class RestfulServer extends HttpServlet implements IRestfulServer<Servlet
 	 * Should the server attempt to decompress incoming request contents (default is <code>true</code>). Typically this
 	 * should be set to <code>true</code> unless the server has other configuration to
 	 * deal with decompressing request bodies (e.g. a filter applied to the whole server).
+	 * @deprecated This is always set to true, and there are no tests or reasons for it ever not to be
 	 */
+	@Deprecated(since = "9.0.0", forRemoval = true)
 	public boolean isUncompressIncomingContents() {
 		return myUncompressIncomingContents;
 	}
@@ -1611,7 +1716,9 @@ public class RestfulServer extends HttpServlet implements IRestfulServer<Servlet
 	 * Should the server attempt to decompress incoming request contents (default is <code>true</code>). Typically this
 	 * should be set to <code>true</code> unless the server has other configuration to
 	 * deal with decompressing request bodies (e.g. a filter applied to the whole server).
+	 * @deprecated This is always set to true, and there are no tests or reasons for it ever not to be
 	 */
+	@Deprecated(since = "9.0.0", forRemoval = true)
 	public void setUncompressIncomingContents(boolean theUncompressIncomingContents) {
 		myUncompressIncomingContents = theUncompressIncomingContents;
 	}
@@ -1845,10 +1952,10 @@ public class RestfulServer extends HttpServlet implements IRestfulServer<Servlet
 				continue;
 			}
 
-			for (Iterator<BaseMethodBinding> it =
+			for (Iterator<IMethodBinding> it =
 							resourceBinding.getMethodBindings().iterator();
 					it.hasNext(); ) {
-				BaseMethodBinding binding = it.next();
+				IMethodBinding binding = it.next();
 				if (theProvider.equals(binding.getProvider())) {
 					it.remove();
 					ourLog.info("{} binding of {} was removed", resourceName, binding);

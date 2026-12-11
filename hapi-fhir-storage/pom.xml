@@ -5,7 +5,7 @@
 	<parent>
 		<groupId>ca.uhn.hapi.fhir</groupId>
 		<artifactId>hapi-deployable-pom</artifactId>
-		<version>8.11.15-SNAPSHOT</version>
+		<version>9.1.8-SNAPSHOT</version>
 
 		<relativePath>../hapi-deployable-pom/pom.xml</relativePath>
 	</parent>
@@ -126,9 +126,10 @@
 			<groupId>com.fasterxml.jackson.core</groupId>
 			<artifactId>jackson-annotations</artifactId>
 		</dependency>
+
 		<dependency>
-			<groupId>org.jscience</groupId>
-			<artifactId>jscience</artifactId>
+			<groupId>io.github.vishwakarma</groupId>
+			<artifactId>zjsonpatch</artifactId>
 		</dependency>
 
 		<dependency>
@@ -166,10 +167,6 @@
 			<artifactId>xml-patch</artifactId>
 		</dependency>
 		<dependency>
-			<groupId>io.dogote</groupId>
-			<artifactId>json-patch</artifactId>
-		</dependency>
-		<dependency>
 			<groupId>org.springframework.data</groupId>
 			<artifactId>spring-data-commons</artifactId>
 		</dependency>
@@ -182,7 +179,6 @@
         <dependency>
             <groupId>ca.uhn.hapi.fhir</groupId>
             <artifactId>org.hl7.fhir.r5</artifactId>
-            <version>${fhir_core_version}</version>
         </dependency>
 
     </dependencies>

@@ -14,6 +14,7 @@ import ca.uhn.fhir.batch2.model.WorkChunk;
 import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.context.support.ValueSetExpansionOptions;
 import ca.uhn.fhir.interceptor.executor.InterceptorService;
+import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
@@ -29,9 +30,11 @@ import ca.uhn.fhir.jpa.dao.data.IResourceHistoryProvenanceDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceHistoryTableDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceLinkDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceTableDao;
+import ca.uhn.fhir.jpa.dao.data.ITermValueSetDao;
 import ca.uhn.fhir.jpa.dao.expunge.ExpungeEverythingService;
 import ca.uhn.fhir.jpa.dao.index.IdHelperService;
 import ca.uhn.fhir.jpa.dao.tx.HapiTransactionService;
+import ca.uhn.fhir.jpa.entity.TermValueSetPreExpansionStatusEnum;
 import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.model.entity.ResourceHistoryProvenanceEntity;
@@ -41,6 +44,8 @@ import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import ca.uhn.fhir.jpa.term.api.ITermCodeSystemStorageSvc;
 import ca.uhn.fhir.jpa.term.api.ITermDeferredStorageSvc;
 import ca.uhn.fhir.jpa.term.api.ITermReadSvc;
+import ca.uhn.fhir.jpa.term.TermValueSetPreExpansionScheduler;
+import ca.uhn.fhir.jpa.test.Batch2JobHelper;
 import ca.uhn.fhir.jpa.test.util.ComboSearchParameterTestHelper;
 import ca.uhn.fhir.jpa.util.CircularQueueCaptureQueriesListener;
 import ca.uhn.fhir.jpa.util.MemoryCacheService;
@@ -49,6 +54,7 @@ import ca.uhn.fhir.jpa.util.TestPartitionSelectorInterceptor;
 import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.SortSpec;
 import ca.uhn.fhir.rest.api.server.IBundleProvider;
+import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.rest.param.HasOrListParam;
 import ca.uhn.fhir.rest.param.HasParam;
@@ -63,6 +69,7 @@ import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.util.ISearchParamRegistry;
 import ca.uhn.fhir.test.utilities.ITestDataBuilder;
 import ca.uhn.fhir.util.BundleBuilder;
+import ca.uhn.fhir.util.HapiExtensions;
 import ca.uhn.test.util.LogbackTestExtension;
 import ch.qos.logback.classic.Level;
 import jakarta.annotation.Nonnull;
@@ -114,6 +121,7 @@ import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.stream.Collectors;
 
+import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetJobAppCtx.JOB_ID_PRE_EXPAND_VALUESET;
 import static ca.uhn.fhir.jpa.dao.r5.dbpartitionmode.DbpmDisabledPartitioningEnabledTest.PARTITION_1;
 import static ca.uhn.fhir.jpa.dao.r5.dbpartitionmode.DbpmDisabledPartitioningEnabledTest.PARTITION_2;
 import static ca.uhn.fhir.jpa.test.BaseJpaTest.newSrd;
@@ -123,6 +131,7 @@ import static ca.uhn.fhir.rest.api.Constants.PARAM_SOURCE;
 import static ca.uhn.fhir.rest.api.Constants.PARAM_TAG;
 import static ca.uhn.fhir.storage.test.CircularQueueCaptureQueriesListenerAssertions.onAllThreads;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.hl7.fhir.instance.model.api.IAnyResource.SP_RES_ID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -207,6 +216,12 @@ abstract class TestDefinitions implements ITestDataBuilder {
 	private IJobStepExecutionServices myJobStepExecutionServices;
 	@Autowired
 	private ISearchParamRegistry mySearchParameterRegistry;
+	@Autowired
+	private Batch2JobHelper myBatch2JobHelper;
+	@Autowired
+	private TermValueSetPreExpansionScheduler myTermValueSetPreExpansionScheduler;
+	@Autowired
+	private ITermValueSetDao myTermValueSetDao;
 
 	@Mock
 	JobDefinition<DeleteExpungeJobParameters> myDeleteExpungeJobDefinition;
@@ -534,6 +549,35 @@ abstract class TestDefinitions implements ITestDataBuilder {
 			.isEmpty();
 	}
 
+	/**
+	 * In database partition mode, the subquery that finds the ValueSets including a stored CodeSystem through the
+	 * search index must also match on {@literal PARTITION_ID}.
+	 */
+	@Test
+	void testCreate_CodeSystem_matchesValueSetSearchIndexOnPartition() {
+		// Setup
+		CodeSystem cs = new CodeSystem();
+		cs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		cs.setUrl("http://example.com/cs");
+		cs.addConcept().setCode("code0").setDisplay("display0");
+
+		// Test
+		myCaptureQueriesListener.clear();
+		myCodeSystemDao.create(cs, newRequest());
+
+		// Verify
+		List<String> includingValueSetSql = myCaptureQueriesListener.getSelectQueries().stream()
+			.map(t -> t.getSql(true, false))
+			.filter(sql -> sql.startsWith("select") && sql.contains(" from TRM_VALUESET ") && sql.contains("HFJ_SPIDX_URI"))
+			.toList();
+		assertThat(includingValueSetSql).hasSize(1);
+		if (myIncludePartitionIdsInPks) {
+			assertThat(includingValueSetSql.get(0)).contains("(rispu1_0.RES_ID,rispu1_0.PARTITION_ID)=(tvs1_0.RES_ID,tvs1_0.PARTITION_ID)");
+		} else {
+			assertThat(includingValueSetSql.get(0)).contains("rispu1_0.RES_ID=tvs1_0.RES_ID");
+		}
+	}
+
 
 	@ParameterizedTest
 	@EnumSource(PartitionSettings.CrossPartitionReferenceMode.class)
@@ -826,7 +870,7 @@ abstract class TestDefinitions implements ITestDataBuilder {
 
 		// Test
 		myCaptureQueriesListener.clear();
-		myExpungeEverythingService.expungeEverything(new SystemRequestDetails());
+		myExpungeEverythingService.expungeEverything(SystemRequestDetails.forAllPartitions());
 
 		// Verify
 		myCaptureQueriesListener.logSelectQueries();
@@ -1323,38 +1367,36 @@ abstract class TestDefinitions implements ITestDataBuilder {
 		myCaptureQueriesListener.logSelectQueries();
 		assertThat(values).asList().containsExactly("Patient/" + id);
 
+		assertThat(getSelectSql(0)).contains("from HFJ_TAG_DEF td1_0 where");
 		if (theNegate) {
 			if (myIncludePartitionIdsInPks) {
-				assertThat(getSelectSql(0)).contains("NOT (EXISTS (SELECT s0.PARTITION_ID,s0.RES_ID FROM HFJ_RES_TAG s0");
-				assertThat(getSelectSql(0)).contains(" INNER JOIN HFJ_TAG_DEF s1 ON (s0.TAG_ID = s1.TAG_ID) ");
+				assertThat(getSelectSql(1)).contains("NOT (EXISTS (SELECT s0.PARTITION_ID,s0.RES_ID FROM HFJ_RES_TAG s0");
 			} else {
-				assertThat(getSelectSql(0)).contains("(t0.RES_ID) NOT IN (SELECT t0.RES_ID FROM HFJ_RES_TAG t0 ");
-				assertThat(getSelectSql(0)).contains(" INNER JOIN HFJ_TAG_DEF t1 ON (t0.TAG_ID = t1.TAG_ID) ");
+				assertThat(getSelectSql(1)).contains("(t0.RES_ID) NOT IN (SELECT t0.RES_ID FROM HFJ_RES_TAG t0 ");
 			}
 		} else {
 			if (myIncludePartitionIdsInPks) {
-				assertThat(getSelectSql(0)).contains(" INNER JOIN HFJ_RES_TAG t1 ON ((t0.PARTITION_ID = t1.PARTITION_ID) AND (t0.RES_ID = t1.RES_ID)) INNER");
+				assertThat(getSelectSql(1)).contains(" INNER JOIN HFJ_RES_TAG t1 ON ((t0.PARTITION_ID = t1.PARTITION_ID) AND (t0.RES_ID = t1.RES_ID)) WHERE");
 			} else {
-				assertThat(getSelectSql(0)).contains(" INNER JOIN HFJ_RES_TAG t1 ON (t0.RES_ID = t1.RES_ID) INNER");
+				assertThat(getSelectSql(1)).contains(" INNER JOIN HFJ_RES_TAG t1 ON (t0.RES_ID = t1.RES_ID) WHERE");
 			}
-			assertThat(getSelectSql(0)).contains(" INNER JOIN HFJ_TAG_DEF t2 ON (t1.TAG_ID = t2.TAG_ID) ");
 		}
 
 		if (myIncludePartitionIdsInSql) {
-			assertThat(getSelectSql(0)).contains("PARTITION_ID = '1')");
+			assertThat(getSelectSql(1)).contains("PARTITION_ID = '1')");
 		}
 
-		// Query 1 is the HFJ_RES_VER fetch
-		assertThat(getSelectSql(1)).contains(" from HFJ_RES_VER ");
+		// Query 3 is the HFJ_RES_VER fetch
+		assertThat(getSelectSql(2)).contains(" from HFJ_RES_VER ");
 
-		assertThat(getSelectSql(2)).contains(" from HFJ_HISTORY_TAG rht1_0 ");
+		assertThat(getSelectSql(3)).contains(" from HFJ_HISTORY_TAG rht1_0 ");
 		if (myIncludePartitionIdsInPks) {
-			assertThat(getSelectSql(2)).contains(" where (rht1_0.PARTITION_ID,rht1_0.RES_VER_PID) in (('1',");
+			assertThat(getSelectSql(3)).contains(" where ((rht1_0.PARTITION_ID='1' and rht1_0.RES_VER_PID in ('");
 		} else {
-			assertThat(getSelectSql(2)).contains(" where (rht1_0.RES_VER_PID) in ('");
+			assertThat(getSelectSql(3)).contains(" where (rht1_0.RES_VER_PID) in ('");
 		}
 
-		assertEquals(3, myCaptureQueriesListener.countSelectQueries());
+		assertEquals(4, myCaptureQueriesListener.countSelectQueries());
 	}
 
 	@Test
@@ -1376,27 +1418,28 @@ abstract class TestDefinitions implements ITestDataBuilder {
 		myCaptureQueriesListener.logSelectQueries();
 		assertThat(values).asList().containsExactly("Patient/" + id);
 
+		assertThat(getSelectSql(0)).contains("from HFJ_TAG_DEF td1_0 where");
 		if (myIncludePartitionIdsInPks) {
-			assertThat(getSelectSql(0)).contains(" INNER JOIN HFJ_RES_TAG t1 ON ((t0.PARTITION_ID = t1.PARTITION_ID) AND (t0.RES_ID = t1.RES_ID)) INNER");
+			assertThat(getSelectSql(1)).contains(" INNER JOIN HFJ_RES_TAG t1 ON ((t0.PARTITION_ID = t1.PARTITION_ID) AND (t0.RES_ID = t1.RES_ID)) WHERE");
 		} else {
-			assertThat(getSelectSql(0)).contains(" INNER JOIN HFJ_RES_TAG t1 ON (t0.RES_ID = t1.RES_ID) INNER");
+			assertThat(getSelectSql(1)).contains(" INNER JOIN HFJ_RES_TAG t1 ON (t0.RES_ID = t1.RES_ID) WHERE");
 		}
-		assertThat(getSelectSql(0)).contains(" INNER JOIN HFJ_TAG_DEF t2 ON (t1.TAG_ID = t2.TAG_ID) ");
+
 		if (myIncludePartitionIdsInSql) {
-			assertThat(getSelectSql(0)).contains("(t1.PARTITION_ID = '1')");
+			assertThat(getSelectSql(1)).contains("(t1.PARTITION_ID = '1')");
 		}
 
-		// Query 1 is the HFJ_RES_VER fetch
-		assertThat(getSelectSql(1)).contains(" from HFJ_RES_VER ");
+		// Query 3
+		assertThat(getSelectSql(2)).contains(" from HFJ_RES_VER ");
 
-		assertThat(getSelectSql(2)).contains(" from HFJ_RES_TAG rt1_0 ");
+		assertThat(getSelectSql(3)).contains(" from HFJ_RES_TAG rt1_0 ");
 		if (myIncludePartitionIdsInPks) {
-			assertThat(getSelectSql(2)).contains(" where (rt1_0.RES_ID,rt1_0.PARTITION_ID) in (('" + id + "','1'))");
+			assertThat(getSelectSql(3)).contains(" where ((rt1_0.PARTITION_ID='1' and rt1_0.RES_ID in ('" + id + "')))");
 		} else {
-			assertThat(getSelectSql(2)).contains(" where (rt1_0.RES_ID) in ('" + id + "')");
+			assertThat(getSelectSql(3)).contains(" where (rt1_0.RES_ID) in ('" + id + "')");
 		}
 
-		assertEquals(3, myCaptureQueriesListener.countSelectQueries());
+		assertEquals(4, myCaptureQueriesListener.countSelectQueries());
 	}
 
 	@Test
@@ -2097,7 +2140,7 @@ abstract class TestDefinitions implements ITestDataBuilder {
 		myCodeSystemDao.create(codeSystem, new SystemRequestDetails());
 
 		//Then: that this does not throw any exceptions
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
+		myBatch2JobHelper.awaitNoJobsRunning();
 
 
 	}
@@ -2125,7 +2168,7 @@ abstract class TestDefinitions implements ITestDataBuilder {
 		myValueSetDao.create(valueSet, newRequest());
 
 		myCaptureQueriesListener.clear();
-		myTermSvc.preExpandDeferredValueSetsToTerminologyTables();
+		myBatch2JobHelper.awaitNoJobsRunning();
 
 		myParentTest.logAllCodeSystemsAndVersionsCodeSystemsAndVersions();
 		myParentTest.logAllConcepts();
@@ -2147,6 +2190,106 @@ abstract class TestDefinitions implements ITestDataBuilder {
 		assertThat(outcome.getExpansion().getContains().stream().map(ValueSet.ValueSetExpansionContainsComponent::getCode).toList()).asList().containsExactly("A", "B");
 	}
 
+	/**
+	 * In database partition mode, the designation outer join must also match on {@literal PARTITION_ID}.
+	 */
+	@Test
+	void testValuesetExpansion_whenPreExpanded_returnsDesignations() {
+		// Setup
+		myStorageSettings.setPreExpandValueSets(true);
+
+		CodeSystem cs = new CodeSystem();
+		cs.setUrl("http://cs");
+		cs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		cs.setContent(Enumerations.CodeSystemContentMode.COMPLETE);
+		cs.addConcept().setCode("A").setDisplay("Code A")
+			.addDesignation().setLanguage("fr").setValue("Code A en français");
+		cs.addConcept().setCode("B").setDisplay("Code B");
+		myCodeSystemDao.create(cs, newRequest());
+
+		ValueSet valueSet = new ValueSet();
+		valueSet.setUrl("http://vs");
+		valueSet.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		valueSet.getCompose().addInclude().setSystem("http://cs");
+		myValueSetDao.create(valueSet, newRequest());
+
+		myTerminologyDeferredStorageSvc.saveAllDeferred();
+		myBatch2JobHelper.awaitAllJobsOfJobDefinitionIdToComplete(JOB_ID_PRE_EXPAND_VALUESET);
+
+		// Test
+		myCaptureQueriesListener.clear();
+		ValueSet outcome = (ValueSet) myTermSvc.expandValueSet(new ValueSetExpansionOptions(), valueSet);
+
+		// Verify
+		assertThat(outcome.getMeta().getExtensionString(HapiExtensions.EXT_VALUESET_EXPANSION_MESSAGE))
+			.contains("ValueSet was expanded using an expansion that was pre-calculated");
+		assertThat(outcome.getExpansion().getContains())
+			.extracting(ValueSet.ValueSetExpansionContainsComponent::getCode)
+			.containsExactly("A", "B");
+		assertThat(outcome.getExpansion().getContains().get(0).getDesignation())
+			.extracting(ValueSet.ConceptReferenceDesignationComponent::getLanguage, ValueSet.ConceptReferenceDesignationComponent::getValue)
+			.containsExactly(tuple("fr", "Code A en français"));
+		assertThat(outcome.getExpansion().getContains().get(1).getDesignation()).isEmpty();
+
+		List<String> conceptViewSql = myCaptureQueriesListener.getSelectQueries().stream()
+			.map(t -> t.getSql(true, false))
+			.filter(sql -> sql.contains("TRM_VALUESET_C_DESIGNATION"))
+			.toList();
+		assertThat(conceptViewSql).hasSize(1);
+		if (myIncludePartitionIdsInPks) {
+			assertThat(conceptViewSql.get(0)).contains("vsc.PARTITION_ID = vscd.PARTITION_ID");
+			assertThat(conceptViewSql.get(0)).contains("tvscvp1_0.CONCEPT_PARTITION_ID='0'");
+		} else {
+			assertThat(conceptViewSql.get(0)).doesNotContain("vscd.PARTITION_ID");
+		}
+	}
+
+
+	/**
+	 * ValueSets cannot be partitioned, so the job is started on the default partition.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void testScheduledPreExpansion_valueSetNotExpanded_startsItsJobOnDefaultPartitionAndExpandsIt() {
+		// Setup
+		myStorageSettings.setPreExpandValueSets(true);
+		myStorageSettings.setEnableTaskPreExpandValueSets(false);
+		CodeSystem cs = new CodeSystem();
+		cs.setUrl("http://cs");
+		cs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		cs.setContent(Enumerations.CodeSystemContentMode.COMPLETE);
+		cs.addConcept().setCode("A").setDisplay("Code A");
+		myCodeSystemDao.create(cs, newRequest());
+		ValueSet valueSet = new ValueSet();
+		valueSet.setUrl("http://vs");
+		valueSet.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		valueSet.getCompose().addInclude().setSystem("http://cs");
+		myValueSetDao.create(valueSet, newRequest());
+		myStorageSettings.setEnableTaskPreExpandValueSets(true);
+		List<RequestDetails> jobRequests = new ArrayList<>();
+		myInterceptorService.registerAnonymousInterceptor(
+			Pointcut.STORAGE_PRECREATE_BATCH_JOB_INSTANCE,
+			(pointcut, params) -> jobRequests.add(params.get(RequestDetails.class)));
+
+		// Test
+		int started;
+		try {
+			started = myTermValueSetPreExpansionScheduler.startPreExpansionJobs();
+			myBatch2JobHelper.awaitAllJobsOfJobDefinitionIdToComplete(JOB_ID_PRE_EXPAND_VALUESET);
+		} finally {
+			myInterceptorService.unregisterAllAnonymousInterceptors();
+		}
+
+		// Verify
+		assertThat(started).isEqualTo(1);
+		assertThat(jobRequests)
+			.first()
+			.isInstanceOfSatisfying(SystemRequestDetails.class, request ->
+				assertThat(request.getRequestPartitionId()).isEqualTo(myPartitionSettings.getDefaultRequestPartitionId()));
+		TermValueSetPreExpansionStatusEnum status = runInTransaction(() ->
+			myTermValueSetDao.findTermValueSetByUrlAndNullVersion("http://vs").orElseThrow().getExpansionStatus());
+		assertThat(status).isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED);
+	}
 
 	@Test
 	public void testUpdateAsCreate() {
@@ -2461,16 +2604,16 @@ abstract class TestDefinitions implements ITestDataBuilder {
 			"Observation?encounter.class:not=not-there",
 			"SELECT t0.SRC_RESOURCE_ID FROM HFJ_RES_LINK t0 WHERE ((t0.SRC_PATH = ?) AND ((t0.TARGET_RESOURCE_ID) NOT IN (SELECT t0.RES_ID FROM HFJ_SPIDX_TOKEN t0 WHERE (t0.HASH_VALUE = ?)) )) fetch first ? rows only",
 			"SELECT t0.PARTITION_ID,t0.SRC_RESOURCE_ID FROM HFJ_RES_LINK t0 WHERE ((t0.SRC_PATH = ?) AND ((t0.TARGET_RESOURCE_ID) NOT IN (SELECT t0.RES_ID FROM HFJ_SPIDX_TOKEN t0 WHERE (t0.HASH_VALUE = ?)) )) fetch first ? rows only",
-			"SELECT t0.PARTITION_ID,t0.SRC_RESOURCE_ID FROM HFJ_RES_LINK t0 WHERE ((t0.SRC_PATH = ?) AND (NOT (EXISTS (SELECT s0.PARTITION_ID,s0.RES_ID FROM HFJ_SPIDX_TOKEN s0 WHERE ((s0.HASH_VALUE = ?) AND (s0.PARTITION_ID = t0.TARGET_RES_PARTITION_ID) AND (s0.RES_ID = t0.TARGET_RESOURCE_ID)))))) fetch first ? rows only"
+			"SELECT t0.PARTITION_ID,t0.SRC_RESOURCE_ID FROM HFJ_RES_LINK t0 WHERE ((t0.SRC_PATH = ?) AND ((t0.TARGET_RESOURCE_ID IS NULL) OR ((t0.TARGET_RES_PARTITION_ID,t0.TARGET_RESOURCE_ID) NOT IN (SELECT s0.PARTITION_ID,s0.RES_ID FROM HFJ_SPIDX_TOKEN s0 WHERE (s0.HASH_VALUE = ?)) ))) fetch first ? rows only"
 		);
 		SearchMultiPartitionTestCase.add(
 			retVal,
 			RequestPartitionId.fromPartitionIds(PARTITION_1, PARTITION_2),
-			"token not on chain join - NOT EXISTS from hfj_res_link target columns - multiple partitions",
+			"token not on chain join - NOT IN from hfj_res_link target columns - multiple partitions",
 			"Observation?encounter.class:not=not-there",
 			"SELECT t0.SRC_RESOURCE_ID FROM HFJ_RES_LINK t0 WHERE ((t0.SRC_PATH = ?) AND ((t0.TARGET_RESOURCE_ID) NOT IN (SELECT t0.RES_ID FROM HFJ_SPIDX_TOKEN t0 WHERE (t0.HASH_VALUE = ?)) )) fetch first ? rows only",
 			"SELECT t0.PARTITION_ID,t0.SRC_RESOURCE_ID FROM HFJ_RES_LINK t0 WHERE ((t0.SRC_PATH = ?) AND ((t0.PARTITION_ID IN (?,?) ) AND ((t0.TARGET_RESOURCE_ID) NOT IN (SELECT t0.RES_ID FROM HFJ_SPIDX_TOKEN t0 WHERE (t0.HASH_VALUE = ?)) ))) fetch first ? rows only",
-			"SELECT t0.PARTITION_ID,t0.SRC_RESOURCE_ID FROM HFJ_RES_LINK t0 WHERE ((t0.SRC_PATH = ?) AND ((t0.PARTITION_ID IN (?,?) ) AND (NOT (EXISTS (SELECT s0.PARTITION_ID,s0.RES_ID FROM HFJ_SPIDX_TOKEN s0 WHERE ((s0.HASH_VALUE = ?) AND (s0.PARTITION_ID = t0.TARGET_RES_PARTITION_ID) AND (s0.RES_ID = t0.TARGET_RESOURCE_ID))))))) fetch first ? rows only"
+			"SELECT t0.PARTITION_ID,t0.SRC_RESOURCE_ID FROM HFJ_RES_LINK t0 WHERE ((t0.SRC_PATH = ?) AND ((t0.PARTITION_ID IN (?,?) ) AND ((t0.TARGET_RESOURCE_ID IS NULL) OR ((t0.TARGET_RES_PARTITION_ID,t0.TARGET_RESOURCE_ID) NOT IN (SELECT s0.PARTITION_ID,s0.RES_ID FROM HFJ_SPIDX_TOKEN s0 WHERE (s0.HASH_VALUE = ?)) )))) fetch first ? rows only"
 		);
 
 		return retVal;
