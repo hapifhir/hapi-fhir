@@ -1356,6 +1356,7 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 			String patientLocation = response.getEntry().get(0).getResponse().getLocation();
 			IdType createdPatientId = new IdType(patientLocation);
 			assertThat(createdPatientId.getIdPart()).isNotEqualTo(preAssignedIdPart);
+
 			String subject = readSubjectOfObservationAtEntry(response, 1);
 			assertThat(subject).isEqualTo(createdPatientId.toUnqualifiedVersionless().getValue());
 		}
