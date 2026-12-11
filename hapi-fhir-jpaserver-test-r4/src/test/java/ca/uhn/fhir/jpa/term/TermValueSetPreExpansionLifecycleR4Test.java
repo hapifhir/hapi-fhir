@@ -2142,7 +2142,7 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 		}
 
 		/**
-		 * A request still expands at most the maximum, so the codes past it are read as a second page.
+		 * A request expands at most the maximum, so the codes past it are read as a second page.
 		 */
 		private void assertExpandPagesThroughEveryIncludedCode() {
 			ValueSetExpansionOptions secondPage = new ValueSetExpansionOptions()
