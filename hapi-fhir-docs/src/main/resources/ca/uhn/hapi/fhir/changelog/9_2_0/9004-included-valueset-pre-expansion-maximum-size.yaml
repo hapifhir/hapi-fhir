@@ -1,6 +1,6 @@
 ---
 type: fix
 issue: 9004
-title: "Previously, the pre-expansion of a `ValueSet` that includes an already pre-expanded `ValueSet` kept only the
-  maximum expansion size (1000 codes by default) of its codes, and validation rejected the rest. It now keeps all of
-  them. To repair expansions saved before the upgrade, see the upgrade notes."
+title: "Previously, when a `ValueSet` included another `ValueSet` that was already pre-expanded, its pre-expansion
+  kept at most the maximum expansion size (1000 by default) of the included codes, and validation rejected the rest.
+  It now keeps all of them. The upgrade notes explain how to fix ValueSets pre-expanded earlier."
