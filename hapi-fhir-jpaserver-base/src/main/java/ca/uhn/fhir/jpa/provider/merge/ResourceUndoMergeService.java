@@ -269,8 +269,10 @@ public class ResourceUndoMergeService {
 
 		List<ProvenanceRestoreInfo> orderedRestores = orderRestores(theMainProvenance, theMemberProvenances);
 		// Must run before restoring: the restore reads resources in each partition, and its errors (such as a
-		// version mismatch) would show the caller resources in partitions they may not use.
+		// version mismatch) would show the caller resources in partitions they may not use. Checking every member
+		// first also means a refusal never leaves the undo half done.
 		validateCallerMayRestoreInPartitions(orderedRestores, theRequestDetails);
+		orderedRestores.forEach(restore -> myResourceVersionRestorer.validateReferencesToRestore(restore.dataRefs()));
 		List<ProvenanceRestoreInfo> completedRestores = new ArrayList<>();
 
 		try {
@@ -340,8 +342,8 @@ public class ResourceUndoMergeService {
 	}
 
 	/**
-	 * The partition of a member Provenance comes from its group extension, and the restore reads and writes in it as
-	 * a system request, which partition security lets through. So check here, with the caller's own request, that
+	 * The partition of a member Provenance comes from its group extension, and the restore reads in it as a system
+	 * request, which partition security lets through. So check here, with the caller's own request, that
 	 * the caller may use that partition for every resource type the member Provenance restores.
 	 */
 	private void validateCallerMayRestoreInPartitions(

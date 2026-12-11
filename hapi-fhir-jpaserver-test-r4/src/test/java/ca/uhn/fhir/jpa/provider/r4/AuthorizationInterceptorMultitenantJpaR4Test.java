@@ -422,6 +422,28 @@ public class AuthorizationInterceptorMultitenantJpaR4Test extends BaseMultitenan
 		}
 
 		@Test
+		void forgedProvenanceWithAReferenceThatHasABaseUrl_isRefusedBeforeAnythingIsRestored() {
+			// setup
+			IIdType ownObservationId = createObservationInTenant(TENANT_A);
+			updateObservationInTenant(ownObservationId, TENANT_A);
+			confineCallerToTenantA(rulesForTenantAWithDeleteGrant());
+			// the "delete" member is undone first, and its version (1) doesn't match the current one (2); the
+			// "create" member, undone last, has a reference with a base URL
+			Provenance deleteMember = newMergeProvenance(FORGED_GROUP_ID + ";partition=" + TENANT_A_ID + ";changeType=delete");
+			deleteMember.addTarget(new Reference(localReference(ownObservationId, 1)));
+			Provenance createMember = newMergeProvenance(FORGED_GROUP_ID + ";partition=" + TENANT_A_ID + ";changeType=create");
+			createMember.addTarget(new Reference(logicalReference(ownObservationId, 2)));
+			storeForgedProvenancesWrittenBeforeTheFix(
+				List.of(newMergeProvenance(FORGED_GROUP_ID), deleteMember, createMember));
+
+			// execute & verify
+			// the base URL is refused up front, before the first member's restore runs into the version mismatch
+			assertThatThrownBy(this::callUndoMergeAsCaller)
+				.isInstanceOfSatisfying(InvalidRequestException.class, e -> assertThat(e.getResponseBody())
+					.contains("HAPI-3104"));
+		}
+
+		@Test
 		void forgingGroupedMergeProvenancesInOwnPartition_isRefused() {
 			// setup
 			IIdType ownObservationId = createObservationInTenant(TENANT_A);
@@ -582,11 +604,21 @@ public class AuthorizationInterceptorMultitenantJpaR4Test extends BaseMultitenan
 		 */
 		private List<Provenance> storeForgedProvenancesWrittenBeforeTheFix(
 				int thePartitionId, @Nullable String theReferenceToRestore) {
+			return storeForgedProvenancesWrittenBeforeTheFix(newForgedProvenances(thePartitionId, theReferenceToRestore));
+		}
+
+		/**
+		 * Stores the given Provenances in {@code TENANT-A} with the guard against forged ones switched off, as if they
+		 * had been written before that guard existed.
+		 *
+		 * @return the stored Provenances
+		 */
+		private List<Provenance> storeForgedProvenancesWrittenBeforeTheFix(List<Provenance> theForgedProvenances) {
 			SystemRequestDetails requestDetails =
 				SystemRequestDetails.forRequestPartitionId(RequestPartitionId.fromPartitionId(TENANT_A_ID));
 			myInterceptorRegistry.unregisterInterceptor(myMergeProvenanceGroupWriteInterceptor);
 			try {
-				List<Provenance> forgedProvenances = newForgedProvenances(thePartitionId, theReferenceToRestore);
+				List<Provenance> forgedProvenances = theForgedProvenances;
 				for (Provenance forged : forgedProvenances) {
 					forged.setId(myProvenanceDao.create(forged, requestDetails).getId());
 				}

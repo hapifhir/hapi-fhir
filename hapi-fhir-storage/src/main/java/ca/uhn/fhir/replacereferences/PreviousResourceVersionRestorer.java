@@ -121,6 +121,8 @@ public class PreviousResourceVersionRestorer {
 			return;
 		}
 
+		validateReferencesToRestore(theReferences);
+
 		BundleBuilder updateBundleBuilder = new BundleBuilder(myFhirContext);
 
 		List<IIdType> idsToDelete = new ArrayList<>();
@@ -128,12 +130,6 @@ public class PreviousResourceVersionRestorer {
 		for (Reference reference : theReferences) {
 			String referenceStr = reference.getReference();
 			IIdType referenceId = new IdDt(referenceStr);
-
-			// only local references can be restored; a base URL points to a resource on another server
-			if (referenceId.hasBaseUrl()) {
-				throw new InvalidRequestException(
-						Msg.code(3104) + "Reference to restore must not have a base URL: " + referenceStr);
-			}
 
 			if (!referenceId.hasVersionIdPart()) {
 				throw new IllegalArgumentException(
@@ -202,6 +198,22 @@ public class PreviousResourceVersionRestorer {
 		}
 
 		deleteResources(idsToDelete, thePartition, theRequestDetails);
+	}
+
+	/**
+	 * Checks that the given references can be restored, without reading or changing anything.
+	 *
+	 * @param theReferences the references to restore
+	 * @throws InvalidRequestException if a reference has a base URL
+	 */
+	public void validateReferencesToRestore(List<Reference> theReferences) {
+		for (Reference reference : theReferences) {
+			// only local references can be restored; a base URL points to a resource on another server
+			if (new IdDt(reference.getReference()).hasBaseUrl()) {
+				throw new InvalidRequestException(
+						Msg.code(3104) + "Reference to restore must not have a base URL: " + reference.getReference());
+			}
+		}
 	}
 
 	private IBaseResource readResource(
