@@ -1275,6 +1275,24 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 		}
 
 		@Test
+		void testTransaction_createPatientWithPreAssignedServerId_defaultStrategy_fails() {
+			// Setup
+			Patient patient = buildPatientWithPreAssignedServerId();
+			String patientFullUrl = IdType.newRandomUuid().getValue();
+
+			Observation observation = buildObservationWithSubject(patientFullUrl);
+
+			BundleBuilder bb = new BundleBuilder(myFhirContext);
+			bb.addTransactionCreateEntry(patient, patientFullUrl);
+			bb.addTransactionCreateEntry(observation);
+
+			// Test & Verify
+			assertThatThrownBy(() -> mySystemDao.transaction(mySrd, bb.getBundleTyped()))
+					.isInstanceOf(MethodNotAllowedException.class)
+					.hasMessageContaining("HAPI-1326");
+		}
+
+		@Test
 		void testTransaction_conditionalCreatePatientWithPreAssignedServerId_matchesExistingPatient_referencesExistingPatient() {
 			// Setup
 			myStorageSettings.setResourceServerIdStrategy(JpaStorageSettings.IdStrategyEnum.UUID);
@@ -1343,12 +1361,11 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 		}
 
 		@Test
-		void testTransaction_conditionalCreatePatientWithPreAssignedServerId_sameMatchUrlTwice_bothReferencePreAssignedId() {
+		void testTransaction_conditionalCreatePatientWithPreAssignedServerId_sameMatchUrlTwice_createsOnePatient() {
 			// Setup
 			myStorageSettings.setResourceServerIdStrategy(JpaStorageSettings.IdStrategyEnum.UUID);
 
 			Patient preAssignedPatient = buildPatientWithPreAssignedServerId();
-			String preAssignedIdPart = (String) preAssignedPatient.getUserData(JpaConstants.RESOURCE_ID_SERVER_ASSIGNED_VALUE);
 			preAssignedPatient.addIdentifier().setSystem("http://ids").setValue("A");
 			String preAssignedPatientFullUrl = IdType.newRandomUuid().getValue();
 
@@ -1360,6 +1377,45 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 			bb.addTransactionCreateEntry(preAssignedPatient, preAssignedPatientFullUrl)
 					.conditional("Patient?identifier=http://ids|A");
 			bb.addTransactionCreateEntry(otherPatient, otherPatientFullUrl).conditional("Patient?identifier=http://ids|A");
+			bb.addTransactionCreateEntry(buildObservationWithSubject(preAssignedPatientFullUrl));
+			bb.addTransactionCreateEntry(buildObservationWithSubject(otherPatientFullUrl));
+
+			// Test
+			mySystemDao.transaction(mySrd, bb.getBundleTyped());
+
+			// Verify
+			SearchParameterMap patientsWithIdentifier =
+					SearchParameterMap.newSynchronous("identifier", new TokenParam("http://ids", "A"));
+			IBundleProvider patients = myPatientDao.search(patientsWithIdentifier, mySrd);
+			List<IBaseResource> createdPatients = patients.getAllResources();
+			assertThat(createdPatients).hasSize(1);
+
+			IIdType createdPatientId = createdPatients.get(0).getIdElement().toUnqualifiedVersionless();
+			ReferenceParam createdPatientReference = new ReferenceParam(createdPatientId.getValue());
+			SearchParameterMap observationsOfCreatedPatient =
+					SearchParameterMap.newSynchronous("subject", createdPatientReference);
+			IBundleProvider observations = myObservationDao.search(observationsOfCreatedPatient, mySrd);
+			assertThat(observations.getAllResources()).hasSize(2);
+		}
+
+		@Test
+		void testTransaction_conditionalCreatePatientWithPreAssignedServerId_sameIdMatchUrlTwice_bothReferencePreAssignedId() {
+			// Setup
+			myStorageSettings.setResourceServerIdStrategy(JpaStorageSettings.IdStrategyEnum.UUID);
+
+			Patient preAssignedPatient = buildPatientWithPreAssignedServerId();
+			String preAssignedIdPart = (String) preAssignedPatient.getUserData(JpaConstants.RESOURCE_ID_SERVER_ASSIGNED_VALUE);
+			String preAssignedPatientFullUrl = IdType.newRandomUuid().getValue();
+
+			Patient otherPatient = new Patient();
+			otherPatient.setUserData(JpaConstants.RESOURCE_ID_SERVER_ASSIGNED_VALUE, preAssignedIdPart);
+			String otherPatientFullUrl = IdType.newRandomUuid().getValue();
+			String matchUrl = "Patient?_id=" + preAssignedIdPart;
+
+			BundleBuilder bb = new BundleBuilder(myFhirContext);
+			bb.addTransactionCreateEntry(preAssignedPatient, preAssignedPatientFullUrl)
+					.conditional(matchUrl);
+			bb.addTransactionCreateEntry(otherPatient, otherPatientFullUrl).conditional(matchUrl);
 			bb.addTransactionCreateEntry(buildObservationWithSubject(preAssignedPatientFullUrl));
 			bb.addTransactionCreateEntry(buildObservationWithSubject(otherPatientFullUrl));
 
@@ -1467,6 +1523,35 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 			assertThatThrownBy(() -> mySystemDao.transaction(mySrd, bb.getBundleTyped()))
 					.isInstanceOf(InvalidRequestException.class)
 					.hasMessageContaining("HAPI-2279");
+		}
+
+		@ParameterizedTest
+		@ValueSource(strings = {"Patient?_tag=http://tags|A", "Patient?_id=%s,B"})
+		void testTransaction_conditionalCreatePatientWithPreAssignedServerId_matchUrlMatchesButDoesNotSelectExistingPatient_fails(
+				String theMatchUrlFormat) {
+			// Setup
+			myStorageSettings.setResourceServerIdStrategy(JpaStorageSettings.IdStrategyEnum.UUID);
+			IIdType createdPatientId = createPatient(withTag("http://tags", "A"), withFamily("Existing"));
+			IIdType existingPatientId = createdPatientId.toUnqualifiedVersionless();
+
+			Patient patient = new Patient();
+			patient.getMeta().addTag("http://tags", "A", null);
+			patient.addName().setFamily("New");
+			patient.setUserData(JpaConstants.RESOURCE_ID_SERVER_ASSIGNED_VALUE, existingPatientId.getIdPart());
+			String patientFullUrl = IdType.newRandomUuid().getValue();
+			String matchUrl = String.format(theMatchUrlFormat, existingPatientId.getIdPart());
+
+			BundleBuilder bb = new BundleBuilder(myFhirContext);
+			bb.addTransactionCreateEntry(patient, patientFullUrl).conditional(matchUrl);
+
+			// Test & Verify
+			assertThatThrownBy(() -> mySystemDao.transaction(mySrd, bb.getBundleTyped()))
+					.isInstanceOf(InvalidRequestException.class)
+					.hasMessageContaining("HAPI-2279");
+
+			Patient storedPatient = myPatientDao.read(existingPatientId, mySrd);
+			assertThat(storedPatient.getIdElement().getVersionIdPart()).isEqualTo("1");
+			assertThat(storedPatient.getNameFirstRep().getFamily()).isEqualTo("Existing");
 		}
 
 		@Test
