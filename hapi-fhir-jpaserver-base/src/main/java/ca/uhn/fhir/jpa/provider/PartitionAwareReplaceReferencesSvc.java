@@ -286,7 +286,8 @@ public class PartitionAwareReplaceReferencesSvc {
 						.withRequestPartitionId(RequestPartitionId.fromPartitionId(referencingId.getPartitionId()))
 						.execute(() -> dao.read(id.toVersionless(), theRequestDetails));
 				if (isGroupedMergeProvenance(resource)) {
-					// it records an earlier merge, so this merge must leave it as it is
+					// The Provenance of an earlier merge can reference this merge's resources too. Don't
+					// rewrite its references: undo-merge needs it exactly as that merge wrote it.
 					continue;
 				}
 				result.add(resource);

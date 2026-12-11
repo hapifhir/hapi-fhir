@@ -269,15 +269,7 @@ public class ResourceUndoMergeService {
 				theMemberProvenances.size());
 
 		List<ProvenanceRestoreInfo> orderedRestores = orderRestores(theMainProvenance, theMemberProvenances);
-		// Must run before restoring: the restore reads resources in each partition, and its errors (such as a
-		// version mismatch) would show the caller resources in partitions they may not use. Checking every member
-		// first also means a refusal never leaves the undo half done.
-		validateCallerMayRestoreInPartitions(orderedRestores, theRequestDetails);
-		orderedRestores.forEach(restore -> myResourceVersionRestorer.validateReferencesToRestore(restore.dataRefs()));
-		// The restore deletes as a system request, which no authorization interceptor sees. So ask the caller's own
-		// interceptors, before anything is restored, whether the caller may delete each resource the undo deletes.
-		orderedRestores.forEach(restore -> myResourceVersionRestorer.validateCallerMayDeleteResourcesToRestore(
-				restore.dataRefs(), restore.partition(), theRequestDetails));
+		validateCallerMayRestore(orderedRestores, theRequestDetails);
 		List<ProvenanceRestoreInfo> completedRestores = new ArrayList<>();
 
 		try {
@@ -344,6 +336,24 @@ public class ResourceUndoMergeService {
 
 		restores.sort(Comparator.comparingInt(restore -> restore.changeType().getUndoOrder()));
 		return restores;
+	}
+
+	/**
+	 * Checks every member Provenance before anything is restored, so a refusal never leaves the undo half done.
+	 *
+	 * <p>The restore reads and deletes in each member's partition as a system request, which neither partition
+	 * security nor an authorization interceptor sees. Its errors, such as a version mismatch, would also show the
+	 * caller resources in partitions they may not use. So the caller's own request is checked here first.
+	 */
+	private void validateCallerMayRestore(List<ProvenanceRestoreInfo> theRestores, RequestDetails theRequestDetails) {
+		validateCallerMayRestoreInPartitions(theRestores, theRequestDetails);
+		for (ProvenanceRestoreInfo restore : theRestores) {
+			myResourceVersionRestorer.validateReferencesToRestore(restore.dataRefs());
+		}
+		for (ProvenanceRestoreInfo restore : theRestores) {
+			myResourceVersionRestorer.validateCallerMayDeleteResourcesToRestore(
+					restore.dataRefs(), restore.partition(), theRequestDetails);
+		}
 	}
 
 	/**
