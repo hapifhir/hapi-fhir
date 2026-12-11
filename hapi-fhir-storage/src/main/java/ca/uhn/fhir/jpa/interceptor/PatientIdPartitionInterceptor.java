@@ -42,6 +42,7 @@ import ca.uhn.fhir.jpa.dao.BaseStorageDao;
 import ca.uhn.fhir.jpa.dao.ITransactionProcessorVersionAdapter;
 import ca.uhn.fhir.jpa.dao.PreFetchSkippableMethodNotAllowedException;
 import ca.uhn.fhir.jpa.model.config.PartitionSettings;
+import ca.uhn.fhir.jpa.model.util.JpaConstants;
 import ca.uhn.fhir.jpa.partition.BaseRequestPartitionHelperSvc;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import ca.uhn.fhir.jpa.searchparam.extractor.ISearchParamExtractor;
@@ -58,6 +59,7 @@ import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.MethodNotAllowedException;
 import ca.uhn.fhir.rest.server.interceptor.InterceptorOrders;
 import ca.uhn.fhir.rest.server.provider.ProviderConstants;
+import ca.uhn.fhir.rest.server.util.MatchUrlUtil;
 import ca.uhn.fhir.storage.PreviousVersionReader;
 import ca.uhn.fhir.storage.TransactionBundleNormalizer;
 import ca.uhn.fhir.storage.interceptor.AutoCreatePlaceholderReferenceTargetRequest;
@@ -72,6 +74,8 @@ import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.Validate;
+import org.apache.http.NameValuePair;
+import org.hl7.fhir.instance.model.api.IAnyResource;
 import org.hl7.fhir.instance.model.api.IBase;
 import org.hl7.fhir.instance.model.api.IBaseBundle;
 import org.hl7.fhir.instance.model.api.IBaseExtension;
@@ -890,6 +894,17 @@ public class PatientIdPartitionInterceptor {
 			matchUrl = url;
 		}
 
+		String preAssignedId = getPreAssignedId(resource);
+		boolean createKeepsPreAssignedId = "POST".equals(method)
+				&& preAssignedId != null
+				&& (isBlank(matchUrl) || matchUrlSelectsId(matchUrl, preAssignedId));
+		if (serverAssignsUuids && createKeepsPreAssignedId) {
+			// The create is stored under its pre-assigned ID, and its match URL can only match the Patient with
+			// that ID
+			theIdSubstitutions.put(theFullUrl, preAssignedId);
+			return;
+		}
+
 		if (isBlank(matchUrl)) {
 			if ("POST".equals(method)) {
 				if (serverAssignsUuids) {
@@ -933,6 +948,40 @@ public class PatientIdPartitionInterceptor {
 				rewrittenOutcomes.putIfAbsent(newReference, new RewrittenOutcome(intent, matchUrl));
 			}
 		}
+	}
+
+	/**
+	 * Returns true if the match URL has an {@code _id} parameter whose value is the given ID, so that it can only
+	 * match the Patient with that ID.
+	 */
+	private static boolean matchUrlSelectsId(String theMatchUrl, String thePatientId) {
+		IdDt patientId = new IdDt(thePatientId);
+		List<NameValuePair> parameters = MatchUrlUtil.translateMatchUrl(theMatchUrl);
+		for (NameValuePair parameter : parameters) {
+			if (IAnyResource.SP_RES_ID.equals(parameter.getName())) {
+				IdDt selectedId = new IdDt(parameter.getValue());
+				if (patientId.getIdPart().equals(selectedId.getIdPart())) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Returns the Patient's pre-assigned ID as {@code Patient/id}, or null if it has none.
+	 * <p>
+	 * A pre-assigned ID is a {@link JpaConstants#RESOURCE_ID_SERVER_ASSIGNED_VALUE} that this interceptor
+	 * did not set.
+	 */
+	@Nullable
+	private static String getPreAssignedId(IBaseResource thePatient) {
+		String preAssignedIdPart = (String) thePatient.getUserData(JpaConstants.RESOURCE_ID_SERVER_ASSIGNED_VALUE);
+		if (preAssignedIdPart == null) {
+			return null;
+		}
+		IdDt preAssignedId = new IdDt(PATIENT_STR, preAssignedIdPart);
+		return preAssignedId.getValue();
 	}
 
 	/** Replaces every in-bundle reference that matches a substitution key with its concrete reference. */
