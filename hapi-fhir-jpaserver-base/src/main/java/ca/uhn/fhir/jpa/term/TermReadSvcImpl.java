@@ -176,7 +176,6 @@ import static java.lang.String.join;
 import static java.util.stream.Collectors.joining;
 import static java.util.stream.Collectors.toList;
 import static java.util.stream.Collectors.toSet;
-import static org.apache.commons.lang3.ObjectUtils.defaultIfNull;
 import static org.apache.commons.lang3.StringUtils.defaultIfBlank;
 import static org.apache.commons.lang3.StringUtils.defaultString;
 import static org.apache.commons.lang3.StringUtils.isBlank;
@@ -598,21 +597,11 @@ public class TermReadSvcImpl implements ITermReadSvc {
 			ExpansionFilter theFilter,
 			boolean theAdd,
 			boolean theOracle) {
-		// NOTE: if you modifiy the logic here, look to `expandConceptsOracle` and see if your new code applies to its
-		// copy pasted sibling
 		Integer offset = theAccumulator.getSkipCountRemaining();
 		offset = ObjectUtils.defaultIfNull(offset, 0);
 		offset = Math.min(offset, theTermValueSet.getTotalConcepts().intValue());
 
-		Integer count = theAccumulator.getCapacityRemaining();
-		count = defaultIfNull(count, myStorageSettings.getMaximumExpansionSize());
-
-		int conceptsExpanded = 0;
-		int designationsExpanded = 0;
-		int toIndex = offset + count;
-
 		Collection<? extends ITermValueSetConceptView> conceptViews;
-		boolean wasFilteredResult = false;
 		String filterDisplayValue = null;
 		if (!theFilter.getFilters().isEmpty()
 				&& JpaConstants.VALUESET_FILTER_DISPLAY.equals(
@@ -621,40 +610,97 @@ public class TermReadSvcImpl implements ITermReadSvc {
 			filterDisplayValue =
 					lowerCase(theFilter.getFilters().get(0).getValue().replace("%", "[%]"));
 			String displayValue = "%" + lowerCase(filterDisplayValue) + "%";
-			if (theOracle) {
-				conceptViews =
-						myTermValueSetConceptViewOracleDao.findByTermValueSetId(theTermValueSet.getId(), displayValue);
-			} else if (myPartitionSettings.isDatabasePartitionMode()) {
-				conceptViews = myTermValueSetConceptViewPartitionedDao.findByTermValueSetId(
-						theTermValueSet.getId(),
-						theTermValueSet.getPartitionId().getPartitionId(),
-						displayValue);
-			} else {
-				conceptViews = myTermValueSetConceptViewDao.findByTermValueSetId(theTermValueSet.getId(), displayValue);
-			}
-			wasFilteredResult = true;
+			conceptViews = findConceptViewsByDisplay(theTermValueSet, displayValue, theOracle);
 		} else {
-			if (theOracle) {
-				conceptViews = myTermValueSetConceptViewOracleDao.findByTermValueSetId(
-						offset, toIndex, theTermValueSet.getId());
-			} else if (myPartitionSettings.isDatabasePartitionMode()) {
-				conceptViews = myTermValueSetConceptViewPartitionedDao.findByTermValueSetId(
-						offset,
-						toIndex,
-						theTermValueSet.getId(),
-						theTermValueSet.getPartitionId().getPartitionId());
-			} else {
-				conceptViews =
-						myTermValueSetConceptViewDao.findByTermValueSetId(offset, toIndex, theTermValueSet.getId());
-			}
 			theAccumulator.consumeSkipCount(offset);
 			if (theAdd) {
 				theAccumulator.incrementOrDecrementTotalConcepts(
 						true, theTermValueSet.getTotalConcepts().intValue());
 			}
+			Integer count = theAccumulator.getCapacityRemaining();
+			if (count == null) {
+				accumulateEveryConceptOnePageAtATime(
+						theExpansionOptions, theAccumulator, theTermValueSet, offset, theAdd, theOracle);
+				return;
+			}
+			conceptViews = findConceptViewsByOrder(theTermValueSet, offset, offset + count, theOracle);
 		}
 
-		if (conceptViews.isEmpty()) {
+		accumulateConceptViews(
+				theExpansionOptions, theAccumulator, theTermValueSet, conceptViews, filterDisplayValue, theAdd);
+	}
+
+	private Collection<? extends ITermValueSetConceptView> findConceptViewsByOrder(
+			TermValueSet theTermValueSet, int theFromOrder, int theToOrder, boolean theOracle) {
+		if (theOracle) {
+			return myTermValueSetConceptViewOracleDao.findByTermValueSetId(
+					theFromOrder, theToOrder, theTermValueSet.getId());
+		} else if (myPartitionSettings.isDatabasePartitionMode()) {
+			return myTermValueSetConceptViewPartitionedDao.findByTermValueSetId(
+					theFromOrder,
+					theToOrder,
+					theTermValueSet.getId(),
+					theTermValueSet.getPartitionId().getPartitionId());
+		} else {
+			return myTermValueSetConceptViewDao.findByTermValueSetId(theFromOrder, theToOrder, theTermValueSet.getId());
+		}
+	}
+
+	private Collection<? extends ITermValueSetConceptView> findConceptViewsByDisplay(
+			TermValueSet theTermValueSet, String theDisplayValue, boolean theOracle) {
+		if (theOracle) {
+			return myTermValueSetConceptViewOracleDao.findByTermValueSetId(theTermValueSet.getId(), theDisplayValue);
+		} else if (myPartitionSettings.isDatabasePartitionMode()) {
+			return myTermValueSetConceptViewPartitionedDao.findByTermValueSetId(
+					theTermValueSet.getId(), theTermValueSet.getPartitionId().getPartitionId(), theDisplayValue);
+		} else {
+			return myTermValueSetConceptViewDao.findByTermValueSetId(theTermValueSet.getId(), theDisplayValue);
+		}
+	}
+
+	/**
+	 * Includes or excludes every concept of a pre-expanded ValueSet from {@code theFromOrder} on, for an accumulator
+	 * with no capacity limit (a pre-expansion). Reads them a page at a time and flushes and clears the persistence
+	 * context after each page, so entities the caller loaded are detached afterwards.
+	 */
+	private void accumulateEveryConceptOnePageAtATime(
+			ValueSetExpansionOptions theExpansionOptions,
+			IValueSetConceptAccumulator theAccumulator,
+			TermValueSet theTermValueSet,
+			int theFromOrder,
+			boolean theAdd,
+			boolean theOracle) {
+		int pageSize = SearchBuilder.getMaximumPageSize();
+		int totalConcepts = theTermValueSet.getTotalConcepts().intValue();
+		for (int pageStart = theFromOrder; pageStart < totalConcepts; pageStart += pageSize) {
+			Collection<? extends ITermValueSetConceptView> page =
+					findConceptViewsByOrder(theTermValueSet, pageStart, pageStart + pageSize, theOracle);
+			accumulateConceptViews(theExpansionOptions, theAccumulator, theTermValueSet, page, null, theAdd);
+			myEntityManager.flush();
+			myEntityManager.clear();
+		}
+	}
+
+	/**
+	 * Includes the concepts of {@code theConceptViews}, with their designations, in the accumulator, or excludes them
+	 * from it if {@code theAdd} is {@code false}. Stops including once the accumulator has no capacity left.
+	 *
+	 * @param theFilterDisplayValue the display filter the concept views were found with, or {@code null} if none. With
+	 *                              a filter, only the concepts whose display matches it are included or excluded, and
+	 *                              each included one is added to the accumulator's total; without one, the caller adds
+	 *                              the total.
+	 */
+	private void accumulateConceptViews(
+			ValueSetExpansionOptions theExpansionOptions,
+			IValueSetConceptAccumulator theAccumulator,
+			TermValueSet theTermValueSet,
+			Collection<? extends ITermValueSetConceptView> theConceptViews,
+			@Nullable String theFilterDisplayValue,
+			boolean theAdd) {
+		int conceptsExpanded = 0;
+		int designationsExpanded = 0;
+
+		if (theConceptViews.isEmpty()) {
 			logConceptsExpanded("No concepts to expand. ", theTermValueSet, conceptsExpanded);
 			return;
 		}
@@ -664,7 +710,7 @@ public class TermReadSvcImpl implements ITermReadSvc {
 		Map<Long, Long> pidToSourcePid = new HashMap<>();
 		Map<Long, String> pidToSourceDirectParentPids = new HashMap<>();
 
-		for (ITermValueSetConceptView conceptView : conceptViews) {
+		for (ITermValueSetConceptView conceptView : theConceptViews) {
 
 			String system = conceptView.getConceptSystemUrl();
 			String code = conceptView.getConceptCode();
@@ -672,7 +718,7 @@ public class TermReadSvcImpl implements ITermReadSvc {
 			String systemVersion = conceptView.getConceptSystemVersion();
 
 			// -- this is quick solution, may need to revisit
-			if (!applyFilter(display, filterDisplayValue)) {
+			if (!applyFilter(display, theFilterDisplayValue)) {
 				continue;
 			}
 
@@ -738,7 +784,7 @@ public class TermReadSvcImpl implements ITermReadSvc {
 						sourceConceptPid,
 						sourceConceptDirectParentPids,
 						systemVersion);
-				if (wasFilteredResult) {
+				if (theFilterDisplayValue != null) {
 					theAccumulator.incrementOrDecrementTotalConcepts(true, 1);
 				}
 			} else {

@@ -76,6 +76,11 @@ public interface IValueSetConceptAccumulator {
 	@Deprecated(since = "9.0.0", forRemoval = true)
 	void excludeConcept(String theSystem, String theCode);
 
+	/**
+	 * @return how many more concepts this accumulator accepts, or {@code null} for no limit. An accumulator that builds
+	 * an expansion to return, such as an {@code $expand} response, returns its remaining capacity. An accumulator that
+	 * stores a pre-expansion returns {@code null}: the pre-expansion must hold every concept of the ValueSet.
+	 */
 	@Nullable
 	default Integer getCapacityRemaining() {
 		return null;

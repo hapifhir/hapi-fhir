@@ -81,11 +81,7 @@ job depends on which resource changed:
 
   It does not wait for other large loads, such as a synchronous package install, a bulk `$import` or a script
   storing `CodeSystem`s. A job it queues during such a load can be reset by a later `CodeSystem` in the same load and
-  run again. The expansions are still correct, but the load runs more pre-expansion jobs than it needs. For a long load of
-  `CodeSystem`s used by many or large ValueSets, disable the pre-expansion task
-  (`JpaStorageSettings#setEnableTaskPreExpandValueSets(false)`, on every server of a cluster) for the duration of
-  the load. When it is enabled again, the scheduled pre-expansion queues a job for each `ValueSet` left
-  `NOT_EXPANDED`.
+  run again. The expansions are still correct, but the load runs more pre-expansion jobs than it needs.
 
 Whichever way it is queued, the job performs the same steps:
 
