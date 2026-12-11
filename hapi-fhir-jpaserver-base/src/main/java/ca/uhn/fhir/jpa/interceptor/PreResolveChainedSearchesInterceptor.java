@@ -58,6 +58,11 @@ import java.util.function.Supplier;
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
 import static org.hl7.fhir.r4.model.Patient.SP_IDENTIFIER;
 
+/**
+ * DESIGN NOTE: this interceptor repeats decisions of the query builder (which search parameter
+ * and index serve a chained parameter), so each such rule must be kept in step here. See #9003.
+ */
+
 /// This interceptor looks at searches which combine chained identifier parameters
 /// with at least one other parameter, e.g.:
 /// `Observation?status=final&subject.identifier=http://foo|123`
@@ -84,6 +89,8 @@ import static org.hl7.fhir.r4.model.Patient.SP_IDENTIFIER;
 /// When references may cross partitions, the lookup searches all partitions. Chains are not
 /// pre-resolved when contained resources are indexed, since a contained target has no ID to
 /// resolve to, or when the chain is served by an uplifted refchain, which needs no join.
+/// A parameter that is an active search parameter with a dotted code (e.g. `claimresponse.identifier`)
+/// is not pre-resolved either, since it is not a chain.
 ///
 /// @since 8.14.0
 @Interceptor
@@ -191,6 +198,12 @@ public class PreResolveChainedSearchesInterceptor {
 
 					if (isUpliftedRefchain(theSearchDetails.getResourceType(), paramName, firstParam.getChain())) {
 						// the chain is already searched on the source resource's own index, without a join
+						continue;
+					}
+
+					if (hasSearchParameterWithDottedCode(
+							theSearchDetails.getResourceType(), paramName, firstParam.getChain())) {
+						// the search uses that search parameter, not the chain
 						continue;
 					}
 
@@ -455,6 +468,18 @@ public class PreResolveChainedSearchesInterceptor {
 		RuntimeSearchParam param = mySearchParamRegistry.getActiveSearchParam(
 				theResourceType, theParamName, ISearchParamRegistry.SearchParamLookupContextEnum.SEARCH);
 		return param != null && param.hasUpliftRefchain(theChain);
+	}
+
+	/**
+	 * Whether an active search parameter has the full dotted code of the parameter and its chain, e.g.
+	 * {@literal claimresponse.identifier}.
+	 */
+	private boolean hasSearchParameterWithDottedCode(String theResourceType, String theParamName, String theChain) {
+		return mySearchParamRegistry.getActiveSearchParam(
+						theResourceType,
+						theParamName + "." + theChain,
+						ISearchParamRegistry.SearchParamLookupContextEnum.SEARCH)
+				!= null;
 	}
 
 	/**

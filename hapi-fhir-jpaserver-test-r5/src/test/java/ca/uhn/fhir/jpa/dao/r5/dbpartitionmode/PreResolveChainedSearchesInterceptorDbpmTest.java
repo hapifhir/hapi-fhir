@@ -13,9 +13,14 @@ import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.param.ReferenceParam;
 import ca.uhn.fhir.util.BundleBuilder;
 import jakarta.annotation.Nullable;
+import ca.uhn.fhir.rest.api.server.IBundleProvider;
 import org.hl7.fhir.instance.model.api.IIdType;
+import org.hl7.fhir.r5.model.Bundle;
+import org.hl7.fhir.r5.model.ClaimResponse;
+import org.hl7.fhir.r5.model.Enumerations;
 import org.hl7.fhir.r5.model.PractitionerRole;
 import org.hl7.fhir.r5.model.Reference;
+import org.hl7.fhir.r5.model.SearchParameter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -164,6 +169,65 @@ public class PreResolveChainedSearchesInterceptorDbpmTest extends BaseDbpmResour
 		} finally {
 			dao.setTransactionService(myHapiTransactionService);
 		}
+	}
+
+	/**
+	 * A Bundle can have a token search parameter whose code has a dot (`claimresponse.identifier`) next to a
+	 * reference search parameter with the code before the dot (`claimresponse`). A search that uses the dotted code
+	 * alone must use the token search parameter and not pre-resolve a chain.
+	 */
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void testSearch_withDottedTokenParamCodeAlone_findsBundle(boolean theRegisterInterceptor) {
+		// Arrange
+		myPartitionSelectorInterceptor.setNextPartitionId(PARTITION_1);
+		createSearchParam_Bundle(
+			"claimresponse",
+			Enumerations.SearchParamType.REFERENCE,
+			"Bundle.entry.select(resource as ClaimResponse)",
+			"ClaimResponse");
+		createSearchParam_Bundle(
+			"claimresponse.identifier",
+			Enumerations.SearchParamType.TOKEN,
+			"Bundle.entry.select(resource as ClaimResponse).identifier",
+			null);
+		if (theRegisterInterceptor) {
+			registerInterceptor(mySvc);
+		}
+		final ClaimResponse claimResponse = new ClaimResponse();
+		claimResponse.setId("CR0");
+		claimResponse.addIdentifier().setSystem("http://trace").setValue("0");
+		final BundleBuilder bundleBuilder = new BundleBuilder(myFhirContext);
+		bundleBuilder.setType("collection");
+		bundleBuilder.addCollectionEntry(claimResponse);
+		final Bundle bundle = bundleBuilder.getBundleTyped();
+		bundle.setId("B0");
+		myBundleDao.update(bundle, mySrd);
+
+		// Act
+		final SearchParameterMap map = SearchParameterMap.newSynchronous();
+		map.add("claimresponse", new ReferenceParam("identifier", "http://trace|0"));
+		final IBundleProvider result = myBundleDao.search(map, mySrd);
+
+		// Assert
+		assertThat(toUnqualifiedVersionlessIdValues(result)).containsExactly("Bundle/B0");
+	}
+
+	private void createSearchParam_Bundle(
+		String theCode, Enumerations.SearchParamType theType, String theExpression, String theTarget) {
+		final SearchParameter searchParameter = new SearchParameter();
+		searchParameter.setId("Bundle-" + theCode.replace('.', '-'));
+		searchParameter.setCode(theCode);
+		searchParameter.setName(theCode);
+		searchParameter.setUrl("http://example.org/SearchParameter/Bundle-" + theCode);
+		searchParameter.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		searchParameter.setType(theType);
+		searchParameter.setExpression(theExpression);
+		searchParameter.addBase(Enumerations.VersionIndependentResourceTypesAll.BUNDLE);
+		if (theTarget != null) {
+			searchParameter.addTarget(Enumerations.VersionIndependentResourceTypesAll.fromCode(theTarget));
+		}
+		createOrUpdateSearchParameter(searchParameter);
 	}
 
 	/**
