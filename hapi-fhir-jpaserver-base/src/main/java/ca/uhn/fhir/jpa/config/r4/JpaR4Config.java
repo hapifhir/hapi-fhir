@@ -24,6 +24,7 @@ import ca.uhn.fhir.batch2.util.Batch2TaskHelper;
 import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.context.support.IValidationSupport;
 import ca.uhn.fhir.interceptor.api.IInterceptorBroadcaster;
+import ca.uhn.fhir.interceptor.api.IInterceptorService;
 import ca.uhn.fhir.jpa.api.IDaoRegistry;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
@@ -51,6 +52,8 @@ import ca.uhn.fhir.jpa.searchparam.extractor.ISearchParamExtractor;
 import ca.uhn.fhir.jpa.term.TermVersionAdapterSvcR4;
 import ca.uhn.fhir.jpa.term.api.ITermVersionAdapterSvc;
 import ca.uhn.fhir.merge.ExtensionBasedLinkService;
+import ca.uhn.fhir.merge.MergeProvenanceGroupWriteInterceptor;
+import ca.uhn.fhir.merge.MergeProvenanceGroupWriteInterceptorLoader;
 import ca.uhn.fhir.merge.MergeProvenanceSvc;
 import ca.uhn.fhir.merge.MergeResourceHelper;
 import ca.uhn.fhir.merge.PatientNativeLinkService;
@@ -195,18 +198,35 @@ public class JpaR4Config {
 	}
 
 	@Bean
+	public MergeProvenanceGroupWriteInterceptor mergeProvenanceGroupWriteInterceptor(FhirContext theFhirContext) {
+		return new MergeProvenanceGroupWriteInterceptor(theFhirContext);
+	}
+
+	@Bean
+	public MergeProvenanceGroupWriteInterceptorLoader mergeProvenanceGroupWriteInterceptorLoader(
+			IInterceptorService theInterceptorService,
+			MergeProvenanceGroupWriteInterceptor theMergeProvenanceGroupWriteInterceptor) {
+		return new MergeProvenanceGroupWriteInterceptorLoader(
+				theInterceptorService, theMergeProvenanceGroupWriteInterceptor);
+	}
+
+	@Bean
 	public ResourceUndoMergeService resourceUndoMergeService(
 			DaoRegistry theDaoRegistry,
 			MergeProvenanceSvc theMergeProvenanceSvc,
 			PreviousResourceVersionRestorer theResourceVersionRestorer,
 			MergeValidationService theMergeValidationService,
-			IHapiTransactionService theHapiTransactionService) {
+			IHapiTransactionService theHapiTransactionService,
+			IRequestPartitionHelperSvc theRequestPartitionHelperSvc,
+			PartitionSettings thePartitionSettings) {
 		return new ResourceUndoMergeService(
 				theDaoRegistry,
 				theMergeProvenanceSvc,
 				theResourceVersionRestorer,
 				theMergeValidationService,
-				theHapiTransactionService);
+				theHapiTransactionService,
+				theRequestPartitionHelperSvc,
+				thePartitionSettings);
 	}
 
 	@Bean
