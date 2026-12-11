@@ -382,10 +382,9 @@ public class AuthorizationInterceptorMultitenantJpaR4Test extends BaseMultitenan
 
 			// execute & verify
 			assertThatThrownBy(this::callUndoMergeAsCaller)
-				.isInstanceOf(ForbiddenOperationException.class)
-				.message()
-				.as("the response must not reveal anything about the other tenant's Observation")
-				.doesNotContain(victimObservationId.getIdPart());
+				.isInstanceOfSatisfying(ForbiddenOperationException.class, e -> assertThat(e.getResponseBody())
+					.as("the response must not reveal anything about the other tenant's Observation")
+					.doesNotContain(victimObservationId.getIdPart()));
 		}
 
 		@Test
@@ -398,10 +397,9 @@ public class AuthorizationInterceptorMultitenantJpaR4Test extends BaseMultitenan
 			// execute & verify
 			// answering differently for an unknown partition would let the caller enumerate partition IDs
 			assertThatThrownBy(this::callUndoMergeAsCaller)
-				.isInstanceOf(ForbiddenOperationException.class)
-				.message()
-				// as a whole number, so resource IDs such as 1077 don't match
-				.doesNotContainPattern("\\b" + UNKNOWN_PARTITION_ID + "\\b");
+				.isInstanceOfSatisfying(ForbiddenOperationException.class, e -> assertThat(e.getResponseBody())
+					// as a whole number, so resource IDs such as 1077 don't match
+					.doesNotContainPattern("\\b" + UNKNOWN_PARTITION_ID + "\\b"));
 		}
 
 		@Test
