@@ -1,0 +1,6 @@
+---
+type: fix
+issue: XXXX
+title: "Previously, the pre-expansion of a `ValueSet` that includes an already pre-expanded `ValueSet` kept only the
+  maximum expansion size (1000 codes by default) of its codes, and validation rejected the rest. It now keeps all of
+  them. To repair a `ValueSet` pre-expanded before the upgrade, call `$invalidate-expansion` on it."
