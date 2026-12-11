@@ -266,7 +266,7 @@ public class PreviousResourceVersionRestorer {
 	private Optional<IBaseResource> findResourceThatRestoringWouldDelete(
 			Reference theReference, RequestPartitionId thePartition) {
 		IIdType referenceId = new IdDt(theReference.getReference());
-		if (!referenceId.hasVersionIdPart() || !"1".equals(referenceId.getVersionIdPart())) {
+		if (!referenceId.hasVersionIdPart() || referenceId.getVersionIdPartAsLong() != 1) {
 			return Optional.empty();
 		}
 		IFhirResourceDao<IBaseResource> dao = myDaoRegistry.getResourceDao(referenceId.getResourceType());
@@ -276,7 +276,7 @@ public class PreviousResourceVersionRestorer {
 		} catch (ResourceNotFoundException | ResourceGoneException e) {
 			return Optional.empty();
 		}
-		if (!"1".equals(currentResource.getIdElement().getVersionIdPart())) {
+		if (currentResource.getIdElement().getVersionIdPartAsLong() != 1) {
 			return Optional.empty();
 		}
 		return Optional.of(currentResource);

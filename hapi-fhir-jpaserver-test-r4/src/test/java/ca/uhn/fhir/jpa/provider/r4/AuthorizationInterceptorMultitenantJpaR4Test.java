@@ -482,6 +482,22 @@ public class AuthorizationInterceptorMultitenantJpaR4Test extends BaseMultitenan
 		}
 
 		@Test
+		void forgedProvenanceWithALeadingZeroVersion_doesNotDeleteWithoutADeleteGrant() {
+			// setup
+			IIdType ownObservationId = createObservationInTenant(TENANT_A);
+			confineCallerToTenantA(rulesForTenantAWithoutDeleteGrant());
+			// the restore reads "01" as version 1, so the delete check must too
+			storeForgedProvenancesWrittenBeforeTheFix(
+				TENANT_A_ID, ownObservationId.toUnqualifiedVersionless().getValue() + "/_history/01");
+
+			// execute & verify
+			assertThatThrownBy(this::callUndoMergeAsCaller).isInstanceOf(ForbiddenOperationException.class);
+			assertThat(observationExistsInPartition(ownObservationId, TENANT_A_ID))
+				.as("the undo must not delete a resource the caller cannot delete directly")
+				.isTrue();
+		}
+
+		@Test
 		void groupedProvenanceInOwnPartition_deletesWithADeleteGrant() {
 			// setup
 			IIdType ownObservationId = createObservationInTenant(TENANT_A);
