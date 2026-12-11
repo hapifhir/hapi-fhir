@@ -79,6 +79,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -406,23 +407,30 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 								+ "] Version[" + theStagingVersionId + "] is not a staging version");
 					}
 
-					// A CodeSystem was stored while the job ran and reset this staging version, so delete it and keep
-					// the active version
-					if (stagingValueSet.getExpansionStatus()
-							!= TermValueSetPreExpansionStatusEnum.EXPANSION_IN_PROGRESS) {
-						ourLog.info(
-								"Not activating staging version {} of ValueSet[url={}] because a CodeSystem it uses was stored while it was being expanded",
-								theStagingVersionId,
-								theValueSetUrl);
-						return theStagingVersionId;
-					}
-
 					String intendedVersion = stagingValueSet.getIntendedVersionId();
 					if (intendedVersion.equals(INTENDED_VERSION_ID_NULL)) {
 						intendedVersion = null;
 					}
 
-					TermValueSet currentValueSet = fetchTermValueSet(theValueSetUrl, intendedVersion);
+					// Locked after the staging version, as everywhere else; empty if deleted or replaced meanwhile
+					Optional<TermValueSet> currentValueSetOpt =
+							fetchAndLockTermValueSetOpt(theValueSetUrl, intendedVersion);
+
+					// A CodeSystem stored while the job ran reset either row, or another pre-expansion ended first:
+					// keep the active version
+					if (stagingValueSet.getExpansionStatus() != TermValueSetPreExpansionStatusEnum.EXPANSION_IN_PROGRESS
+							|| currentValueSetOpt.isEmpty()
+							|| currentValueSetOpt.get().getExpansionStatus()
+									!= TermValueSetPreExpansionStatusEnum.EXPANSION_IN_PROGRESS) {
+						ourLog.info(
+								"Not activating staging version {} of ValueSet[url={}]: a CodeSystem it uses was stored, or "
+										+ "another pre-expansion ended, while it was being expanded",
+								theStagingVersionId,
+								theValueSetUrl);
+						return theStagingVersionId;
+					}
+					TermValueSet currentValueSet = currentValueSetOpt.get();
+
 					String temporaryVersion = currentValueSet.getVersion() + "_" + UUID.randomUUID();
 					currentValueSet.setVersion(temporaryVersion);
 					myTermValueSetDao.saveAndFlush(currentValueSet);
@@ -807,10 +815,10 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 	@Override
 	public int invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(@Nonnull String theCodeSystemUrl) {
 		return myTxService.withSystemRequestOnDefaultPartition().execute(() -> {
-			List<TermValueSetPreExpansionStatusEnum> statuses = List.of(
-					TermValueSetPreExpansionStatusEnum.EXPANDED,
-					TermValueSetPreExpansionStatusEnum.EXPANSION_IN_PROGRESS,
-					TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND);
+			// All but NOT_ACTIVE, which is never pre-expanded. NOT_EXPANDED ones are only locked, so that a
+			// pre-expansion starting on one waits for this commit and reads the new concepts.
+			Set<TermValueSetPreExpansionStatusEnum> statuses =
+					EnumSet.complementOf(EnumSet.of(TermValueSetPreExpansionStatusEnum.NOT_ACTIVE));
 			long referenceHashUri = calculateReferenceHashUri(theCodeSystemUrl);
 			List<TermValueSet> affectedValueSets =
 					new ArrayList<>(myTermValueSetDao.findByExpansionStatusInAndUsingCodeSystem(
@@ -832,6 +840,9 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 				}
 
 				TermValueSet termValueSet = lockedValueSet.get();
+				if (termValueSet.getExpansionStatus() == TermValueSetPreExpansionStatusEnum.NOT_EXPANDED) {
+					continue;
+				}
 				ourLog.info(
 						"Invalidating pre-calculated expansion of ValueSet {} due to update of CodeSystem {}",
 						termValueSet.getUrl(),
@@ -842,7 +853,9 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 				invalidated++;
 			}
 
-			afterValueSetExpansionStatusChange();
+			if (invalidated > 0) {
+				afterValueSetExpansionStatusChange();
+			}
 
 			return invalidated;
 		});
@@ -905,6 +918,21 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 		TermValueSetPreExpansionStatusEnum status = valueSet.getExpansionStatus();
 		if (status == TermValueSetPreExpansionStatusEnum.EXPANDED
 				|| status == TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND) {
+			return false;
+		}
+
+		// A CodeSystem stored while the job ran reset either row: leave it NOT_EXPANDED for the scheduled pre-expansion
+		if (status == TermValueSetPreExpansionStatusEnum.NOT_EXPANDED
+				|| stagingValueSet.get().getExpansionStatus()
+						!= TermValueSetPreExpansionStatusEnum.EXPANSION_IN_PROGRESS) {
+			valueSet.setExpansionStatus(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED);
+			ourLog.atInfo()
+					.setMessage(
+							"Pre-expansion of ValueSet[url={}, version={}] failed after a CodeSystem it uses was stored and reset it, "
+									+ "leaving it NOT_EXPANDED instead of marking it as failed")
+					.addArgument(theUrl)
+					.addArgument(theVersion)
+					.log();
 			return false;
 		}
 
