@@ -865,6 +865,71 @@ public class PatientIdModePatientMergeR4Test extends BaseResourceProviderR4Test 
 	}
 
 	@Nested
+	class MergeOfPreviousMergeTarget {
+
+		// Merges PatientSrc→PatientTgt, then PatientTgt→PatientNext. The first merge's Provenances reference
+		// PatientTgt, so the second merge finds them among PatientTgt's referrers; it must still succeed.
+		@Test
+		void testMerge_targetOfEarlierMergeMergedIntoAnotherPatient_succeeds() {
+			// Setup
+			MergeTestParameters firstMergeParams = new MergeTestParameters()
+				.sourceResource(new Reference(myPatientIdSrc))
+				.targetResource(new Reference(myPatientIdTgt))
+				.deleteSource(true);
+			callMerge(firstMergeParams);
+
+			IIdType nextPatientId = createPatient("Patient/next", List.of(createTestIdentifier("patient-next")))
+				.getIdElement()
+				.toUnqualifiedVersionless();
+			assertInDifferentPartitions(myPatientIdTgt, nextPatientId);
+
+			// Execute
+			MergeTestParameters secondMergeParams = new MergeTestParameters()
+				.sourceResource(new Reference(myPatientIdTgt))
+				.targetResource(new Reference(nextPatientId))
+				.deleteSource(true);
+			Parameters result = callMerge(secondMergeParams);
+
+			// Verify
+			myMergeHelper.validateSyncMergeOutcome(result, secondMergeParams.asParametersResource(), nextPatientId);
+			assertResourceDeleted(myPatientIdTgt);
+		}
+
+		// Obs(subject=PatientSrc). Merges PatientSrc→PatientTgt, which moves Obs into PatientTgt's partition, then
+		// PatientTgt→PatientNext, which moves it again. The first merge's Provenances reference the moved Obs, so the
+		// second merge finds them among the moved Obs's referrers; it must still succeed.
+		@Test
+		void testMerge_targetOfEarlierMergeWithMovedObservationMergedIntoAnotherPatient_succeeds() {
+			// Setup
+			createObservation(myPatientIdSrc, null, null, "obs-src");
+			MergeTestParameters firstMergeParams = new MergeTestParameters()
+				.sourceResource(new Reference(myPatientIdSrc))
+				.targetResource(new Reference(myPatientIdTgt))
+				.deleteSource(true);
+			callMerge(firstMergeParams);
+
+			IIdType nextPatientId = createPatient("Patient/next", List.of(createTestIdentifier("patient-next")))
+				.getIdElement()
+				.toUnqualifiedVersionless();
+			assertInDifferentPartitions(myPatientIdTgt, nextPatientId);
+
+			// Execute
+			MergeTestParameters secondMergeParams = new MergeTestParameters()
+				.sourceResource(new Reference(myPatientIdTgt))
+				.targetResource(new Reference(nextPatientId))
+				.deleteSource(true);
+			Parameters result = callMerge(secondMergeParams);
+
+			// Verify
+			myMergeHelper.validateSyncMergeOutcome(result, secondMergeParams.asParametersResource(), nextPatientId);
+			List<Observation> observationsOfNextPatient = searchBySubject(Observation.class, nextPatientId.getValue());
+			assertThat(observationsOfNextPatient).hasSize(1);
+			assertInSamePartition(
+				observationsOfNextPatient.get(0).getIdElement().toUnqualifiedVersionless(), nextPatientId);
+		}
+	}
+
+	@Nested
 	class ErrorCases {
 
 		// Source patient has 3 Observations but resource-limit is set to 2.

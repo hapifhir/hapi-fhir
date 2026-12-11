@@ -34,7 +34,9 @@ import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.server.exceptions.PreconditionFailedException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceGoneException;
 import ca.uhn.fhir.util.BundleBuilder;
+import ca.uhn.fhir.util.ExtensionUtil;
 import ca.uhn.fhir.util.FhirTerser;
+import ca.uhn.fhir.util.HapiExtensions;
 import ca.uhn.fhir.util.ResourceReferenceInfo;
 import org.hl7.fhir.instance.model.api.IBaseBundle;
 import org.hl7.fhir.instance.model.api.IBaseResource;
@@ -265,6 +267,11 @@ public class PartitionAwareReplaceReferencesSvc {
 		return result;
 	}
 
+	private boolean isGroupedMergeProvenance(IBaseResource theResource) {
+		return "Provenance".equals(myFhirContext.getResourceType(theResource))
+				&& ExtensionUtil.hasExtension(theResource, HapiExtensions.EXT_PROVENANCE_GROUP);
+	}
+
 	private List<IBaseResource> loadResources(List<JpaPid> theIds, RequestDetails theRequestDetails) {
 		List<IBaseResource> result = new ArrayList<>();
 		for (JpaPid referencingId : theIds) {
@@ -278,6 +285,10 @@ public class PartitionAwareReplaceReferencesSvc {
 						.withRequest(theRequestDetails)
 						.withRequestPartitionId(RequestPartitionId.fromPartitionId(referencingId.getPartitionId()))
 						.execute(() -> dao.read(id.toVersionless(), theRequestDetails));
+				if (isGroupedMergeProvenance(resource)) {
+					// it records an earlier merge, so this merge must leave it as it is
+					continue;
+				}
 				result.add(resource);
 			} catch (ResourceGoneException e) {
 				ourLog.warn("Skipping deleted resource: {}", id.getValue());
