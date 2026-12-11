@@ -1,0 +1,7 @@
+---
+type: change
+issue: 8997
+title: "The method `IResourceLoader.load(Class, IIdType)`, which looks for the resource in every partition, has been
+  deprecated since 9.2.0 and will be removed in a future release. Callers use
+  `IResourceLoader.load(Class, IIdType, RequestPartitionId)` instead and name the partition(s) to look in.
+  Implementations of `IResourceLoader` must implement the new method."
