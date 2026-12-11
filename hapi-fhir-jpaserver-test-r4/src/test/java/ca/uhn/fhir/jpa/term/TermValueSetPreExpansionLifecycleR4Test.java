@@ -27,6 +27,7 @@ import ca.uhn.fhir.batch2.model.StatusEnum;
 import ca.uhn.fhir.batch2.model.WorkChunk;
 import ca.uhn.fhir.batch2.model.WorkChunkStatusEnum;
 import ca.uhn.fhir.context.support.IValidationSupport;
+import ca.uhn.fhir.context.support.ValueSetExpansionOptions;
 import ca.uhn.fhir.interceptor.api.Hook;
 import ca.uhn.fhir.interceptor.api.IBaseInterceptorBroadcaster.IInterceptorFilterHook;
 import ca.uhn.fhir.interceptor.api.Pointcut;
@@ -43,6 +44,7 @@ import ca.uhn.fhir.jpa.entity.TermValueSet;
 import ca.uhn.fhir.jpa.entity.TermValueSetConcept;
 import ca.uhn.fhir.jpa.entity.TermValueSetPreExpansionStatusEnum;
 import ca.uhn.fhir.jpa.model.entity.ResourceTable;
+import ca.uhn.fhir.jpa.search.builder.SearchBuilder;
 import ca.uhn.fhir.jpa.term.api.ITermDeferredStorageSvc;
 import ca.uhn.fhir.jpa.test.Batch2JobHelper;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
@@ -2048,6 +2050,11 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 			myStorageSettings.setMaximumExpansionSize(MAXIMUM_EXPANSION_SIZE);
 		}
 
+		@AfterEach
+		void resetThePageSize() {
+			SearchBuilder.setMaxPageSizeForTest(null);
+		}
+
 		@Test
 		void preExpansion_includedValueSetPreExpanded_storesEveryCodeOfTheIncludedValueSet() {
 			myStorageSettings.setPreExpandValueSets(true);
@@ -2063,6 +2070,29 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 				.isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED);
 			assertThat(preExpandedCodes(INCLUDING_VS_URL)).containsExactlyInAnyOrderElementsOf(includedCodes());
 			assertThat(validateCode(INCLUDING_VS_URL, lastIncludedCode()).isOk()).isTrue();
+			assertExpandPagesThroughEveryIncludedCode();
+		}
+
+		@Test
+		void preExpansion_includedValueSetPreExpanded_readsTheIncludedValueSetOnePageAtATime() {
+			myStorageSettings.setPreExpandValueSets(true);
+			SearchBuilder.setMaxPageSizeForTest(50);
+			List<String> codes = codes(120);
+			givenCodeSystemAndValueSetIncluding(codes);
+			myBatch2JobHelper.awaitAllJobsOfJobDefinitionIdToComplete(JOB_ID_PRE_EXPAND_VALUESET);
+
+			myCaptureQueriesListener.clear();
+			myValueSetDao.create(newValueSetIncluding(VS_URL), newSrd());
+			myBatch2JobHelper.awaitAllJobsOfJobDefinitionIdToComplete(JOB_ID_PRE_EXPAND_VALUESET);
+
+			assertThat(myCaptureQueriesListener.getSelectQueries())
+				.extracting(query -> query.getSql(true, false).toLowerCase())
+				.filteredOn(sql -> sql.contains("trm_valueset_c_designation") && sql.contains("concept_valueset_order>="))
+				.as("120 codes read in pages of 50")
+				.hasSize(3);
+			assertThat(findTermValueSet(INCLUDING_VS_URL).getExpansionStatus())
+				.isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED);
+			assertThat(preExpandedCodes(INCLUDING_VS_URL)).containsExactlyInAnyOrderElementsOf(codes);
 		}
 
 		@Test
@@ -2081,14 +2111,33 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 				.isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED);
 			assertThat(preExpandedCodes(INCLUDING_VS_URL)).containsExactlyInAnyOrderElementsOf(includedCodes());
 			assertThat(validateCode(INCLUDING_VS_URL, lastIncludedCode()).isOk()).isTrue();
+			assertExpandPagesThroughEveryIncludedCode();
+		}
+
+		/**
+		 * A request still expands at most the maximum, so the codes past it are read as a second page.
+		 */
+		private void assertExpandPagesThroughEveryIncludedCode() {
+			ValueSetExpansionOptions secondPage = new ValueSetExpansionOptions()
+				.setOffset(MAXIMUM_EXPANSION_SIZE)
+				.setCount(MAXIMUM_EXPANSION_SIZE);
+			ValueSet expansion = myTermSvc.expandValueSet(secondPage, INCLUDING_VS_URL);
+			assertThat(expansion.getExpansion().getTotal()).isEqualTo(INCLUDED_CODE_COUNT);
+			assertThat(expansion.getExpansion().getContains())
+				.extracting(ValueSet.ValueSetExpansionContainsComponent::getCode)
+				.containsExactlyInAnyOrderElementsOf(includedCodes().subList(MAXIMUM_EXPANSION_SIZE, INCLUDED_CODE_COUNT));
 		}
 
 		private void givenCodeSystemAndValueSetIncludingAllOfIt() {
+			givenCodeSystemAndValueSetIncluding(includedCodes());
+		}
+
+		private void givenCodeSystemAndValueSetIncluding(List<String> theCodes) {
 			CodeSystem cs = new CodeSystem();
 			cs.setUrl(CS_URL);
 			cs.setContent(CodeSystem.CodeSystemContentMode.COMPLETE);
 			cs.setStatus(Enumerations.PublicationStatus.ACTIVE);
-			includedCodes().forEach(code -> cs.addConcept().setCode(code));
+			theCodes.forEach(code -> cs.addConcept().setCode(code));
 			myCodeSystemDao.create(cs, newSrd());
 			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), newSrd());
 		}
@@ -2102,7 +2151,11 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 		}
 
 		private List<String> includedCodes() {
-			return IntStream.rangeClosed(1, INCLUDED_CODE_COUNT).mapToObj(i -> "code-" + i).toList();
+			return codes(INCLUDED_CODE_COUNT);
+		}
+
+		private List<String> codes(int theCount) {
+			return IntStream.rangeClosed(1, theCount).mapToObj(i -> "code-" + i).toList();
 		}
 
 		private String lastIncludedCode() {

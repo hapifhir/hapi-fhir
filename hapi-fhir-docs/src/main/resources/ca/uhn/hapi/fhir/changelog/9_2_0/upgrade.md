@@ -76,6 +76,13 @@ again:
    the next. Invalidating them all at once slows other background jobs, and code validation against these ValueSets,
    until every pre-expansion has finished.
 
+## Expansions Missing Codes of an Included ValueSet
+
+In earlier releases, a `ValueSet` whose `compose.include.valueSet` names a ValueSet holding more codes than the
+maximum expansion size (`JpaStorageSettings#setMaximumExpansionSize`, 1000 by default) kept only that many of its
+codes if it was pre-expanded after the ValueSet it includes. Invoke `$invalidate-expansion` on these ValueSets, a few at
+a time as described above.
+
 ## Scheduled Pre-Expansion of `NOT_EXPANDED` ValueSets
 
 A new scheduled task queues a pre-expansion job for each `NOT_EXPANDED` ValueSet that has none, while fewer than
