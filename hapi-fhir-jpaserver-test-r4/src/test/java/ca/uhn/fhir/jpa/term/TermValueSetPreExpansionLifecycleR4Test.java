@@ -2035,13 +2035,15 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 	 * A ValueSet that includes another ValueSet holding more codes than
 	 * {@link JpaStorageSettings#getMaximumExpansionSize()}. The maximum limits what a request may expand,
 	 * not what a pre-expansion stores, so the pre-expansion of the including ValueSet holds every code of
-	 * the included one, whether that one is pre-expanded already or not.
+	 * the included one, whether that one is pre-expanded already or not. Likewise, a ValueSet that excludes
+	 * such a ValueSet is pre-expanded without any of its codes.
 	 */
 	@Nested
 	// Created by Claude Opus 5.5
-	class WhenAValueSetIncludesAValueSetLargerThanTheMaximumExpansionSize {
+	class WhenAValueSetIncludesOrExcludesAValueSetLargerThanTheMaximumExpansionSize {
 
 		private static final String INCLUDING_VS_URL = "http://example.com/including_value_set";
+		private static final String OTHER_CS_URL = "http://example.com/other_code_system";
 		private static final int MAXIMUM_EXPANSION_SIZE = 10;
 		private static final int INCLUDED_CODE_COUNT = MAXIMUM_EXPANSION_SIZE + 5;
 
@@ -2114,6 +2116,31 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 			assertExpandPagesThroughEveryIncludedCode();
 		}
 
+		@Test
+		void preExpansion_excludedValueSetPreExpanded_storesNoCodeOfTheExcludedValueSet() {
+			myStorageSettings.setPreExpandValueSets(true);
+			givenCodeSystemAndValueSetIncludingAllOfIt();
+			List<String> otherCodes = List.of("other-1", "other-2");
+			givenOtherCodeSystem(otherCodes);
+			myBatch2JobHelper.awaitAllJobsOfJobDefinitionIdToComplete(JOB_ID_PRE_EXPAND_VALUESET);
+			assertThat(findTermValueSet(VS_URL).getExpansionStatus())
+				.isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED);
+
+			ValueSet vs = new ValueSet();
+			vs.setUrl(INCLUDING_VS_URL);
+			vs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+			vs.getCompose().addInclude().setSystem(CS_URL);
+			vs.getCompose().addInclude().setSystem(OTHER_CS_URL);
+			vs.getCompose().addExclude().addValueSet(VS_URL);
+			myValueSetDao.create(vs, newSrd());
+			myBatch2JobHelper.awaitAllJobsOfJobDefinitionIdToComplete(JOB_ID_PRE_EXPAND_VALUESET);
+
+			assertThat(findTermValueSet(INCLUDING_VS_URL).getExpansionStatus())
+				.isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED);
+			assertThat(preExpandedCodes(INCLUDING_VS_URL)).containsExactlyInAnyOrderElementsOf(otherCodes);
+			assertThat(validateCode(INCLUDING_VS_URL, lastIncludedCode()).isOk()).isFalse();
+		}
+
 		/**
 		 * A request still expands at most the maximum, so the codes past it are read as a second page.
 		 */
@@ -2140,6 +2167,15 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 			theCodes.forEach(code -> cs.addConcept().setCode(code));
 			myCodeSystemDao.create(cs, newSrd());
 			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), newSrd());
+		}
+
+		private void givenOtherCodeSystem(List<String> theCodes) {
+			CodeSystem cs = new CodeSystem();
+			cs.setUrl(OTHER_CS_URL);
+			cs.setContent(CodeSystem.CodeSystemContentMode.COMPLETE);
+			cs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+			theCodes.forEach(code -> cs.addConcept().setCode(code));
+			myCodeSystemDao.create(cs, newSrd());
 		}
 
 		private ValueSet newValueSetIncluding(String theIncludedValueSetUrl) {

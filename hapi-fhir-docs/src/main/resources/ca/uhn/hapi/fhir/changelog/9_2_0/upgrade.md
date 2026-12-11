@@ -63,6 +63,7 @@ states:
 | `EXPANSION_IN_PROGRESS` | Its pre-expansion job failed or was cancelled before the upgrade, or started before the upgrade and failed or was cancelled after it | Follow [ValueSets left at EXPANSION_IN_PROGRESS](/hapi-fhir/docs/server_jpa/valueset_expansion.html#valuesets-left-at-expansion-in-progress) |
 | `EXPANDED`, but missing codes from a CodeSystem | A CodeSystem was created, updated or uploaded on 8.12.0 or later while the ValueSet was being pre-expanded | Re-expand every `EXPANDED` ValueSet (steps below) |
 | `EXPANDED`, but missing codes from an included ValueSet | It includes another ValueSet (`compose.include.valueSet`) with more codes than the maximum expansion size (`JpaStorageSettings#setMaximumExpansionSize`, 1000 by default), and was pre-expanded after that ValueSet | Re-expand it (steps below). Re-expanding every `EXPANDED` ValueSet also fixes it |
+| `EXPANDED`, but holding codes from an excluded ValueSet | It excludes another ValueSet (`compose.exclude.valueSet`) with more codes than the maximum expansion size, and was pre-expanded after that ValueSet | Re-expand it (steps below). Re-expanding every `EXPANDED` ValueSet also fixes it |
 | `NOT_EXPANDED` | Its pre-expansion was reset, for example by a CodeSystem change since 8.12.0 | Nothing: the [scheduled pre-expansion](/hapi-fhir/docs/server_jpa/valueset_expansion.html#scheduled-pre-expansion) pre-expands it |
 
 From this release, a pre-expansion job that fails or is cancelled sets the ValueSet to `FAILED_TO_EXPAND` and removes
