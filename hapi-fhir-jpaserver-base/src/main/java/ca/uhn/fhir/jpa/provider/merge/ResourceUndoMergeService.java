@@ -79,7 +79,8 @@ import static java.util.stream.Collectors.joining;
  * ($hapi.fhir.undo-merge on any resource type with 'identifier' element) operations.
  *
  * When the merge changed resources in more than one partition, it first checks that the caller may use each of
- * those partitions, and refuses the whole undo before anything is restored if not.
+ * those partitions and may delete each resource the undo deletes, and refuses the whole undo before anything is
+ * restored if not.
  *
  * Current limitations:
  * - It fails if any resources to be restored have been subsequently changed since the merge operation was performed.
@@ -273,6 +274,10 @@ public class ResourceUndoMergeService {
 		// first also means a refusal never leaves the undo half done.
 		validateCallerMayRestoreInPartitions(orderedRestores, theRequestDetails);
 		orderedRestores.forEach(restore -> myResourceVersionRestorer.validateReferencesToRestore(restore.dataRefs()));
+		// The restore deletes as a system request, which no authorization interceptor sees. So ask the caller's own
+		// interceptors, before anything is restored, whether the caller may delete each resource the undo deletes.
+		orderedRestores.forEach(restore -> myResourceVersionRestorer.validateCallerMayDeleteResourcesToRestore(
+				restore.dataRefs(), restore.partition(), theRequestDetails));
 		List<ProvenanceRestoreInfo> completedRestores = new ArrayList<>();
 
 		try {

@@ -467,6 +467,37 @@ public class AuthorizationInterceptorMultitenantJpaR4Test extends BaseMultitenan
 		}
 
 		@Test
+		void forgedProvenanceWrittenBeforeTheFixInOwnPartition_doesNotDeleteWithoutADeleteGrant() {
+			// setup
+			IIdType ownObservationId = createObservationInTenant(TENANT_A);
+			confineCallerToTenantA(rulesForTenantAWithoutDeleteGrant());
+			// a plain local reference in the caller's own partition passes the partition and base URL checks
+			storeForgedProvenancesWrittenBeforeTheFix(TENANT_A_ID, localReference(ownObservationId, 1));
+
+			// execute & verify
+			assertThatThrownBy(this::callUndoMergeAsCaller).isInstanceOf(ForbiddenOperationException.class);
+			assertThat(observationExistsInPartition(ownObservationId, TENANT_A_ID))
+				.as("the undo must not delete a resource the caller cannot delete directly")
+				.isTrue();
+		}
+
+		@Test
+		void groupedProvenanceInOwnPartition_deletesWithADeleteGrant() {
+			// setup
+			IIdType ownObservationId = createObservationInTenant(TENANT_A);
+			confineCallerToTenantA(rulesForTenantAWithDeleteGrant());
+			storeForgedProvenancesWrittenBeforeTheFix(TENANT_A_ID, localReference(ownObservationId, 1));
+
+			// execute
+			callUndoMergeAsCaller();
+
+			// verify
+			assertThat(observationExistsInPartition(ownObservationId, TENANT_A_ID))
+				.as("the caller may delete the Observation, so the undo deletes it")
+				.isFalse();
+		}
+
+		@Test
 		void updatingAProvenanceToAddTheGroupExtension_isRefused() {
 			// setup
 			confineCallerToTenantA(rulesForTenantAWithoutDeleteGrant());

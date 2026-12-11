@@ -21,6 +21,9 @@ package ca.uhn.fhir.replacereferences;
 
 import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.i18n.Msg;
+import ca.uhn.fhir.interceptor.api.HookParams;
+import ca.uhn.fhir.interceptor.api.IInterceptorBroadcaster;
+import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.api.dao.IFhirResourceDao;
@@ -31,10 +34,15 @@ import ca.uhn.fhir.merge.MergeResourceHelper;
 import ca.uhn.fhir.model.primitive.IdDt;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
+import ca.uhn.fhir.rest.api.server.storage.TransactionDetails;
+import ca.uhn.fhir.rest.server.exceptions.BaseServerResponseException;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceGoneException;
+import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceVersionConflictException;
+import ca.uhn.fhir.rest.server.servlet.ServletRequestDetails;
 import ca.uhn.fhir.util.BundleBuilder;
+import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.instance.model.api.IIdType;
@@ -44,6 +52,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * This is a class to restore resources to their previous versions based on the provided versioned resource references.
@@ -214,6 +223,73 @@ public class PreviousResourceVersionRestorer {
 						Msg.code(3104) + "Reference to restore must not have a base URL: " + reference.getReference());
 			}
 		}
+	}
+
+	/**
+	 * Checks that the caller may delete the resources that the restore would delete. Changes nothing.
+	 *
+	 * <p>The restore deletes resources that are still at version 1, and it does so as a system request, so the
+	 * caller's authorization interceptor never sees those deletes. This method calls
+	 * {@link Pointcut#STORAGE_PRESTORAGE_RESOURCE_DELETED} for each such resource with the caller's request.
+	 *
+	 * <p>Only the interceptors of the caller's request are called. The delete itself calls the ones registered
+	 * with the storage module.
+	 *
+	 * @param theReferences     the references to restore
+	 * @param thePartition      the partition the referenced resources are in
+	 * @param theRequestDetails the caller's request
+	 * @throws BaseServerResponseException if an interceptor refuses a delete
+	 */
+	public void validateCallerMayDeleteResourcesToRestore(
+			@Nonnull List<Reference> theReferences,
+			@Nonnull RequestPartitionId thePartition,
+			@Nonnull RequestDetails theRequestDetails) {
+		IInterceptorBroadcaster broadcaster = theRequestDetails.getInterceptorBroadcaster();
+		if (broadcaster == null || !broadcaster.hasHooks(Pointcut.STORAGE_PRESTORAGE_RESOURCE_DELETED)) {
+			return;
+		}
+		myHapiTransactionService
+				.withRequest(theRequestDetails)
+				.withRequestPartitionId(thePartition)
+				.execute(() -> {
+					for (Reference reference : theReferences) {
+						findResourceThatRestoringWouldDelete(reference, thePartition)
+								.ifPresent(resource -> callPreDeleteHooks(broadcaster, resource, theRequestDetails));
+					}
+				});
+	}
+
+	/**
+	 * Restoring deletes the referenced resource only if both the reference and the resource are at version 1. Any
+	 * other case is left to the restore, which reports the problems it finds.
+	 */
+	private Optional<IBaseResource> findResourceThatRestoringWouldDelete(
+			Reference theReference, RequestPartitionId thePartition) {
+		IIdType referenceId = new IdDt(theReference.getReference());
+		if (!referenceId.hasVersionIdPart() || !"1".equals(referenceId.getVersionIdPart())) {
+			return Optional.empty();
+		}
+		IFhirResourceDao<IBaseResource> dao = myDaoRegistry.getResourceDao(referenceId.getResourceType());
+		IBaseResource currentResource;
+		try {
+			currentResource = readInPartition(dao, referenceId.toUnqualifiedVersionless(), thePartition);
+		} catch (ResourceNotFoundException | ResourceGoneException e) {
+			return Optional.empty();
+		}
+		if (!"1".equals(currentResource.getIdElement().getVersionIdPart())) {
+			return Optional.empty();
+		}
+		return Optional.of(currentResource);
+	}
+
+	private void callPreDeleteHooks(
+			IInterceptorBroadcaster theBroadcaster, IBaseResource theResource, RequestDetails theRequestDetails) {
+		HookParams params = new HookParams()
+				.add(IBaseResource.class, theResource)
+				.add(RequestDetails.class, theRequestDetails)
+				.addIfMatchesType(ServletRequestDetails.class, theRequestDetails)
+				.add(TransactionDetails.class, new TransactionDetails());
+		theBroadcaster.callHooks(Pointcut.STORAGE_PRESTORAGE_RESOURCE_DELETED, params);
 	}
 
 	private IBaseResource readResource(

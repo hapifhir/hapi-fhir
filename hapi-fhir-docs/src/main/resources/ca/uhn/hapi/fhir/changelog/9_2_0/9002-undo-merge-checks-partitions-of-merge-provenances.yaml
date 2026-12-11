@@ -3,6 +3,7 @@ type: security
 issue: 9002
 title: "Previously, with partitioning enabled, `$hapi.fhir.undo-merge` could restore or delete resources in
   partitions the caller was not allowed to access. It now checks that the caller may access every partition it
-  restores resources in, and refuses resource references with a base URL. A Provenance with the
+  restores resources in and may delete every resource it deletes, and refuses resource references with a base URL.
+  A Provenance with the
   `http://hapifhir.io/fhir/StructureDefinition/provenance-group` extension can now only be written by the
   merge operation itself."
