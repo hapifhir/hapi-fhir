@@ -31,6 +31,7 @@ import ca.uhn.fhir.merge.MergeResourceHelper;
 import ca.uhn.fhir.model.primitive.IdDt;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
+import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceGoneException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceVersionConflictException;
 import ca.uhn.fhir.util.BundleBuilder;
@@ -127,6 +128,12 @@ public class PreviousResourceVersionRestorer {
 		for (Reference reference : theReferences) {
 			String referenceStr = reference.getReference();
 			IIdType referenceId = new IdDt(referenceStr);
+
+			// only local references can be restored; a base URL points to a resource on another server
+			if (referenceId.hasBaseUrl()) {
+				throw new InvalidRequestException(
+						Msg.code(3104) + "Reference to restore must not have a base URL: " + referenceStr);
+			}
 
 			if (!referenceId.hasVersionIdPart()) {
 				throw new IllegalArgumentException(

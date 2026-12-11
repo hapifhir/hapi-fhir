@@ -7,9 +7,12 @@ import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.entity.ResourceTable;
+import ca.uhn.fhir.merge.MergeProvenanceGroupWriteInterceptor;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.rest.server.exceptions.ForbiddenOperationException;
+import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
+import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
 import ca.uhn.fhir.rest.server.interceptor.auth.IAuthRule;
 import ca.uhn.fhir.rest.server.interceptor.auth.RuleBuilder;
 import ca.uhn.fhir.rest.server.provider.ProviderConstants;
@@ -34,6 +37,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 
 import java.util.Date;
 import java.util.List;
@@ -50,6 +54,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class AuthorizationInterceptorMultitenantJpaR4Test extends BaseMultitenantResourceProviderR4Test implements ITestDataBuilder {
 
 	private static final Logger ourLog = LoggerFactory.getLogger(AuthorizationInterceptorMultitenantJpaR4Test.class);
+
+	@Autowired
+	private MergeProvenanceGroupWriteInterceptor myMergeProvenanceGroupWriteInterceptor;
 
 	@Test
 	public void testCreateInTenant_Allowed() {
@@ -307,8 +314,8 @@ public class AuthorizationInterceptorMultitenantJpaR4Test extends BaseMultitenan
 	 *
 	 * <p>A grouped member Provenance names the partition its changes are restored in, in its
 	 * {@link HapiExtensions#EXT_PROVENANCE_GROUP} extension. A client that may write Provenance can create such
-	 * Provenances itself. These tests check that the undo neither trusts the partition it names nor performs
-	 * deletes or restores that the caller is not authorized to do directly.
+	 * Provenances itself. These tests check that such Provenances can no longer be written, and that the undo
+	 * doesn't trust the partition or references a Provenance written before that, such as a forged one, names.
 	 *
 	 * <p>The attacker is a client confined to {@code TENANT-A}: an {@code AuthorizationInterceptor} scopes its rules
 	 * to that tenant, and {@link TenantAOnlyPartitionInterceptor} refuses any other partition for non-system requests.
@@ -355,7 +362,7 @@ public class AuthorizationInterceptorMultitenantJpaR4Test extends BaseMultitenan
 			// setup
 			IIdType victimObservationId = createObservationInTenant(TENANT_B);
 			confineCallerToTenantA(rulesForTenantAWithDeleteGrant());
-			forgeGroupedMergeProvenances(TENANT_B_ID, logicalReference(victimObservationId, 1));
+			storeForgedProvenancesWrittenBeforeTheFix(TENANT_B_ID, logicalReference(victimObservationId, 1));
 
 			// execute & verify
 			assertThatThrownBy(this::callUndoMergeAsCaller).isInstanceOf(ForbiddenOperationException.class);
@@ -371,7 +378,7 @@ public class AuthorizationInterceptorMultitenantJpaR4Test extends BaseMultitenan
 			updateObservationInTenant(victimObservationId, TENANT_B);
 			confineCallerToTenantA(rulesForTenantAWithDeleteGrant());
 			// the recorded version (1) does not match the current version (2), so the restorer reports the mismatch
-			forgeGroupedMergeProvenances(TENANT_B_ID, logicalReference(victimObservationId, 1));
+			storeForgedProvenancesWrittenBeforeTheFix(TENANT_B_ID, logicalReference(victimObservationId, 1));
 
 			// execute & verify
 			assertThatThrownBy(this::callUndoMergeAsCaller)
@@ -386,7 +393,7 @@ public class AuthorizationInterceptorMultitenantJpaR4Test extends BaseMultitenan
 			// setup
 			IIdType anyObservationId = createObservationInTenant(TENANT_B);
 			confineCallerToTenantA(rulesForTenantAWithDeleteGrant());
-			forgeGroupedMergeProvenances(UNKNOWN_PARTITION_ID, logicalReference(anyObservationId, 1));
+			storeForgedProvenancesWrittenBeforeTheFix(UNKNOWN_PARTITION_ID, logicalReference(anyObservationId, 1));
 
 			// execute & verify
 			// answering differently for an unknown partition would let the caller enumerate partition IDs
@@ -398,20 +405,108 @@ public class AuthorizationInterceptorMultitenantJpaR4Test extends BaseMultitenan
 		}
 
 		@Test
-		void forgedProvenanceInOwnPartition_doesNotDeleteWithoutADeleteGrant() {
+		void forgedProvenanceWithAReferenceThatHasABaseUrl_isRefused() {
+			// setup
+			IIdType ownObservationId = createObservationInTenant(TENANT_A);
+			confineCallerToTenantA(rulesForTenantAWithDeleteGrant());
+			// the restorer must not turn the logical reference into the local Observation it resembles
+			storeForgedProvenancesWrittenBeforeTheFix(TENANT_A_ID, logicalReference(ownObservationId, 1));
+
+			// execute & verify
+			assertThatThrownBy(this::callUndoMergeAsCaller)
+				.isInstanceOfSatisfying(InvalidRequestException.class, e -> assertThat(e.getResponseBody())
+					.contains("HAPI-3104"));
+			assertThat(observationExistsInPartition(ownObservationId, TENANT_A_ID))
+				.as("the Observation must not be deleted")
+				.isTrue();
+		}
+
+		@Test
+		void forgingGroupedMergeProvenancesInOwnPartition_isRefused() {
 			// setup
 			IIdType ownObservationId = createObservationInTenant(TENANT_A);
 			confineCallerToTenantA(rulesForTenantAWithoutDeleteGrant());
 			assertThatThrownBy(() -> myClient.delete().resourceById(ownObservationId).execute())
 				.as("precondition: the caller may not delete the Observation directly")
 				.isInstanceOf(ForbiddenOperationException.class);
-			forgeGroupedMergeProvenances(TENANT_A_ID, localReference(ownObservationId, 1));
 
 			// execute & verify
-			assertThatThrownBy(this::callUndoMergeAsCaller).isInstanceOf(ForbiddenOperationException.class);
+			for (Provenance forged : newForgedProvenances(TENANT_A_ID, localReference(ownObservationId, 1))) {
+				assertThatThrownBy(() -> myClient.create().resource(forged).execute())
+					.isInstanceOf(ForbiddenOperationException.class)
+					.hasMessageContaining("HAPI-3105");
+			}
+			assertThatThrownBy(this::callUndoMergeAsCaller)
+				.as("no merge Provenance was stored, so there is nothing to undo")
+				.isInstanceOf(ResourceNotFoundException.class);
 			assertThat(observationExistsInPartition(ownObservationId, TENANT_A_ID))
 				.as("the undo must not delete a resource the caller cannot delete directly")
 				.isTrue();
+		}
+
+		@Test
+		void updatingAProvenanceToAddTheGroupExtension_isRefused() {
+			// setup
+			confineCallerToTenantA(rulesForTenantAWithoutDeleteGrant());
+			Provenance provenance = newMergeProvenance(null);
+			provenance.setId(myClient.create().resource(provenance).execute().getId().toUnqualifiedVersionless());
+			provenance.addExtension(HapiExtensions.EXT_PROVENANCE_GROUP, new StringType(FORGED_GROUP_ID));
+
+			// execute & verify
+			assertThatThrownBy(() -> myClient.update().resource(provenance).execute())
+				.isInstanceOf(ForbiddenOperationException.class)
+				.hasMessageContaining("HAPI-3105");
+		}
+
+		@Test
+		void updatingAGroupedMergeProvenance_isRefused() {
+			// setup
+			confineCallerToTenantA(rulesForTenantAWithoutDeleteGrant());
+			Provenance stored = storeForgedProvenancesWrittenBeforeTheFix(TENANT_A_ID, null).get(0);
+			Provenance provenance = newMergeProvenance(null);
+			provenance.setId(stored.getIdElement().toUnqualifiedVersionless());
+
+			// execute & verify
+			// even removing the extension changes a record that undo-merge relies on
+			assertThatThrownBy(() -> myClient.update().resource(provenance).execute())
+				.isInstanceOf(ForbiddenOperationException.class)
+				.hasMessageContaining("HAPI-3105");
+		}
+
+		@Test
+		void patchingTheGroupExtensionOntoAProvenance_isRefused() {
+			// setup
+			confineCallerToTenantA(rulesForTenantAWithoutDeleteGrant());
+			IIdType provenanceId = myClient.create()
+				.resource(newMergeProvenance(null))
+				.execute()
+				.getId()
+				.toUnqualifiedVersionless();
+			String patch = "[{\"op\": \"add\", \"path\": \"/extension\", \"value\": [{\"url\": \""
+				+ HapiExtensions.EXT_PROVENANCE_GROUP + "\", \"valueString\": \"" + FORGED_GROUP_ID + "\"}]}]";
+
+			// execute & verify
+			assertThatThrownBy(() -> myClient.patch()
+					.withBody(patch)
+					.withId(provenanceId)
+					.preferResponseType(Provenance.class)
+					.execute())
+				.isInstanceOf(ForbiddenOperationException.class)
+				.hasMessageContaining("HAPI-3105");
+		}
+
+		@Test
+		void systemRequestCreatingAGroupedMergeProvenance_isRefused() {
+			// setup
+			Provenance forged = newMergeProvenance(FORGED_GROUP_ID);
+			SystemRequestDetails requestDetails =
+				SystemRequestDetails.forRequestPartitionId(RequestPartitionId.fromPartitionId(TENANT_A_ID));
+
+			// execute & verify
+			// only the merge itself may write these, whoever the request comes from
+			assertThatThrownBy(() -> myProvenanceDao.create(forged, requestDetails))
+				.isInstanceOf(ForbiddenOperationException.class)
+				.hasMessageContaining("HAPI-3105");
 		}
 
 		private IIdType createPatientInTenant(String theTenantId) {
@@ -458,33 +553,59 @@ public class AuthorizationInterceptorMultitenantJpaR4Test extends BaseMultitenan
 			return new RuleBuilder()
 				.allow().read().allResources().withAnyId().forTenantIds(TENANT_A).andThen()
 				.allow().write().resourcesOfType("Provenance").withAnyId().forTenantIds(TENANT_A).andThen()
+				.allow().patch().allRequests().andThen()
 				.allow().operation().named(ProviderConstants.OPERATION_UNDO_MERGE).onType(Patient.class)
 					.andAllowAllResponses().forTenantIds(TENANT_A)
 				.build();
 		}
 
 		/**
-		 * Creates, as the confined caller, a main merge Provenance and one member Provenance that asks the undo to
-		 * restore {@code theReferenceToRestore} in partition {@code thePartitionId}.
+		 * Builds a main merge Provenance and, if {@code theReferenceToRestore} is given, one member Provenance that
+		 * asks the undo to restore {@code theReferenceToRestore} in partition {@code thePartitionId}.
 		 */
-		private void forgeGroupedMergeProvenances(int thePartitionId, String theReferenceToRestore) {
+		private List<Provenance> newForgedProvenances(int thePartitionId, @Nullable String theReferenceToRestore) {
 			Provenance main = newMergeProvenance(FORGED_GROUP_ID);
-			myClient.create().resource(main).execute();
-
+			if (theReferenceToRestore == null) {
+				return List.of(main);
+			}
 			Provenance member =
 				newMergeProvenance(FORGED_GROUP_ID + ";partition=" + thePartitionId + ";changeType=create");
 			member.addTarget(new Reference(theReferenceToRestore));
-			myClient.create().resource(member).execute();
+			return List.of(main, member);
 		}
 
-		private Provenance newMergeProvenance(String theGroupExtensionValue) {
+		/**
+		 * Stores {@link #newForgedProvenances forged Provenances} in {@code TENANT-A} with the guard against them
+		 * switched off, as if they had been written before that guard existed.
+		 *
+		 * @return the stored Provenances
+		 */
+		private List<Provenance> storeForgedProvenancesWrittenBeforeTheFix(
+				int thePartitionId, @Nullable String theReferenceToRestore) {
+			SystemRequestDetails requestDetails =
+				SystemRequestDetails.forRequestPartitionId(RequestPartitionId.fromPartitionId(TENANT_A_ID));
+			myInterceptorRegistry.unregisterInterceptor(myMergeProvenanceGroupWriteInterceptor);
+			try {
+				List<Provenance> forgedProvenances = newForgedProvenances(thePartitionId, theReferenceToRestore);
+				for (Provenance forged : forgedProvenances) {
+					forged.setId(myProvenanceDao.create(forged, requestDetails).getId());
+				}
+				return forgedProvenances;
+			} finally {
+				myInterceptorRegistry.registerInterceptor(myMergeProvenanceGroupWriteInterceptor);
+			}
+		}
+
+		private Provenance newMergeProvenance(@Nullable String theGroupExtensionValue) {
 			Provenance provenance = new Provenance();
 			provenance.setRecorded(new Date());
 			provenance.getActivity()
 				.addCoding(new Coding().setSystem(MERGE_ACTIVITY_SYSTEM).setCode(MERGE_ACTIVITY_CODE));
 			provenance.addTarget(new Reference(localReference(myTargetPatientId, 1)));
 			provenance.addTarget(new Reference(localReference(mySourcePatientId, 1)));
-			provenance.addExtension(HapiExtensions.EXT_PROVENANCE_GROUP, new StringType(theGroupExtensionValue));
+			if (theGroupExtensionValue != null) {
+				provenance.addExtension(HapiExtensions.EXT_PROVENANCE_GROUP, new StringType(theGroupExtensionValue));
+			}
 			return provenance;
 		}
 
