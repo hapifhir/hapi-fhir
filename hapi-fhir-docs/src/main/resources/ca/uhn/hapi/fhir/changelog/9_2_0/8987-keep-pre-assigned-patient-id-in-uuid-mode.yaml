@@ -1,0 +1,9 @@
+---
+type: fix
+issue: 8987
+jira: SMILE-13597
+title: "Previously, while in Patient ID partition mode with a `UUID` server ID strategy, a transaction entry that
+  created a Patient with a placeholder (`urn:uuid:`) fullUrl was given a new ID even when one had already been
+  assigned with `JpaConstants.RESOURCE_ID_SERVER_ASSIGNED_VALUE`. The Patient was then stored under a different ID
+  from the one assigned. The assigned ID is now kept when the entry has no match URL, or has a match URL that
+  selects that ID with `_id`."
