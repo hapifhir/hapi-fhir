@@ -1262,7 +1262,7 @@ public class TermReadSvcImpl implements ITermReadSvc {
 		if (theAdd) {
 			Integer accumulatorCapacityRemaining = theValueSetCodeAccumulator.getCapacityRemaining();
 			if (accumulatorCapacityRemaining != null) {
-				maxResultsPerBatch = Math.min(maxResultsPerBatch, accumulatorCapacityRemaining + 1);
+				maxResultsPerBatch = (int) Math.min(maxResultsPerBatch, (long) accumulatorCapacityRemaining + 1);
 			}
 		}
 		return maxResultsPerBatch > 0 ? Optional.of(maxResultsPerBatch) : Optional.empty();

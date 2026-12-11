@@ -112,16 +112,12 @@ public class SearchNarrowingInterceptor {
 	}
 
 	/**
-	 * Supplies a threshold over which any ValueSet-based rules will be applied by
+	 * Sets the minimum number of codes a ValueSet must have for its rules to be enforced by
+	 * {@link SearchNarrowingConsentService} checking each returned resource, instead of by an {@code :in} or
+	 * {@code :not-in} search parameter. The default is 500.
+	 * Has no effect unless {@link #setValidationSupport(IValidationSupport)} is also called.
 	 *
-	 *
-	 * <p>
-	 * Note that this setting will have no effect if {@link #setValidationSupport(IValidationSupport)}
-	 * has not also been called in order to supply a validation support module for
-	 * testing ValueSet membership.
-	 * </p>
-	 *
-	 * @param thePostFilterLargeValueSetThreshold The threshold
+	 * @param thePostFilterLargeValueSetThreshold the code count; must be positive
 	 * @see #setValidationSupport(IValidationSupport)
 	 */
 	public void setPostFilterLargeValueSetThreshold(int thePostFilterLargeValueSetThreshold) {
@@ -132,7 +128,8 @@ public class SearchNarrowingInterceptor {
 	}
 
 	/**
-	 * Supplies a validation support module that will be used to apply the
+	 * Sets the validation support module used to expand ValueSets and count their codes against the
+	 * {@link #setPostFilterLargeValueSetThreshold(int) post-filter threshold}.
 	 *
 	 * @see #setPostFilterLargeValueSetThreshold(int)
 	 * @since 6.0.0

@@ -89,3 +89,15 @@ or running.
 The task does not fix ValueSets that are marked `EXPANDED` but are missing codes, because it only pre-expands
 ValueSets that are `NOT_EXPANDED`. To fix those, follow "Expansions Missing Codes After a CodeSystem Was Stored"
 above.
+
+## `:in` and `:not-in` Searches Over Large ValueSets
+
+`:in` and `:not-in` searches over a ValueSet with more codes than the maximum expansion size now fail with HTTP 501
+instead of searching with only some of its codes. See
+[JPA Server Search](/hapi-fhir/docs/server_jpa/search.html#in-not-in-large-valuesets).
+
+This includes `:in` and `:not-in` searches added by
+[`SearchNarrowingInterceptor`](/hapi-fhir/docs/security/search_narrowing_interceptor.html). To narrow by a ValueSet
+this large, call `setValidationSupport(...)` on the interceptor, keep `setPostFilterLargeValueSetThreshold` at or below
+the maximum expansion size (and not `-1`), and enable
+[ResultSet Narrowing](/hapi-fhir/docs/security/search_narrowing_interceptor.html#resultset-narrowing).
