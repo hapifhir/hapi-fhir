@@ -636,6 +636,20 @@ public class OpenApiInterceptor {
 						openApi, operation, operationLookup.get(resourceType, RestOperationTypeEnum.UPDATE.name()));
 			}
 
+			// Type Conditional Update
+			if (typeRestfulInteractions.contains(CapabilityStatement.TypeRestfulInteraction.UPDATE)
+					&& nextResource.getConditionalUpdate()) {
+				Operation operation = getPathItem(paths, "/" + resourceType, PathItem.HttpMethod.PUT);
+				operation.addTagsItem(resourceType);
+				operation.setSummary("conditional-update-type: Update the " + resourceType
+						+ " instance matching the search parameters in the URL, or create it if there is no match");
+				addFhirResourceRequestBody(openApi, operation, ctx, genericExampleSupplier(ctx, resourceType));
+				addFhirResourceResponse(ctx, openApi, operation, null);
+
+				customizeOperation(
+						openApi, operation, operationLookup.get(resourceType, RestOperationTypeEnum.UPDATE.name()));
+			}
+
 			// Type history
 			if (typeRestfulInteractions.contains(CapabilityStatement.TypeRestfulInteraction.HISTORYTYPE)) {
 				Operation operation = getPathItem(paths, "/" + resourceType + "/_history", PathItem.HttpMethod.GET);
