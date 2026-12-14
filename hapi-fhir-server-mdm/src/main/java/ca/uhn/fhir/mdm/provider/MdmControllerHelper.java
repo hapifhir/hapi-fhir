@@ -22,6 +22,7 @@ package ca.uhn.fhir.mdm.provider;
 import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
+import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.partition.IRequestPartitionHelperSvc;
 import ca.uhn.fhir.mdm.api.IMdmMatchFinderSvc;
 import ca.uhn.fhir.mdm.api.IMdmSettings;
@@ -35,11 +36,11 @@ import ca.uhn.fhir.mdm.util.MdmResourceUtil;
 import ca.uhn.fhir.mdm.util.MessageHelper;
 import ca.uhn.fhir.model.primitive.IdDt;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
+import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceVersionConflictException;
 import ca.uhn.fhir.rest.server.provider.ProviderConstants;
 import ca.uhn.fhir.util.BundleBuilder;
-import ca.uhn.fhir.validation.IResourceLoader;
 import jakarta.annotation.Nonnull;
 import org.hl7.fhir.instance.model.api.IAnyResource;
 import org.hl7.fhir.instance.model.api.IBase;
@@ -62,7 +63,7 @@ import java.util.UUID;
 public class MdmControllerHelper {
 
 	private final FhirContext myFhirContext;
-	private final IResourceLoader myResourceLoader;
+	private final DaoRegistry myDaoRegistry;
 	private final IMdmSettings myMdmSettings;
 	private final MessageHelper myMessageHelper;
 	private final IMdmMatchFinderSvc myMdmMatchFinderSvc;
@@ -71,13 +72,13 @@ public class MdmControllerHelper {
 	@Autowired
 	public MdmControllerHelper(
 			FhirContext theFhirContext,
-			IResourceLoader theResourceLoader,
+			DaoRegistry theDaoRegistry,
 			IMdmMatchFinderSvc theMdmMatchFinderSvc,
 			IMdmSettings theMdmSettings,
 			MessageHelper theMessageHelper,
 			IRequestPartitionHelperSvc theRequestPartitionHelperSvc) {
 		myFhirContext = theFhirContext;
-		myResourceLoader = theResourceLoader;
+		myDaoRegistry = theDaoRegistry;
 		myMdmSettings = theMdmSettings;
 		myMdmMatchFinderSvc = theMdmMatchFinderSvc;
 		myMessageHelper = theMessageHelper;
@@ -126,7 +127,9 @@ public class MdmControllerHelper {
 		Class<? extends IBaseResource> resourceClass = myFhirContext
 				.getResourceDefinition(theResourceId.getResourceType())
 				.getImplementingClass();
-		return (IAnyResource) myResourceLoader.load(resourceClass, theResourceId, theRequestPartitionId);
+		SystemRequestDetails systemRequestDetails =
+				new SystemRequestDetails().setRequestPartitionId(theRequestPartitionId);
+		return (IAnyResource) myDaoRegistry.getResourceDao(resourceClass).read(theResourceId, systemRequestDetails);
 	}
 
 	public void validateMergeResources(IAnyResource theFromGoldenResource, IAnyResource theToGoldenResource) {
