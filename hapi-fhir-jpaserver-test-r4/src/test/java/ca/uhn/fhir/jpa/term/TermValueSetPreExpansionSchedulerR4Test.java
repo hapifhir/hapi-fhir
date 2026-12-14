@@ -37,8 +37,6 @@ import ca.uhn.fhir.util.Batch2JobDefinitionConstants;
 import jakarta.annotation.Nullable;
 import org.apache.commons.lang3.time.DateUtils;
 import org.hl7.fhir.r4.model.CodeSystem;
-import org.hl7.fhir.r4.model.Enumerations;
-import org.hl7.fhir.r4.model.ValueSet;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -60,7 +58,8 @@ import static org.mockito.Mockito.verify;
  * scheduler is off in tests, so each test runs the pass itself.
  */
 // Created by Claude Opus 5.5
-class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
+class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test
+		implements ITermValueSetPreExpansionTestDataBuilder {
 
 	@Autowired
 	private TermValueSetPreExpansionScheduler myScheduler;
@@ -80,10 +79,10 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 		myStorageSettings.setPreExpandValueSets(true);
 
 		// Given a ValueSet pre-expanded with A, whose CodeSystem is then updated to hold only B
-		CodeSystem codeSystem = newCodeSystemHolding(CS_URL, "A");
+		CodeSystem codeSystem = newCodeSystemWithConcepts(CS_URL, "A");
 		codeSystem.setId("cs-reset-by-store");
 		myCodeSystemDao.update(codeSystem, mySrd);
-		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL, null), mySrd);
+		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL, CS_URL), mySrd);
 		myBatch2JobHelper.awaitNoJobsRunning();
 		codeSystem.getConcept().clear();
 		codeSystem.addConcept().setCode("B").setDisplay("Code B");
@@ -113,9 +112,9 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 
 		// Given a ValueSet whose pre-expansion failed because its CodeSystem was missing, and which the creation of
 		// that CodeSystem then reset
-		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL, null), mySrd);
+		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL, CS_URL), mySrd);
 		myBatch2JobHelper.awaitNoJobsRunning();
-		myCodeSystemDao.create(newCodeSystemHolding(CS_URL, "A"), mySrd);
+		myCodeSystemDao.create(newCodeSystemWithConcepts(CS_URL, "A"), mySrd);
 		myBatch2JobHelper.awaitNoJobsRunning();
 		assertThat(findTermValueSet(VS_URL, null).getExpansionStatus())
 			.isEqualTo(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED);
@@ -141,7 +140,7 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 		myStorageSettings.setPreExpandValueSets(true);
 
 		// Given a ValueSet whose pre-expansion failed because its CodeSystem is missing
-		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL, null), mySrd);
+		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL, CS_URL), mySrd);
 		myBatch2JobHelper.awaitNoJobsRunning();
 		int jobCountBefore = preExpansionJobs().size();
 
@@ -161,15 +160,15 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 	@Test
 	void startPreExpansionJobs_oneVersionHasAJobRunning_startsAJobOnlyForTheOtherVersion() {
 		myStorageSettings.setPreExpandValueSets(true);
-		myCodeSystemDao.create(newCodeSystemHolding(CS_URL, "A"), mySrd);
+		myCodeSystemDao.create(newCodeSystemWithConcepts(CS_URL, "A"), mySrd);
 		myBatch2JobHelper.awaitNoJobsRunning();
 
 		// Given version 1 stored while no job was started for it, and version 2 stored with its job not run yet
 		myStorageSettings.setEnableTaskPreExpandValueSets(false);
-		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL, "1"), mySrd);
+		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL, CS_URL).setVersion("1"), mySrd);
 		myStorageSettings.setEnableTaskPreExpandValueSets(true);
 		myBatch2JobHelper.enableMaintenanceRunner(false);
-		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL, "2"), mySrd);
+		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL, CS_URL).setVersion("2"), mySrd);
 		assertThat(preExpansionJobs()).hasSize(1);
 
 		// When a pass runs
@@ -192,14 +191,14 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 	void startPreExpansionJobs_moreValueSetsThanTheMaximum_startsTheMaximumOldestFirst() {
 		myStorageSettings.setPreExpandValueSets(true);
 		myScheduler.setMaxRunningJobsForUnitTest(2);
-		myCodeSystemDao.create(newCodeSystemHolding(CS_URL, "A"), mySrd);
+		myCodeSystemDao.create(newCodeSystemWithConcepts(CS_URL, "A"), mySrd);
 		myBatch2JobHelper.awaitNoJobsRunning();
 
 		// Given three ValueSets stored while no job was started for them
 		myStorageSettings.setEnableTaskPreExpandValueSets(false);
 		List<String> urls = List.of(VS_URL, VS_URL_2, VS_URL + "3");
 		for (String url : urls) {
-			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(url, null), mySrd);
+			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(url, CS_URL), mySrd);
 		}
 		myStorageSettings.setEnableTaskPreExpandValueSets(true);
 
@@ -229,7 +228,7 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 	@Test
 	void startPreExpansionJobs_startOfOneJobFails_startsTheOthersAndReturnsTheirCount() {
 		myStorageSettings.setPreExpandValueSets(true);
-		myCodeSystemDao.create(newCodeSystemHolding(CS_URL, "A"), mySrd);
+		myCodeSystemDao.create(newCodeSystemWithConcepts(CS_URL, "A"), mySrd);
 		myBatch2JobHelper.awaitNoJobsRunning();
 
 		// Given three ValueSets stored while no job was started for them, and the start of the oldest one's job failing
@@ -238,19 +237,20 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 		List<String> ids = new ArrayList<>();
 		for (String url : urls) {
 			ids.add(myValueSetDao
-				.create(newValueSetIncludingWholeCodeSystem(url, null), mySrd)
+				.create(newValueSetIncludingWholeCodeSystem(url, CS_URL), mySrd)
 				.getId()
 				.toUnqualifiedVersionless()
 				.getValue());
 		}
 		myStorageSettings.setEnableTaskPreExpandValueSets(true);
-		myInterceptorRegistry.registerAnonymousInterceptor(Pointcut.STORAGE_PRECREATE_BATCH_JOB_INSTANCE, (pointcut, params) -> {
-			PreExpandValueSetParameters parameters =
-				params.get(JobInstanceStartRequest.class).getParameters(PreExpandValueSetParameters.class);
-			if (ids.get(0).equals(parameters.getId())) {
-				throw new IllegalStateException("Job start failed");
-			}
-		});
+		myInterceptorRegistry.registerAnonymousInterceptor(
+			Pointcut.STORAGE_PRECREATE_BATCH_JOB_INSTANCE, (pointcut, params) -> {
+				PreExpandValueSetParameters parameters =
+					params.get(JobInstanceStartRequest.class).getParameters(PreExpandValueSetParameters.class);
+				if (ids.get(0).equals(parameters.getId())) {
+					throw new IllegalStateException("Job start failed");
+				}
+			});
 
 		// When a pass runs, and runs again once the start no longer fails and the jobs have ended
 		int started;
@@ -284,14 +284,14 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 	void startPreExpansionJobs_jobsOfAnEarlierPassStillRunning_startsOnlyUpToTheMaximumRunning() {
 		myStorageSettings.setPreExpandValueSets(true);
 		myScheduler.setMaxRunningJobsForUnitTest(2);
-		myCodeSystemDao.create(newCodeSystemHolding(CS_URL, "A"), mySrd);
+		myCodeSystemDao.create(newCodeSystemWithConcepts(CS_URL, "A"), mySrd);
 		myBatch2JobHelper.awaitNoJobsRunning();
 
 		// Given three ValueSets stored while no job was started for them
 		myStorageSettings.setEnableTaskPreExpandValueSets(false);
 		List<String> urls = List.of(VS_URL, VS_URL_2, VS_URL + "3");
 		for (String url : urls) {
-			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(url, null), mySrd);
+			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(url, CS_URL), mySrd);
 		}
 		myStorageSettings.setEnableTaskPreExpandValueSets(true);
 
@@ -321,16 +321,16 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 	void startPreExpansionJobs_queuedJobsOnSeveralPages_startsAJobOnlyForTheValueSetWithoutOne() {
 		myStorageSettings.setPreExpandValueSets(true);
 		myScheduler.setPageSizeForUnitTest(1);
-		myCodeSystemDao.create(newCodeSystemHolding(CS_URL, "A"), mySrd);
+		myCodeSystemDao.create(newCodeSystemWithConcepts(CS_URL, "A"), mySrd);
 		myBatch2JobHelper.awaitNoJobsRunning();
 
 		// Given a ValueSet stored while no job was started for it, then two stored with their jobs not run yet
 		myStorageSettings.setEnableTaskPreExpandValueSets(false);
-		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL + "3", null), mySrd);
+		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL + "3", CS_URL), mySrd);
 		myStorageSettings.setEnableTaskPreExpandValueSets(true);
 		myBatch2JobHelper.enableMaintenanceRunner(false);
-		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL, null), mySrd);
-		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL_2, null), mySrd);
+		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL, CS_URL), mySrd);
+		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL_2, CS_URL), mySrd);
 		assertThat(preExpansionJobs()).hasSize(2);
 
 		// When a pass runs
@@ -351,7 +351,8 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 
 		myScheduler.scheduleJobs(schedulerService);
 
-		verify(schedulerService).scheduleClusteredJob(eq(10 * DateUtils.MILLIS_PER_SECOND), any(ScheduledJobDefinition.class));
+		verify(schedulerService)
+			.scheduleClusteredJob(eq(10 * DateUtils.MILLIS_PER_SECOND), any(ScheduledJobDefinition.class));
 	}
 
 	/**
@@ -361,12 +362,12 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 	@Test
 	void startPreExpansionJobs_stagingVersionNotExpanded_startsAJobOnlyForTheActiveVersion() {
 		myStorageSettings.setPreExpandValueSets(true);
-		myCodeSystemDao.create(newCodeSystemHolding(CS_URL, "A"), mySrd);
+		myCodeSystemDao.create(newCodeSystemWithConcepts(CS_URL, "A"), mySrd);
 		myBatch2JobHelper.awaitNoJobsRunning();
 
 		// Given a ValueSet and its staging version, both NOT_EXPANDED, with no job
 		myStorageSettings.setEnableTaskPreExpandValueSets(false);
-		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL, null), mySrd);
+		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL, CS_URL), mySrd);
 		myStorageSettings.setEnableTaskPreExpandValueSets(true);
 		String stagingVersion = myTermValueSetStorageSvc.startStagingVersion(VS_URL, null, "ended-job-instance");
 		runInTransaction(() -> myTermValueSetDao.findAll().forEach(valueSet -> {
@@ -392,7 +393,7 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 
 		// Given a ValueSet stored while no job was started for it, and the request each job is created with recorded
 		myStorageSettings.setEnableTaskPreExpandValueSets(false);
-		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL, null), mySrd);
+		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL, CS_URL), mySrd);
 		myStorageSettings.setEnableTaskPreExpandValueSets(true);
 		List<RequestDetails> jobRequests = new ArrayList<>();
 		myInterceptorRegistry.registerAnonymousInterceptor(
@@ -420,7 +421,7 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 
 		// Given a ValueSet stored while the pre-expansion task is disabled
 		myStorageSettings.setEnableTaskPreExpandValueSets(false);
-		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL, null), mySrd);
+		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL, CS_URL), mySrd);
 
 		// When a pass runs
 		int started = myScheduler.startPreExpansionJobs();
@@ -475,10 +476,10 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 	}
 
 	private void givenValueSetResetByACodeSystemUpdate() {
-		CodeSystem codeSystem = newCodeSystemHolding(CS_URL, "A");
+		CodeSystem codeSystem = newCodeSystemWithConcepts(CS_URL, "A");
 		codeSystem.setId("cs-reset");
 		myCodeSystemDao.update(codeSystem, mySrd);
-		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL, null), mySrd);
+		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL, CS_URL), mySrd);
 		myBatch2JobHelper.awaitNoJobsRunning();
 		codeSystem.addConcept().setCode("B").setDisplay("Code B");
 		myCodeSystemDao.update(codeSystem, mySrd);
@@ -488,7 +489,7 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 
 	private void givenValueSetStoredWithoutAJob() {
 		myStorageSettings.setEnableTaskPreExpandValueSets(false);
-		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL, null), mySrd);
+		myValueSetDao.create(newValueSetIncludingWholeCodeSystem(VS_URL, CS_URL), mySrd);
 		myStorageSettings.setEnableTaskPreExpandValueSets(true);
 	}
 
@@ -517,23 +518,5 @@ class TermValueSetPreExpansionSchedulerR4Test extends BaseTermR4Test {
 			.map(TermValueSetConcept::getCode)
 			.sorted()
 			.toList());
-	}
-
-	private static CodeSystem newCodeSystemHolding(String theUrl, String theCode) {
-		CodeSystem codeSystem = new CodeSystem();
-		codeSystem.setUrl(theUrl);
-		codeSystem.setContent(CodeSystem.CodeSystemContentMode.COMPLETE);
-		codeSystem.setStatus(Enumerations.PublicationStatus.ACTIVE);
-		codeSystem.addConcept().setCode(theCode).setDisplay("Code " + theCode);
-		return codeSystem;
-	}
-
-	private static ValueSet newValueSetIncludingWholeCodeSystem(String theUrl, @Nullable String theVersion) {
-		ValueSet valueSet = new ValueSet();
-		valueSet.setUrl(theUrl);
-		valueSet.setVersion(theVersion);
-		valueSet.setStatus(Enumerations.PublicationStatus.ACTIVE);
-		valueSet.getCompose().addInclude().setSystem(CS_URL);
-		return valueSet;
 	}
 }
