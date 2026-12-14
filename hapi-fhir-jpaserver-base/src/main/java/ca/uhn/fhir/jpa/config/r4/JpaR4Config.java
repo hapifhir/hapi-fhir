@@ -53,7 +53,6 @@ import ca.uhn.fhir.jpa.term.TermVersionAdapterSvcR4;
 import ca.uhn.fhir.jpa.term.api.ITermVersionAdapterSvc;
 import ca.uhn.fhir.merge.ExtensionBasedLinkService;
 import ca.uhn.fhir.merge.MergeProvenanceGroupWriteInterceptor;
-import ca.uhn.fhir.merge.MergeProvenanceGroupWriteInterceptorLoader;
 import ca.uhn.fhir.merge.MergeProvenanceSvc;
 import ca.uhn.fhir.merge.MergeResourceHelper;
 import ca.uhn.fhir.merge.PatientNativeLinkService;
@@ -198,16 +197,9 @@ public class JpaR4Config {
 	}
 
 	@Bean
-	public MergeProvenanceGroupWriteInterceptor mergeProvenanceGroupWriteInterceptor(FhirContext theFhirContext) {
-		return new MergeProvenanceGroupWriteInterceptor(theFhirContext);
-	}
-
-	@Bean
-	public MergeProvenanceGroupWriteInterceptorLoader mergeProvenanceGroupWriteInterceptorLoader(
-			IInterceptorService theInterceptorService,
-			MergeProvenanceGroupWriteInterceptor theMergeProvenanceGroupWriteInterceptor) {
-		return new MergeProvenanceGroupWriteInterceptorLoader(
-				theInterceptorService, theMergeProvenanceGroupWriteInterceptor);
+	public MergeProvenanceGroupWriteInterceptor mergeProvenanceGroupWriteInterceptor(
+			FhirContext theFhirContext, IInterceptorService theInterceptorService) {
+		return new MergeProvenanceGroupWriteInterceptor(theFhirContext, theInterceptorService);
 	}
 
 	@Bean

@@ -22,6 +22,7 @@ package ca.uhn.fhir.merge;
 import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.interceptor.api.Hook;
+import ca.uhn.fhir.interceptor.api.IInterceptorService;
 import ca.uhn.fhir.interceptor.api.Interceptor;
 import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.replacereferences.ReplaceReferencesProvenanceSvc;
@@ -31,6 +32,7 @@ import ca.uhn.fhir.util.ExtensionUtil;
 import ca.uhn.fhir.util.HapiExtensions;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
+import jakarta.annotation.PostConstruct;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 
 /**
@@ -50,12 +52,22 @@ public class MergeProvenanceGroupWriteInterceptor {
 	private static final String PROVENANCE_RESOURCE_TYPE = "Provenance";
 
 	private final FhirContext myFhirContext;
+	private final IInterceptorService myInterceptorService;
 
 	/**
-	 * @param theFhirContext the FHIR context
+	 * @param theFhirContext       the FHIR context
+	 * @param theInterceptorService the interceptor registry this interceptor registers itself with
 	 */
-	public MergeProvenanceGroupWriteInterceptor(@Nonnull FhirContext theFhirContext) {
+	public MergeProvenanceGroupWriteInterceptor(
+			@Nonnull FhirContext theFhirContext, @Nonnull IInterceptorService theInterceptorService) {
 		myFhirContext = theFhirContext;
+		myInterceptorService = theInterceptorService;
+	}
+
+	/** Registers this interceptor. */
+	@PostConstruct
+	public void start() {
+		myInterceptorService.registerInterceptor(this);
 	}
 
 	/**
