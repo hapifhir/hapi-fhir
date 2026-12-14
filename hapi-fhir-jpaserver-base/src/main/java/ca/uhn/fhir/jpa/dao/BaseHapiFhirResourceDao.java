@@ -1733,8 +1733,10 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 				.withRequest(theRequestDetails)
 				.withRequestPartitionId(requestPartitionId)
 				.execute(() -> {
-					List<TagDefinition> tagDefinitions = ResourceTagDefinitionFinder.findTagDefinitionsInUse(
-							myEntityManager, myResourceName, requestPartitionId);
+					List<TagDefinition> tagDefinitions = ResourceTagDefinitionFinder.with(
+									myEntityManager, requestPartitionId)
+							.forResourceType(myResourceName)
+							.findTagDefinitionsInUse();
 
 					return toMetaDt(theType, tagDefinitions);
 				});

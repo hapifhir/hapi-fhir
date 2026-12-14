@@ -153,8 +153,8 @@ public abstract class BaseHapiFhirSystemDao<T extends IBaseBundle, MT> extends B
 		return myTransactionService
 				.withRequest(theRequestDetails)
 				.withRequestPartitionId(requestPartitionId)
-				.execute(() ->
-						ResourceTagDefinitionFinder.findTagDefinitionsInUse(myEntityManager, null, requestPartitionId));
+				.execute(() -> ResourceTagDefinitionFinder.with(myEntityManager, requestPartitionId)
+						.findTagDefinitionsInUse());
 	}
 
 	@Override
