@@ -2,6 +2,7 @@
 type: perf
 issue: 8957
 jira: SMILE-13494
+backport: 9.0.1
 title: "Previously, with database partition mode enabled, updates that reference existing resources, transaction
   bundles, searches and bulk exports that load tags looked up resources by a list of resource ID and partition ID
   pairs. Some databases ran these lookups as full scans of the resource and tag tables, so writes and bulk ingestion
