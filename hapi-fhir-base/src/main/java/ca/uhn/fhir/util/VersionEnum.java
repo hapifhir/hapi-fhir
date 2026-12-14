@@ -201,6 +201,7 @@ public enum VersionEnum {
 	V8_8_1,
 	V8_8_2,
 	V8_8_3,
+	V8_8_4,
 	V8_9_0,
 	V8_10_0,
 	V8_10_1,
