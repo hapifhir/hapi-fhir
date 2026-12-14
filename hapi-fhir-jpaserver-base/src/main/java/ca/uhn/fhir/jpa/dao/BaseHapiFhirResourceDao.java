@@ -132,7 +132,6 @@ import jakarta.annotation.PostConstruct;
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.NoResultException;
 import jakarta.persistence.Tuple;
-import jakarta.persistence.TypedQuery;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
 import jakarta.persistence.criteria.JoinType;
@@ -1726,15 +1725,19 @@ public abstract class BaseHapiFhirResourceDao<T extends IBaseResource> extends B
 
 	@Override
 	public <MT extends IBaseMetaType> MT metaGetOperation(Class<MT> theType, RequestDetails theRequestDetails) {
-		return myTxTemplate.execute(tx -> {
-			String sql =
-					"SELECT d FROM TagDefinition d WHERE d.myId IN (SELECT DISTINCT t.myTagId FROM ResourceTag t WHERE t.myResourceType = :res_type)";
-			TypedQuery<TagDefinition> q = myEntityManager.createQuery(sql, TagDefinition.class);
-			q.setParameter("res_type", myResourceName);
-			List<TagDefinition> tagDefinitions = q.getResultList();
+		RequestPartitionId requestPartitionId =
+				myRequestPartitionHelperService.determineReadPartitionForRequestForSearchType(
+						theRequestDetails, myResourceName);
 
-			return toMetaDt(theType, tagDefinitions);
-		});
+		return myTransactionService
+				.withRequest(theRequestDetails)
+				.withRequestPartitionId(requestPartitionId)
+				.execute(() -> {
+					List<TagDefinition> tagDefinitions = ResourceTagDefinitionFinder.findTagDefinitionsInUse(
+							myEntityManager, myResourceName, requestPartitionId);
+
+					return toMetaDt(theType, tagDefinitions);
+				});
 	}
 
 	private boolean isDeleted(BaseHasResource<?> entityToUpdate) {
