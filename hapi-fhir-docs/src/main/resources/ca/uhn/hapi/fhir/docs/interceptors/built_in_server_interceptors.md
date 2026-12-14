@@ -184,6 +184,8 @@ The identifier is looked up against the target type of the reference. When the r
 
 If the lookup checked every type the reference can point to and found nothing, the search can't match anything, so it returns an empty result without querying the database.
 
+A parameter is not pre-resolved when its full name (e.g. `claimresponse.identifier`) is the code of an active search parameter on the searched resource type, because the search uses that search parameter and not a chain.
+
 * [PreResolveChainedSearchesInterceptor JavaDoc](/apidocs/hapi-fhir-jpaserver-base/ca/uhn/fhir/jpa/interceptor/PreResolveChainedSearchesInterceptor.html)
 * [PreResolveChainedSearchesInterceptor Source](https://github.com/hapifhir/hapi-fhir/blob/master/hapi-fhir-jpaserver-base/src/main/java/ca/uhn/fhir/jpa/interceptor/PreResolveChainedSearchesInterceptor.java)
 

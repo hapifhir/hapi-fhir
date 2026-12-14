@@ -62,6 +62,7 @@ import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.MethodNotAllowedException;
 import ca.uhn.fhir.rest.server.interceptor.InterceptorOrders;
 import ca.uhn.fhir.rest.server.provider.ProviderConstants;
+import ca.uhn.fhir.rest.server.util.MatchUrlUtil;
 import ca.uhn.fhir.storage.PreviousVersionReader;
 import ca.uhn.fhir.storage.TransactionBundleNormalizer;
 import ca.uhn.fhir.storage.interceptor.AutoCreatePlaceholderReferenceTargetRequest;
@@ -76,6 +77,8 @@ import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.Validate;
+import org.apache.http.NameValuePair;
+import org.hl7.fhir.instance.model.api.IAnyResource;
 import org.hl7.fhir.instance.model.api.IBase;
 import org.hl7.fhir.instance.model.api.IBaseBundle;
 import org.hl7.fhir.instance.model.api.IBaseExtension;
@@ -152,6 +155,15 @@ public class PatientIdPartitionInterceptor {
 	 */
 	private static final String REWRITTEN_OUTCOMES_KEY =
 			PatientIdPartitionInterceptor.class.getName() + "_rewrittenOutcomes";
+
+	/**
+	 * Resource user data key holding the ID part that {@link #stampServerAssignedId} set as the Patient's
+	 * {@link JpaConstants#RESOURCE_ID_SERVER_ASSIGNED_VALUE}. A
+	 * {@link JpaConstants#RESOURCE_ID_SERVER_ASSIGNED_VALUE} equal to this value was set by this interceptor,
+	 * and is not a pre-assigned ID.
+	 */
+	private static final String STAMPED_ID_PART_KEY =
+			PatientIdPartitionInterceptor.class.getName() + "_STAMPED_ID_PART";
 
 	/**
 	 * How a Patient entry's verb was rewritten, so the original outcome code can be restored once the rewritten verb
@@ -819,7 +831,8 @@ public class PatientIdPartitionInterceptor {
 	 * Once {@code preFetch} has resolved every conditional URL and reference target, resolve each Patient entry to a
 	 * concrete ID and substitute all in-bundle references to it. This makes compartment placement independent of the
 	 * order entries are processed in: a matched conditional Patient reuses the existing resource's ID; a new Patient
-	 * gets a minted UUID stamped as its server-assigned id ({@link JpaConstants#RESOURCE_ID_SERVER_ASSIGNED_VALUE}).
+	 * keeps its pre-assigned ID if it has one, and otherwise gets a minted UUID stamped as its server-assigned id
+	 * ({@link JpaConstants#RESOURCE_ID_SERVER_ASSIGNED_VALUE}).
 	 */
 	// Created by Claude Opus 4.7
 	@Hook(Pointcut.STORAGE_TRANSACTION_WRITE_AFTER_PREFETCH)
@@ -906,6 +919,17 @@ public class PatientIdPartitionInterceptor {
 			matchUrl = url;
 		}
 
+		String preAssignedId = getPreAssignedId(resource);
+		boolean createKeepsPreAssignedId = "POST".equals(method)
+				&& preAssignedId != null
+				&& (isBlank(matchUrl) || matchUrlSelectsId(matchUrl, preAssignedId));
+		if (serverAssignsUuids && createKeepsPreAssignedId) {
+			// The create is stored under its pre-assigned ID, and its match URL can only match the Patient with
+			// that ID
+			theIdSubstitutions.put(theFullUrl, preAssignedId);
+			return;
+		}
+
 		if (isBlank(matchUrl)) {
 			if ("POST".equals(method)) {
 				if (serverAssignsUuids) {
@@ -957,13 +981,56 @@ public class PatientIdPartitionInterceptor {
 	}
 
 	/**
+	 * Returns true if the match URL has an {@code _id} parameter whose value is the given ID, so that it can only
+	 * match the Patient with that ID.
+	 */
+	private static boolean matchUrlSelectsId(String theMatchUrl, String thePatientId) {
+		IdDt patientId = new IdDt(thePatientId);
+		List<NameValuePair> parameters = MatchUrlUtil.translateMatchUrl(theMatchUrl);
+		for (NameValuePair parameter : parameters) {
+			if (IAnyResource.SP_RES_ID.equals(parameter.getName())) {
+				IdDt selectedId = new IdDt(parameter.getValue());
+				if (patientId.getIdPart().equals(selectedId.getIdPart())) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Returns the Patient's pre-assigned ID as {@code Patient/id}, or null if it has none.
+	 * <p>
+	 * A pre-assigned ID is a {@link JpaConstants#RESOURCE_ID_SERVER_ASSIGNED_VALUE} that this interceptor
+	 * did not set.
+	 */
+	@Nullable
+	private static String getPreAssignedId(IBaseResource thePatient) {
+		String preAssignedIdPart = (String) thePatient.getUserData(JpaConstants.RESOURCE_ID_SERVER_ASSIGNED_VALUE);
+		if (preAssignedIdPart == null) {
+			return null;
+		}
+
+		String stampedIdPart = (String) thePatient.getUserData(STAMPED_ID_PART_KEY);
+		if (preAssignedIdPart.equals(stampedIdPart)) {
+			// This interceptor set the value, so it is not a pre-assigned ID
+			return null;
+		}
+		IdDt preAssignedId = new IdDt(PATIENT_STR, preAssignedIdPart);
+		return preAssignedId.getValue();
+	}
+
+	/**
 	 * Marks the minted reference's id part as the resource's server-assigned id
 	 * ({@link JpaConstants#RESOURCE_ID_SERVER_ASSIGNED_VALUE}): the create path adopts it as if the server had
 	 * generated it, so the entry's verb — and everything the write loop keys on it — stays untouched.
 	 */
 	// Created by Claude Fable 5
 	private static void stampServerAssignedId(IBaseResource theResource, String theNewReference) {
-		theResource.setUserData(JpaConstants.RESOURCE_ID_SERVER_ASSIGNED_VALUE, new IdDt(theNewReference).getIdPart());
+		IdDt newId = new IdDt(theNewReference);
+		String newIdPart = newId.getIdPart();
+		theResource.setUserData(JpaConstants.RESOURCE_ID_SERVER_ASSIGNED_VALUE, newIdPart);
+		theResource.setUserData(STAMPED_ID_PART_KEY, newIdPart);
 	}
 
 	/** Replaces every in-bundle reference that matches a substitution key with its concrete reference. */

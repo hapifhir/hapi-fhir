@@ -1,0 +1,5 @@
+---
+type: fix
+issue: 9003
+title: "Previously, `PreResolveChainedSearchesInterceptor` treated a search parameter with a dotted code, such as
+  `claimresponse.identifier`, as a chained search, and the search returned no results. This has been fixed."

@@ -14,6 +14,7 @@ import ca.uhn.fhir.batch2.model.WorkChunk;
 import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.context.support.ValueSetExpansionOptions;
 import ca.uhn.fhir.interceptor.executor.InterceptorService;
+import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
@@ -29,9 +30,11 @@ import ca.uhn.fhir.jpa.dao.data.IResourceHistoryProvenanceDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceHistoryTableDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceLinkDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceTableDao;
+import ca.uhn.fhir.jpa.dao.data.ITermValueSetDao;
 import ca.uhn.fhir.jpa.dao.expunge.ExpungeEverythingService;
 import ca.uhn.fhir.jpa.dao.index.IdHelperService;
 import ca.uhn.fhir.jpa.dao.tx.HapiTransactionService;
+import ca.uhn.fhir.jpa.entity.TermValueSetPreExpansionStatusEnum;
 import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.model.entity.ResourceHistoryProvenanceEntity;
@@ -41,6 +44,7 @@ import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import ca.uhn.fhir.jpa.term.api.ITermCodeSystemStorageSvc;
 import ca.uhn.fhir.jpa.term.api.ITermDeferredStorageSvc;
 import ca.uhn.fhir.jpa.term.api.ITermReadSvc;
+import ca.uhn.fhir.jpa.term.TermValueSetPreExpansionScheduler;
 import ca.uhn.fhir.jpa.test.Batch2JobHelper;
 import ca.uhn.fhir.jpa.test.util.ComboSearchParameterTestHelper;
 import ca.uhn.fhir.jpa.util.CircularQueueCaptureQueriesListener;
@@ -50,6 +54,7 @@ import ca.uhn.fhir.jpa.util.TestPartitionSelectorInterceptor;
 import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.SortSpec;
 import ca.uhn.fhir.rest.api.server.IBundleProvider;
+import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.rest.param.HasOrListParam;
 import ca.uhn.fhir.rest.param.HasParam;
@@ -213,6 +218,10 @@ abstract class TestDefinitions implements ITestDataBuilder {
 	private ISearchParamRegistry mySearchParameterRegistry;
 	@Autowired
 	private Batch2JobHelper myBatch2JobHelper;
+	@Autowired
+	private TermValueSetPreExpansionScheduler myTermValueSetPreExpansionScheduler;
+	@Autowired
+	private ITermValueSetDao myTermValueSetDao;
 
 	@Mock
 	JobDefinition<DeleteExpungeJobParameters> myDeleteExpungeJobDefinition;
@@ -2235,6 +2244,52 @@ abstract class TestDefinitions implements ITestDataBuilder {
 		}
 	}
 
+
+	/**
+	 * ValueSets cannot be partitioned, so the job is started on the default partition.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void testScheduledPreExpansion_valueSetNotExpanded_startsItsJobOnDefaultPartitionAndExpandsIt() {
+		// Setup
+		myStorageSettings.setPreExpandValueSets(true);
+		myStorageSettings.setEnableTaskPreExpandValueSets(false);
+		CodeSystem cs = new CodeSystem();
+		cs.setUrl("http://cs");
+		cs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		cs.setContent(Enumerations.CodeSystemContentMode.COMPLETE);
+		cs.addConcept().setCode("A").setDisplay("Code A");
+		myCodeSystemDao.create(cs, newRequest());
+		ValueSet valueSet = new ValueSet();
+		valueSet.setUrl("http://vs");
+		valueSet.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		valueSet.getCompose().addInclude().setSystem("http://cs");
+		myValueSetDao.create(valueSet, newRequest());
+		myStorageSettings.setEnableTaskPreExpandValueSets(true);
+		List<RequestDetails> jobRequests = new ArrayList<>();
+		myInterceptorService.registerAnonymousInterceptor(
+			Pointcut.STORAGE_PRECREATE_BATCH_JOB_INSTANCE,
+			(pointcut, params) -> jobRequests.add(params.get(RequestDetails.class)));
+
+		// Test
+		int started;
+		try {
+			started = myTermValueSetPreExpansionScheduler.startPreExpansionJobs();
+			myBatch2JobHelper.awaitAllJobsOfJobDefinitionIdToComplete(JOB_ID_PRE_EXPAND_VALUESET);
+		} finally {
+			myInterceptorService.unregisterAllAnonymousInterceptors();
+		}
+
+		// Verify
+		assertThat(started).isEqualTo(1);
+		assertThat(jobRequests)
+			.first()
+			.isInstanceOfSatisfying(SystemRequestDetails.class, request ->
+				assertThat(request.getRequestPartitionId()).isEqualTo(myPartitionSettings.getDefaultRequestPartitionId()));
+		TermValueSetPreExpansionStatusEnum status = runInTransaction(() ->
+			myTermValueSetDao.findTermValueSetByUrlAndNullVersion("http://vs").orElseThrow().getExpansionStatus());
+		assertThat(status).isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED);
+	}
 
 	@Test
 	public void testUpdateAsCreate() {
