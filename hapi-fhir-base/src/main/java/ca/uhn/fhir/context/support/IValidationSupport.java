@@ -671,6 +671,17 @@ public interface IValidationSupport {
 	}
 
 	/**
+	 * This method evicts a single resource from the cache. In a production setting, it makes more sense to
+	 * drop the cached version of a resource that has been updated or deleted rather than to invalidate the
+	 * entire cache and force unaffected resources to be reloaded. This is particularly necessary for resources
+	 * such as StructureDefinition, whose caches do not expire.
+	 * @param theResource a FHIR resource that has been modified in the repository
+	 */
+	default void evictFromCache(IBaseResource theResource) {
+		// nothing
+	}
+
+	/**
 	 * Attempt to translate the given concept from one code system to another
 	 */
 	@Nullable
