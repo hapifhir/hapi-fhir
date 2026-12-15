@@ -37,6 +37,7 @@ import ca.uhn.fhir.jpa.model.util.JpaConstants;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import ca.uhn.fhir.jpa.util.SqlQuery;
 import ca.uhn.fhir.rest.api.Constants;
+import ca.uhn.fhir.rest.api.SummaryEnum;
 import ca.uhn.fhir.rest.api.server.IBundleProvider;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
@@ -3464,9 +3465,77 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 
 		assertThat(searchSql).contains("HASH_SYS_AND_VALUE IN (");
 		assertEquals(1, StringUtils.countMatches(searchSql, "HASH_SYS_AND_VALUE"));
-		// a single partition predicate on the token table, applied once to the whole IN clause
-		assertEquals(1, StringUtils.countMatches(searchSql, "PARTITION_ID = '1'"));
+		// one partition predicate on the link table and one on the token table, applied once to the whole IN clause
+		assertEquals(2, StringUtils.countMatches(searchSql, "PARTITION_ID = '1'"));
 		assertEquals(0, StringUtils.countMatches(searchSql, " OR "));
+	}
+
+	@ParameterizedTest
+	@CsvSource({
+		"_type,        Patient",
+		"_lastUpdated, gt2000-01-01"
+	})
+	void testSearch_ChainedRefParam_OnlyMatchesRequestPartition(String theChain, String theValue) {
+		IIdType patientId1 = createPatient(withCreatePartition(1), withActiveTrue());
+		IIdType observationId1 = createObservation(withCreatePartition(1), withSubject(patientId1));
+		IIdType patientId2 = createPatient(withCreatePartition(2), withActiveTrue());
+		createObservation(withCreatePartition(2), withSubject(patientId2));
+
+		addNextTargetPartitionsForRead(1);
+		SearchParameterMap map = SearchParameterMap.newSynchronous(Observation.SP_SUBJECT, new ReferenceParam(theChain, theValue));
+		IBundleProvider results = myObservationDao.search(map, mySrd);
+
+		assertThat(toUnqualifiedVersionlessIds(results)).containsExactly(observationId1);
+	}
+
+	@Test
+	void testSearch_ChainedRefParam_Pid_DoesNotMatchOtherPartition() {
+		IIdType patientId1 = createPatient(withCreatePartition(1), withActiveTrue());
+		createObservation(withCreatePartition(1), withSubject(patientId1));
+		IIdType patientId2 = createPatient(withCreatePartition(2), withActiveTrue());
+		createObservation(withCreatePartition(2), withSubject(patientId2));
+
+		addNextTargetPartitionsForRead(1);
+		SearchParameterMap map = SearchParameterMap.newSynchronous(
+			Observation.SP_SUBJECT, new ReferenceParam(Constants.PARAM_PID, patientId2.getIdPart()));
+		IBundleProvider results = myObservationDao.search(map, mySrd);
+
+		assertThat(toUnqualifiedVersionlessIds(results)).isEmpty();
+	}
+
+	@Test
+	void testSearch_ChainedRefParam_Type_CountOnlyMatchesRequestPartition() {
+		IIdType patientId1 = createPatient(withCreatePartition(1), withActiveTrue());
+		createObservation(withCreatePartition(1), withSubject(patientId1));
+		IIdType patientId2 = createPatient(withCreatePartition(2), withActiveTrue());
+		createObservation(withCreatePartition(2), withSubject(patientId2));
+
+		addNextTargetPartitionsForRead(1);
+		SearchParameterMap map = SearchParameterMap.newSynchronous(Observation.SP_SUBJECT, new ReferenceParam(Constants.PARAM_TYPE, "Patient"));
+		map.setSummaryMode(SummaryEnum.COUNT);
+		IBundleProvider results = myObservationDao.search(map, mySrd);
+
+		assertEquals(1, results.size());
+	}
+
+	@Test
+	void testSearch_HasLastUpdated_DatabasePartitionMode_OnlyMatchesRequestPartition() {
+		myPartitionSettings.setDatabasePartitionMode(true);
+		try {
+			IIdType patientId1 = createPatient(withCreatePartition(1), withActiveTrue());
+			createObservation(withCreatePartition(1), withSubject(patientId1));
+			IIdType patientId2 = createPatient(withCreatePartition(2), withActiveTrue());
+			createObservation(withCreatePartition(2), withSubject(patientId2));
+
+			addNextTargetPartitionsForRead(1);
+			SearchParameterMap map = SearchParameterMap.newSynchronous(
+				Constants.PARAM_HAS, new HasParam("Observation", "subject", Constants.PARAM_LASTUPDATED, "gt2000-01-01"));
+			IBundleProvider results = myPatientDao.search(map, mySrd);
+
+			assertThat(toUnqualifiedVersionlessIds(results)).containsExactly(patientId1);
+		} finally {
+			myPartitionSettings.setDatabasePartitionMode(new PartitionSettings().isDatabasePartitionMode());
+		}
 	}
 
 	@Test

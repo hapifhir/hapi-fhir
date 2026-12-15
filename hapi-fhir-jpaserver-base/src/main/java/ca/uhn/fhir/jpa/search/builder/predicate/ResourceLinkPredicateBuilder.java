@@ -268,7 +268,9 @@ public class ResourceLinkPredicateBuilder extends BaseJoiningPredicateBuilder im
 					 * Handle chained search, e.g. Patient?organization.name=Kwik-e-mart
 					 */
 
-					return addPredicateReferenceWithChain(
+					// Some chains (e.g. _type, _lastUpdated) add no target-side partition predicate, so
+					// the link rows themselves must be confined to the partition the sources live in
+					Condition chainCondition = addPredicateReferenceWithChain(
 							theResourceType,
 							theParamName,
 							theQualifiers,
@@ -276,6 +278,7 @@ public class ResourceLinkPredicateBuilder extends BaseJoiningPredicateBuilder im
 							ref,
 							theRequest,
 							predicateTargetPartitionId);
+					return combineWithRequestPartitionIdPredicate(theRequestPartitionId, chainCondition);
 				}
 
 			} else {
@@ -306,6 +309,34 @@ public class ResourceLinkPredicateBuilder extends BaseJoiningPredicateBuilder im
 			Condition retVal = createPredicateReference(inverse, pathsToMatch, targetPidList, targetQualifiedUrls);
 			return combineWithRequestPartitionIdPredicate(getRequestPartitionId(), retVal);
 		}
+	}
+
+	/**
+	 * Calculates the partitions that can hold the source resources of a {@code _has} reverse chain,
+	 * e.g. the Observations in {@code Patient?_has:Observation:subject:code=...}. When cross-partition
+	 * references are allowed, those sources are not necessarily in the request partition.
+	 *
+	 * @param theRequest The request details
+	 * @param theRequestPartitionId The request partition of the resources being searched for
+	 * @param theSourceResourceType The resource type holding the reference, e.g. {@code Observation}
+	 * @return The partitions to search for the source resources
+	 */
+	@Nonnull
+	public RequestPartitionId calculatePartitionForHasSource(
+			@Nullable RequestDetails theRequest,
+			@Nonnull RequestPartitionId theRequestPartitionId,
+			@Nonnull String theSourceResourceType) {
+		if (!myPartitionSettings.isAllowUnqualifiedCrossPartitionReference()) {
+			return theRequestPartitionId;
+		}
+
+		RequestPartitionId sourcePartitionId =
+				myRequestPartitionHelperSvc.determineReadPartitionForRequestForSearchType(
+						theRequest, theSourceResourceType);
+		if (!myPartitionSettings.isUnnamedPartitionMode()) {
+			sourcePartitionId = sourcePartitionId.mergeIds(theRequestPartitionId);
+		}
+		return sourcePartitionId;
 	}
 
 	/**

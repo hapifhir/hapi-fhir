@@ -1285,15 +1285,20 @@ public class QueryStack {
 			Condition pathPredicate = toEqualToOrInPredicate(
 					resourceLinkTableJoin.getColumnSourcePath(), mySqlBuilder.generatePlaceholders(paths));
 
+			RequestPartitionId sourcePartitionId = resourceLinkTableJoin.calculatePartitionForHasSource(
+					theRequest, theRequestPartitionId, targetResourceType);
 			Condition linkedPredicate =
 					searchForIdsWithAndOr(with().setSourceJoinColumn(resourceLinkTableJoin.getJoinColumnsForSource())
 							.setResourceName(targetResourceType)
 							.setParamName(parameterName)
 							.setAndOrParams(Collections.singletonList(orValues))
 							.setRequest(theRequest)
-							.setRequestPartitionId(theRequestPartitionId));
+							.setRequestPartitionId(sourcePartitionId));
 
-			if (myPartitionSettings.isDatabasePartitionMode()) {
+			// In database partition mode the inner search confines the link rows to the request partition,
+			// unless cross-partition references widened it to other partitions
+			if (myPartitionSettings.isDatabasePartitionMode()
+					&& !myPartitionSettings.isAllowUnqualifiedCrossPartitionReference()) {
 				andPredicates.add(toAndPredicate(pathPredicate, typePredicate, linkedPredicate));
 			} else {
 				Condition partitionPredicate = resourceLinkTableJoin.createPartitionIdPredicate(theRequestPartitionId);
@@ -2762,7 +2767,9 @@ public class QueryStack {
 				// performing a _lastUpdated query on a resource (/Patient?_lastUpdated=eq2023-10-24)
 				// is handled in {@link SearchBuilder#createChunkedQuery}.
 				return createReverseSearchPredicateLastUpdated(
-						theSearchForIdsParams.myAndOrParams, theSearchForIdsParams.mySourceJoinColumn);
+						theSearchForIdsParams.myAndOrParams,
+						theSearchForIdsParams.mySourceJoinColumn,
+						theSearchForIdsParams.myRequestPartitionId);
 
 			default:
 				return createPredicateSearchParameter(
@@ -2815,7 +2822,9 @@ public class QueryStack {
 	}
 
 	private Condition createReverseSearchPredicateLastUpdated(
-			List<List<IQueryParameterType>> theAndOrParams, DbColumn[] theSourceColumn) {
+			List<List<IQueryParameterType>> theAndOrParams,
+			DbColumn[] theSourceColumn,
+			RequestPartitionId theRequestPartitionId) {
 
 		ResourceTablePredicateBuilder resourceTableJoin =
 				mySqlBuilder.addResourceTablePredicateBuilder(theSourceColumn);
@@ -2831,7 +2840,8 @@ public class QueryStack {
 			}
 		}
 
-		return toAndPredicate(andPredicates);
+		return resourceTableJoin.combineWithRequestPartitionIdPredicate(
+				theRequestPartitionId, toAndPredicate(andPredicates));
 	}
 
 	@Nullable
