@@ -71,13 +71,14 @@ public class JpaResourceDaoStructureDefinition<T extends IBaseResource> extends 
 
 		if (!retVal.isUnchangedInCurrentOperation()) {
 			// We store StructureDefinitions in a non-expiring cache/map.
-			// In the event that a StructureDefinition changes, we should evict the resource from the cache after commit.
+			// In the event that a StructureDefinition changes, we should evict the resource from the cache after
+			// commit.
 			// For multi-versioned StructureDefinitions, only the version of the changed resource and the unversioned
 			// URI will be evicted.
 			// We generally assume StructureDefinitions don't change over the IValidationSupport lifetime so this
 			// really shouldn't be happening too often.
 			HapiTransactionService.executeAfterCommitOrExecuteNowIfNoTransactionIsActive(
-				() -> myValidationSupport.evictFromCache(theResource));
+					() -> myValidationSupport.evictFromCache(theResource));
 		}
 
 		return retVal;

@@ -383,7 +383,10 @@ public class ValidationSupportChain implements IValidationSupport {
 
 	@Override
 	public void evictFromCache(IBaseResource theResource) {
-		ourLog.debug("Evicting {} from caches in {} validation support modules", theResource.getIdElement().getValue(), myChain.size());
+		ourLog.debug(
+				"Evicting {} from caches in {} validation support modules",
+				theResource.getIdElement().getValue(),
+				myChain.size());
 
 		for (IValidationSupport next : myChain) {
 			next.evictFromCache(theResource);
@@ -404,12 +407,14 @@ public class ValidationSupportChain implements IValidationSupport {
 	}
 
 	private void evictFromCache(IBaseResource theResource, String theCanonicalUrl) {
-		ResourceByUrlKey<?> key = switch (theResource.fhirType()) {
-			case "CodeSystem" -> new ResourceByUrlKey<>(ResourceByUrlKey.TypeEnum.CODESYSTEM, theCanonicalUrl);
-			case "StructureDefinition" -> new ResourceByUrlKey<>(ResourceByUrlKey.TypeEnum.STRUCTUREDEFINITION, theCanonicalUrl);
-			case "ValueSet" -> new ResourceByUrlKey<>(ResourceByUrlKey.TypeEnum.VALUESET, theCanonicalUrl);
-			default -> new TypedResourceByUrlKey<>(theResource.getClass(), theCanonicalUrl);
-		};
+		ResourceByUrlKey<?> key =
+				switch (theResource.fhirType()) {
+					case "CodeSystem" -> new ResourceByUrlKey<>(ResourceByUrlKey.TypeEnum.CODESYSTEM, theCanonicalUrl);
+					case "StructureDefinition" -> new ResourceByUrlKey<>(
+							ResourceByUrlKey.TypeEnum.STRUCTUREDEFINITION, theCanonicalUrl);
+					case "ValueSet" -> new ResourceByUrlKey<>(ResourceByUrlKey.TypeEnum.VALUESET, theCanonicalUrl);
+					default -> new TypedResourceByUrlKey<>(theResource.getClass(), theCanonicalUrl);
+				};
 		if (myExpiringCache != null) {
 			myExpiringCache.invalidate(key);
 		}
