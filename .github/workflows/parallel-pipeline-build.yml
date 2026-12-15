@@ -38,7 +38,7 @@ jobs:
         uses: ./.github/actions/checkstyle-validation
         with:
           java-version: '21'
-          maven-cache-key: ${{ github.ref_name }}-maven-${{ hashFiles('**/pom.xml') }}
+          maven-cache-key: maven-${{ hashFiles('**/pom.xml') }}
           hapi-cache-key: ${{ github.ref_name }}-hapi-${{ github.run_id }}
 
   generate-module-list:
