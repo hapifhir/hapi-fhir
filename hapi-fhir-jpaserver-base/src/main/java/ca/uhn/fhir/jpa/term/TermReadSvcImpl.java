@@ -161,7 +161,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.OptionalInt;
 import java.util.Set;
 import java.util.StringTokenizer;
 import java.util.UUID;
@@ -600,10 +599,14 @@ public class TermReadSvcImpl implements ITermReadSvc {
 			boolean theOracle) {
 		// NOTE: if you modifiy the logic here, look to `expandConceptsOracle` and see if your new code applies to its
 		// copy pasted sibling
-		int offset = theAccumulator.getSkipCountRemaining().orElse(0);
-		offset = Math.min(offset, theTermValueSet.getTotalConcepts().intValue());
+		int offset = Math.min(
+				theAccumulator.getSkipCountRemaining(),
+				theTermValueSet.getTotalConcepts().intValue());
 
-		int count = theAccumulator.getCapacityRemaining().orElse(myStorageSettings.getMaximumExpansionSize());
+		int count = theAccumulator.getCapacityRemaining();
+		if (count == IValueSetConceptAccumulator.NO_CAPACITY_LIMIT) {
+			count = myStorageSettings.getMaximumExpansionSize();
+		}
 
 		int conceptsExpanded = 0;
 		int designationsExpanded = 0;
@@ -720,8 +723,7 @@ public class TermReadSvcImpl implements ITermReadSvc {
 			String systemVersion = concept.getSystemVersion();
 
 			if (theAdd) {
-				OptionalInt capacityRemaining = theAccumulator.getCapacityRemaining();
-				if (capacityRemaining.isPresent() && capacityRemaining.getAsInt() == 0) {
+				if (theAccumulator.getCapacityRemaining() == 0) {
 					break;
 				}
 
@@ -827,7 +829,7 @@ public class TermReadSvcImpl implements ITermReadSvc {
 		ourLog.debug("Working with {}", valueSetInfo);
 
 		// Offset can't be combined with excludes
-		if (theValueSetCodeAccumulator.getSkipCountRemaining().orElse(0) > 0) {
+		if (theValueSetCodeAccumulator.getSkipCountRemaining() > 0) {
 			if (!theValueSetToExpand.getCompose().getExclude().isEmpty()) {
 				String msg = myContext
 						.getLocalizer()
@@ -1254,11 +1256,8 @@ public class TermReadSvcImpl implements ITermReadSvc {
 		 * Lucene in order to be more efficient.
 		 */
 		if (theAdd) {
-			OptionalInt accumulatorCapacityRemaining = theValueSetCodeAccumulator.getCapacityRemaining();
-			if (accumulatorCapacityRemaining.isPresent()) {
-				maxResultsPerBatch =
-						(int) Math.min(maxResultsPerBatch, (long) accumulatorCapacityRemaining.getAsInt() + 1);
-			}
+			maxResultsPerBatch =
+					(int) Math.min(maxResultsPerBatch, (long) theValueSetCodeAccumulator.getCapacityRemaining() + 1);
 		}
 		return maxResultsPerBatch > 0 ? Optional.of(maxResultsPerBatch) : Optional.empty();
 	}

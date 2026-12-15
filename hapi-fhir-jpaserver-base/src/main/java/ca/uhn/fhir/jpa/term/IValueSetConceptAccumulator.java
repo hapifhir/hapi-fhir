@@ -25,9 +25,13 @@ import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 
 import java.util.Collection;
-import java.util.OptionalInt;
 
 public interface IValueSetConceptAccumulator {
+
+	/**
+	 * The value {@link #getCapacityRemaining()} returns for an accumulator that accepts any number of concepts.
+	 */
+	int NO_CAPACITY_LIMIT = Integer.MAX_VALUE;
 
 	void addMessage(String theMessage);
 
@@ -78,19 +82,17 @@ public interface IValueSetConceptAccumulator {
 	void excludeConcept(String theSystem, String theCode);
 
 	/**
-	 * @return The number of concepts this accumulator still accepts, or empty if it has no limit
+	 * @return The number of concepts this accumulator still accepts, or {@link #NO_CAPACITY_LIMIT} if it has no limit
 	 */
-	@Nonnull
-	default OptionalInt getCapacityRemaining() {
-		return OptionalInt.empty();
+	default int getCapacityRemaining() {
+		return NO_CAPACITY_LIMIT;
 	}
 
 	/**
-	 * @return The number of concepts this accumulator still skips before it adds any, or empty if it skips none
+	 * @return The number of concepts this accumulator still skips before it adds any
 	 */
-	@Nonnull
-	default OptionalInt getSkipCountRemaining() {
-		return OptionalInt.empty();
+	default int getSkipCountRemaining() {
+		return 0;
 	}
 
 	default boolean isTrackingHierarchy() {

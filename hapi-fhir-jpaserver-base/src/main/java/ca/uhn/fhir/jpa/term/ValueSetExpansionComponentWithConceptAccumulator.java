@@ -38,7 +38,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.OptionalInt;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -74,10 +73,9 @@ public class ValueSetExpansionComponentWithConceptAccumulator extends ValueSet.V
 		myTrackingHierarchy = theTrackingHierarchy;
 	}
 
-	@Nonnull
 	@Override
-	public OptionalInt getCapacityRemaining() {
-		return OptionalInt.of(Math.max(0, (myMaxCapacity - myAddedConcepts) + mySkipCountRemaining));
+	public int getCapacityRemaining() {
+		return Math.max(0, (myMaxCapacity - myAddedConcepts) + mySkipCountRemaining);
 	}
 
 	public List<String> getMessages() {
@@ -118,7 +116,7 @@ public class ValueSetExpansionComponentWithConceptAccumulator extends ValueSet.V
 			mySkipCountRemaining--;
 			return;
 		}
-		if (getCapacityRemaining().getAsInt() == 0) {
+		if (getCapacityRemaining() == 0) {
 			return;
 		}
 
@@ -159,10 +157,9 @@ public class ValueSetExpansionComponentWithConceptAccumulator extends ValueSet.V
 		mySkipCountRemaining -= theSkipCountToConsume;
 	}
 
-	@Nonnull
 	@Override
-	public OptionalInt getSkipCountRemaining() {
-		return OptionalInt.of(mySkipCountRemaining);
+	public int getSkipCountRemaining() {
+		return mySkipCountRemaining;
 	}
 
 	/**
