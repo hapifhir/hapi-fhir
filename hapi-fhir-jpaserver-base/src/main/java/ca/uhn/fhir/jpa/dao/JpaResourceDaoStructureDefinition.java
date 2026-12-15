@@ -70,13 +70,14 @@ public class JpaResourceDaoStructureDefinition<T extends IBaseResource> extends 
 				theCreateNewHistoryEntry);
 
 		if (!retVal.isUnchangedInCurrentOperation()) {
-			// We store StructureDefinitions in a non-expiring cache/map
-			// In the event that a StructureDefinition changes, we should invalidate the cache after commit
-			// This is particularly helpful with multi-versioned profiles (e.g. multiple StructureDefinition.version)
+			// We store StructureDefinitions in a non-expiring cache/map.
+			// In the event that a StructureDefinition changes, we should evict the resource from the cache after commit.
+			// For multi-versioned StructureDefinitions, only the version of the changed resource and the unversioned
+			// URI will be evicted.
 			// We generally assume StructureDefinitions don't change over the IValidationSupport lifetime so this
 			// really shouldn't be happening too often.
 			HapiTransactionService.executeAfterCommitOrExecuteNowIfNoTransactionIsActive(
-					myValidationSupport::invalidateCaches);
+				() -> myValidationSupport.evictFromCache(theResource));
 		}
 
 		return retVal;
