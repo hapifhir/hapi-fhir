@@ -23,3 +23,13 @@ runs:
           -Dmaven.repo.local=$MAVEN_CACHE_FOLDER \
           -Dhttp.keepAlive=false \
           -Dstyle.color=always -Djansi.force=true
+
+    # The checkstyle job's plugin dependencies are declared in the CHECKSTYLE profile, so the populate steps do not
+    # download them. One of them is hapi-fhir-checkstyle, which exists only once the build above has installed it.
+    - name: Resolve the Checkstyle Plugin
+      shell: bash
+      env:
+        MAVEN_CACHE_FOLDER: ${{ inputs.cache-path }}
+      run: |
+        mvn checkstyle:help -N -B -P CHECKSTYLE \
+          -Dmaven.repo.local=$MAVEN_CACHE_FOLDER
