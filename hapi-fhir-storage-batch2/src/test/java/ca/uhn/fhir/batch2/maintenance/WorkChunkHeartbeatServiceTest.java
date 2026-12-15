@@ -43,7 +43,8 @@ public class WorkChunkHeartbeatServiceTest {
 
 	/**
 	 * Covers no default group (Quartz's DEFAULT group), the HAPI JPA default group,
-	 * and a group named after a module id, as CDR uses.
+	 * and a group named after a module id, as CDR uses. The heartbeat uses its own
+	 * group regardless of the scheduler's default.
 	 */
 	@ParameterizedTest
 	@NullSource
@@ -51,21 +52,18 @@ public class WorkChunkHeartbeatServiceTest {
 	public void closeHandle_withDefaultGroup_unschedulesHeartbeat(String theDefaultGroup) throws SchedulerException {
 		// setup
 		mySchedulerSvc.setDefaultGroup(theDefaultGroup);
-		String heartbeatJobName = heartbeatJobName(INSTANCE_ID, CHUNK_ID);
+		JobKey heartbeatJobKey =
+				new JobKey(heartbeatJobName(INSTANCE_ID, CHUNK_ID), WorkChunkHeartbeatService.WORKCHUNK_HEARTBEAT_GROUP);
 
 		WorkChunkHeartbeatService.HeartbeatHandle handle = myHeartbeatSvc.scheduleHeartbeatJob(INSTANCE_ID, CHUNK_ID);
 
-		assertThat(mySchedulerSvc.getLocalJobKeysForUnitTest())
-				.extracting(JobKey::getName)
-				.contains(heartbeatJobName);
+		assertThat(mySchedulerSvc.getLocalJobKeysForUnitTest()).contains(heartbeatJobKey);
 
 		// execute
 		handle.close();
 
 		// validate
-		assertThat(mySchedulerSvc.getLocalJobKeysForUnitTest())
-				.extracting(JobKey::getName)
-				.doesNotContain(heartbeatJobName);
+		assertThat(mySchedulerSvc.getLocalJobKeysForUnitTest()).doesNotContain(heartbeatJobKey);
 	}
 
 	@Test

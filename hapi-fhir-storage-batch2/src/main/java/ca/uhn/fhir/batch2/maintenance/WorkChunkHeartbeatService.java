@@ -36,6 +36,7 @@ import java.time.Duration;
  * batch job 'heartbeat' maintenance.
  */
 public class WorkChunkHeartbeatService {
+	public static final String WORKCHUNK_HEARTBEAT_GROUP = "BATCH2-HEARTBEAT";
 	public static final String SCHEDULED_JOB_ID_PREFIX = "BATCH2-HEARTBEAT";
 	private static final String CHUNK_ID = "chunk-id";
 
@@ -78,10 +79,11 @@ public class WorkChunkHeartbeatService {
 		ScheduledJobDefinition definition = new ScheduledJobDefinition();
 		definition.setJobClass(HeartbeatJob.class);
 		definition.setId(jobId);
+		// set the group explicitly; the scheduler only applies its default group when none is set,
+		// so the key below matches the scheduled trigger
+		definition.setGroup(WORKCHUNK_HEARTBEAT_GROUP);
 		definition.addJobData(CHUNK_ID, theChunkId);
 
-		// scheduleLocalJob assigns the default group to the definition, so the key
-		// must be built afterwards or it will not match the scheduled trigger
 		myScheduleSvc.scheduleLocalJob(myHeartbeatInterval.toMillis(), definition);
 		TriggerKey key = definition.toTriggerKey();
 		return () -> myScheduleSvc.unscheduleLocalJobs(key);
