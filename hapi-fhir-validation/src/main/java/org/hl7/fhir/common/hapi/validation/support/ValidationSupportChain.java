@@ -381,6 +381,43 @@ public class ValidationSupportChain implements IValidationSupport {
 		}
 	}
 
+	@Override
+	public void evictFromCache(IBaseResource theResource) {
+		ourLog.debug("Evicting {} from caches in {} validation support modules", theResource.getIdElement().getValue(), myChain.size());
+
+		for (IValidationSupport next : myChain) {
+			next.evictFromCache(theResource);
+		}
+
+		UrlUtil.CanonicalUrlParts canonicalUrl = UrlUtil.getCanonicalUrl(getFhirContext(), theResource);
+
+		evictFromCache(theResource, canonicalUrl.toCanonicalUrl());
+		if (canonicalUrl.hasVersion()) {
+			// if the resource has a version, we also need to evict the versionless url from the cache,
+			// since we don't know what version it represents
+			evictFromCache(theResource, canonicalUrl.url());
+		}
+
+		if (org.apache.commons.lang3.Strings.CS.equals(theResource.fhirType(), "StructureDefinition")) {
+			myHaveFetchedAllStructureDefinitions = false;
+		}
+	}
+
+	private void evictFromCache(IBaseResource theResource, String theCanonicalUrl) {
+		ResourceByUrlKey<?> key = switch (theResource.fhirType()) {
+			case "CodeSystem" -> new ResourceByUrlKey<>(ResourceByUrlKey.TypeEnum.CODESYSTEM, theCanonicalUrl);
+			case "StructureDefinition" -> new ResourceByUrlKey<>(ResourceByUrlKey.TypeEnum.STRUCTUREDEFINITION, theCanonicalUrl);
+			case "ValueSet" -> new ResourceByUrlKey<>(ResourceByUrlKey.TypeEnum.VALUESET, theCanonicalUrl);
+			default -> new TypedResourceByUrlKey<>(theResource.getClass(), theCanonicalUrl);
+		};
+		if (myExpiringCache != null) {
+			myExpiringCache.invalidate(key);
+		}
+		synchronized (myStructureDefinitionsByUrl) {
+			myStructureDefinitionsByUrl.remove(theCanonicalUrl);
+		}
+	}
+
 	/**
 	 * Invalidate the expiring cache, but not the permanent StructureDefinition cache
 	 *

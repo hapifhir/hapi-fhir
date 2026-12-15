@@ -678,7 +678,8 @@ public interface IValidationSupport {
 	 * @param theResource a FHIR resource that has been modified in the repository
 	 */
 	default void evictFromCache(IBaseResource theResource) {
-		// nothing
+		// If an implementer does not support targeted cache eviction, it should fall back to full cache invalidation.
+		invalidateCaches();
 	}
 
 	/**
