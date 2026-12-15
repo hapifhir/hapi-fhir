@@ -3,6 +3,7 @@ package ca.uhn.fhir.jpa.provider.r4;
 import ca.uhn.fhir.batch2.jobs.export.BulkDataExportProvider;
 import ca.uhn.fhir.batch2.model.JobInstance;
 import ca.uhn.fhir.i18n.Msg;
+import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.api.model.BulkExportJobResults;
@@ -41,13 +42,16 @@ import jakarta.annotation.Nonnull;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.Bundle;
+import org.hl7.fhir.r4.model.CanonicalType;
 import org.hl7.fhir.r4.model.CapabilityStatement;
 import org.hl7.fhir.r4.model.CodeType;
+import org.hl7.fhir.r4.model.Coding;
 import org.hl7.fhir.r4.model.Condition;
 import org.hl7.fhir.r4.model.DateType;
 import org.hl7.fhir.r4.model.Encounter;
 import org.hl7.fhir.r4.model.IdType;
 import org.hl7.fhir.r4.model.IntegerType;
+import org.hl7.fhir.r4.model.Meta;
 import org.hl7.fhir.r4.model.Organization;
 import org.hl7.fhir.r4.model.Parameters;
 import org.hl7.fhir.r4.model.Patient;
@@ -1331,6 +1335,229 @@ public class MultitenantServerR4Test extends BaseMultitenantResourceProviderR4Te
 			SystemRequestDetails requestDetails = new SystemRequestDetails();
 			requestDetails.setTenantId(theTenantName);
 			return requestDetails;
+		}
+	}
+
+	/**
+	 * The <code>$meta</code> operation at the type level and at the server level lists the tags, security labels and
+	 * profiles in use. These tests require that the operation lists meta information stored in the partition of the
+	 * request.
+	 */
+	// Created by Claude Fable 5.2
+	@Nested
+	class MetaOperationPartitionScope {
+
+		private static final String TAG_SYSTEM = "http://example.com/tag";
+		private static final String SECURITY_SYSTEM = "http://example.com/security";
+		private static final String PROFILE_USED_IN_TENANT_A = "http://example.com/profile/used-in-tenant-a";
+		private static final String PROFILE_USED_IN_TENANT_B = "http://example.com/profile/used-in-tenant-b";
+		private static final int DEFAULT_PARTITION_ID = 99;
+
+		@AfterEach
+		void restoreDefaultPartitionId() {
+			myPartitionSettings.setDefaultPartitionId(new PartitionSettings().getDefaultPartitionId());
+		}
+
+		@Test
+		void testTypeLevelMeta_inTenant_returnsOnlyMetaInfoFromTenantPartition() {
+			createPatient(
+					withTenant(TENANT_A),
+					withTag(TAG_SYSTEM, "tag-a"),
+					withSecurity(SECURITY_SYSTEM, "security-a"),
+					withProfile(PROFILE_USED_IN_TENANT_A));
+			createPatient(
+					withTenant(TENANT_B),
+					withTag(TAG_SYSTEM, "tag-b"),
+					withSecurity(SECURITY_SYSTEM, "security-b"),
+					withProfile(PROFILE_USED_IN_TENANT_B));
+
+			myTenantClientInterceptor.setTenantId(TENANT_A);
+			Meta meta = myClient.meta().get(Meta.class).fromType("Patient").execute();
+
+			assertThat(meta.getTag()).extracting(Coding::getCode).containsExactly("tag-a");
+			assertThat(meta.getSecurity()).extracting(Coding::getCode).containsExactly("security-a");
+			assertThat(meta.getProfile()).extracting(CanonicalType::getValue).containsExactly(PROFILE_USED_IN_TENANT_A);
+		}
+
+		@Test
+		void testServerLevelMeta_inTenant_returnsOnlyMetaInfoFromTenantPartition() {
+			createPatient(
+					withTenant(TENANT_A),
+					withTag(TAG_SYSTEM, "tag-a"),
+					withSecurity(SECURITY_SYSTEM, "security-a"),
+					withProfile(PROFILE_USED_IN_TENANT_A));
+			createObservation(
+					withTenant(TENANT_B),
+					withTag(TAG_SYSTEM, "tag-b"),
+					withSecurity(SECURITY_SYSTEM, "security-b"),
+					withProfile(PROFILE_USED_IN_TENANT_B));
+
+			myTenantClientInterceptor.setTenantId(TENANT_A);
+			Meta meta = myClient.meta().get(Meta.class).fromServer().execute();
+
+			assertThat(meta.getTag()).extracting(Coding::getCode).containsExactly("tag-a");
+			assertThat(meta.getSecurity()).extracting(Coding::getCode).containsExactly("security-a");
+			assertThat(meta.getProfile()).extracting(CanonicalType::getValue).containsExactly(PROFILE_USED_IN_TENANT_A);
+		}
+
+		@Test
+		void testTypeLevelMeta_inDefaultPartition_returnsOnlyMetaInfoFromDefaultPartition() {
+			createPatient(withTenant(JpaConstants.DEFAULT_PARTITION_NAME), withTag(TAG_SYSTEM, "tag-default"));
+			createPatient(withTenant(TENANT_B), withTag(TAG_SYSTEM, "tag-b"));
+
+			myTenantClientInterceptor.setTenantId(JpaConstants.DEFAULT_PARTITION_NAME);
+			Meta meta = myClient.meta().get(Meta.class).fromType("Patient").execute();
+
+			assertThat(meta.getTag()).extracting(Coding::getCode).containsExactly("tag-default");
+		}
+
+		@Test
+		void testServerLevelMeta_inDefaultPartition_returnsOnlyMetaInfoFromDefaultPartition() {
+			createPatient(withTenant(JpaConstants.DEFAULT_PARTITION_NAME), withTag(TAG_SYSTEM, "tag-default"));
+			createObservation(withTenant(TENANT_B), withTag(TAG_SYSTEM, "tag-b"));
+
+			myTenantClientInterceptor.setTenantId(JpaConstants.DEFAULT_PARTITION_NAME);
+			Meta meta = myClient.meta().get(Meta.class).fromServer().execute();
+
+			assertThat(meta.getTag()).extracting(Coding::getCode).containsExactly("tag-default");
+		}
+
+		@Test
+		void testTypeLevelMeta_forAllPartitions_returnsMetaInfoFromEveryPartition() {
+			createPatient(withTenant(JpaConstants.DEFAULT_PARTITION_NAME), withTag(TAG_SYSTEM, "tag-default"));
+			createPatient(withTenant(TENANT_A), withTag(TAG_SYSTEM, "tag-a"));
+			createPatient(withTenant(TENANT_B), withTag(TAG_SYSTEM, "tag-b"));
+
+			myTenantClientInterceptor.setTenantId(ProviderConstants.ALL_PARTITIONS_TENANT_NAME);
+			Meta meta = myClient.meta().get(Meta.class).fromType("Patient").execute();
+
+			assertThat(meta.getTag())
+					.extracting(Coding::getCode)
+					.containsExactlyInAnyOrder("tag-default", "tag-a", "tag-b");
+		}
+
+		@Test
+		void testServerLevelMeta_forAllPartitions_returnsMetaInfoFromEveryPartition() {
+			createPatient(withTenant(JpaConstants.DEFAULT_PARTITION_NAME), withTag(TAG_SYSTEM, "tag-default"));
+			createPatient(withTenant(TENANT_A), withTag(TAG_SYSTEM, "tag-a"));
+			createObservation(withTenant(TENANT_B), withTag(TAG_SYSTEM, "tag-b"));
+
+			myTenantClientInterceptor.setTenantId(ProviderConstants.ALL_PARTITIONS_TENANT_NAME);
+			Meta meta = myClient.meta().get(Meta.class).fromServer().execute();
+
+			assertThat(meta.getTag())
+					.extracting(Coding::getCode)
+					.containsExactlyInAnyOrder("tag-default", "tag-a", "tag-b");
+		}
+
+		@Test
+		void testTypeLevelMeta_forDefaultAndTenantPartitions_returnsOnlyMetaInfoFromThosePartitions() {
+			createPatient(withTenant(JpaConstants.DEFAULT_PARTITION_NAME), withTag(TAG_SYSTEM, "tag-default"));
+			createPatient(withTenant(TENANT_A), withTag(TAG_SYSTEM, "tag-a"));
+			createPatient(withTenant(TENANT_B), withTag(TAG_SYSTEM, "tag-b"));
+
+			// A tenant URL names one partition. A system request can name several, and here one of them is
+			// the default partition, which has no id.
+			SystemRequestDetails defaultAndTenantA = SystemRequestDetails.forRequestPartitionId(
+					RequestPartitionId.fromPartitionIds(Arrays.asList(null, TENANT_A_ID)));
+			Meta meta = myPatientDao.metaGetOperation(Meta.class, defaultAndTenantA);
+
+			assertThat(meta.getTag()).extracting(Coding::getCode).containsExactlyInAnyOrder("tag-default", "tag-a");
+		}
+
+		@Test
+		void testServerLevelMeta_forDefaultAndTenantPartitions_returnsOnlyMetaInfoFromThosePartitions() {
+			createPatient(withTenant(JpaConstants.DEFAULT_PARTITION_NAME), withTag(TAG_SYSTEM, "tag-default"));
+			createPatient(withTenant(TENANT_A), withTag(TAG_SYSTEM, "tag-a"));
+			createObservation(withTenant(TENANT_B), withTag(TAG_SYSTEM, "tag-b"));
+
+			SystemRequestDetails defaultAndTenantA = SystemRequestDetails.forRequestPartitionId(
+					RequestPartitionId.fromPartitionIds(Arrays.asList(null, TENANT_A_ID)));
+			Meta meta = mySystemDao.metaGetOperation(defaultAndTenantA);
+
+			assertThat(meta.getTag()).extracting(Coding::getCode).containsExactlyInAnyOrder("tag-default", "tag-a");
+		}
+
+		@Test
+		void testTypeLevelMeta_forSeveralTenantPartitions_returnsOnlyMetaInfoFromThosePartitions() {
+			createPatient(withTenant(JpaConstants.DEFAULT_PARTITION_NAME), withTag(TAG_SYSTEM, "tag-default"));
+			createPatient(withTenant(TENANT_A), withTag(TAG_SYSTEM, "tag-a"));
+			createPatient(withTenant(TENANT_B), withTag(TAG_SYSTEM, "tag-b"));
+			createPatient(withTenant(TENANT_C), withTag(TAG_SYSTEM, "tag-c"));
+
+			SystemRequestDetails tenantsAAndB = SystemRequestDetails.forRequestPartitionId(
+					RequestPartitionId.fromPartitionIds(TENANT_A_ID, TENANT_B_ID));
+			Meta meta = myPatientDao.metaGetOperation(Meta.class, tenantsAAndB);
+
+			assertThat(meta.getTag()).extracting(Coding::getCode).containsExactlyInAnyOrder("tag-a", "tag-b");
+		}
+
+		@Test
+		void testServerLevelMeta_forSeveralTenantPartitions_returnsOnlyMetaInfoFromThosePartitions() {
+			createPatient(withTenant(JpaConstants.DEFAULT_PARTITION_NAME), withTag(TAG_SYSTEM, "tag-default"));
+			createPatient(withTenant(TENANT_A), withTag(TAG_SYSTEM, "tag-a"));
+			createObservation(withTenant(TENANT_B), withTag(TAG_SYSTEM, "tag-b"));
+			createObservation(withTenant(TENANT_C), withTag(TAG_SYSTEM, "tag-c"));
+
+			SystemRequestDetails tenantsAAndB = SystemRequestDetails.forRequestPartitionId(
+					RequestPartitionId.fromPartitionIds(TENANT_A_ID, TENANT_B_ID));
+			Meta meta = mySystemDao.metaGetOperation(tenantsAAndB);
+
+			assertThat(meta.getTag()).extracting(Coding::getCode).containsExactlyInAnyOrder("tag-a", "tag-b");
+		}
+
+		@Test
+		void testTypeLevelMeta_inDefaultPartitionThatHasAnId_returnsOnlyMetaInfoFromDefaultPartition() {
+			myPartitionSettings.setDefaultPartitionId(DEFAULT_PARTITION_ID);
+			createPatient(withTenant(JpaConstants.DEFAULT_PARTITION_NAME), withTag(TAG_SYSTEM, "tag-default"));
+			createPatient(withTenant(TENANT_B), withTag(TAG_SYSTEM, "tag-b"));
+
+			myTenantClientInterceptor.setTenantId(JpaConstants.DEFAULT_PARTITION_NAME);
+			Meta meta = myClient.meta().get(Meta.class).fromType("Patient").execute();
+
+			assertThat(meta.getTag()).extracting(Coding::getCode).containsExactly("tag-default");
+		}
+
+		@Test
+		void testServerLevelMeta_inDefaultPartitionThatHasAnId_returnsOnlyMetaInfoFromDefaultPartition() {
+			myPartitionSettings.setDefaultPartitionId(DEFAULT_PARTITION_ID);
+			createPatient(withTenant(JpaConstants.DEFAULT_PARTITION_NAME), withTag(TAG_SYSTEM, "tag-default"));
+			createObservation(withTenant(TENANT_B), withTag(TAG_SYSTEM, "tag-b"));
+
+			myTenantClientInterceptor.setTenantId(JpaConstants.DEFAULT_PARTITION_NAME);
+			Meta meta = myClient.meta().get(Meta.class).fromServer().execute();
+
+			assertThat(meta.getTag()).extracting(Coding::getCode).containsExactly("tag-default");
+		}
+
+		@Test
+		void testTypeLevelMeta_inTenant_selectsThePartitionOfTheRequest() {
+			List<RequestPartitionId> selectedPartitions = new ArrayList<>();
+			myInterceptorRegistry.registerAnonymousInterceptor(
+					Pointcut.STORAGE_PARTITION_SELECTED,
+					(thePointcut, theArgs) -> selectedPartitions.add(theArgs.get(RequestPartitionId.class)));
+
+			myTenantClientInterceptor.setTenantId(TENANT_A);
+			myClient.meta().get(Meta.class).fromType("Patient").execute();
+
+			assertThat(selectedPartitions)
+					.isNotEmpty()
+					.allSatisfy(selected -> assertThat(selected.getPartitionIds()).containsExactly(TENANT_A_ID));
+		}
+
+		@Test
+		void testServerLevelMeta_inTenant_selectsThePartitionOfTheRequest() {
+			List<RequestPartitionId> selectedPartitions = new ArrayList<>();
+			myInterceptorRegistry.registerAnonymousInterceptor(
+					Pointcut.STORAGE_PARTITION_SELECTED,
+					(thePointcut, theArgs) -> selectedPartitions.add(theArgs.get(RequestPartitionId.class)));
+
+			myTenantClientInterceptor.setTenantId(TENANT_A);
+			myClient.meta().get(Meta.class).fromServer().execute();
+
+			assertThat(selectedPartitions)
+					.isNotEmpty()
+					.allSatisfy(selected -> assertThat(selected.getPartitionIds()).containsExactly(TENANT_A_ID));
 		}
 	}
 }
