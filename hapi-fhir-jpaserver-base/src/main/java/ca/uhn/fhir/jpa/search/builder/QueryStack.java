@@ -2605,6 +2605,10 @@ public class QueryStack {
 			join = tokenJoin;
 		}
 
+		// A :not on the leaf of a chain: the chained reference predicate confines the link rows to their partition
+		if (paramInverted && theSourceJoinColumn != null) {
+			return predicate;
+		}
 		return join.combineWithRequestPartitionIdPredicate(theRequestPartitionId, predicate);
 	}
 

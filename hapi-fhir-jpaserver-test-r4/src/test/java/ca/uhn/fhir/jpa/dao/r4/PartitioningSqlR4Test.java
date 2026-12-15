@@ -3472,8 +3472,9 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 
 	@ParameterizedTest
 	@CsvSource({
-		"_type,        Patient",
-		"_lastUpdated, gt2000-01-01"
+		"_type,          Patient",
+		"_lastUpdated,   gt2000-01-01",
+		"identifier:not, http://foo|B"
 	})
 	void testSearch_ChainedRefParam_OnlyMatchesRequestPartition(String theChain, String theValue) {
 		IIdType patientId1 = createPatient(withCreatePartition(1), withActiveTrue());
