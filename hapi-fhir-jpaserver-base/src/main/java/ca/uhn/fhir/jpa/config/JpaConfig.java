@@ -205,7 +205,6 @@ import ca.uhn.fhir.jpa.util.MemoryCacheService;
 import ca.uhn.fhir.jpa.util.PartitionedIdModeVerificationSvc;
 import ca.uhn.fhir.jpa.util.PersistenceContextProvider;
 import ca.uhn.fhir.jpa.validation.JpaValidationSupportChain;
-import ca.uhn.fhir.jpa.validation.ResourceLoaderImpl;
 import ca.uhn.fhir.jpa.validation.ValidationSettings;
 import ca.uhn.fhir.model.api.IPrimitiveDatatype;
 import ca.uhn.fhir.replacereferences.PreviousResourceVersionRestorer;
@@ -998,11 +997,6 @@ public class JpaConfig {
 	@Bean
 	public IndexNamePrefixLayoutStrategy indexLayoutStrategy() {
 		return new IndexNamePrefixLayoutStrategy();
-	}
-
-	@Bean
-	public ResourceLoaderImpl jpaResourceLoader() {
-		return new ResourceLoaderImpl();
 	}
 
 	@Bean

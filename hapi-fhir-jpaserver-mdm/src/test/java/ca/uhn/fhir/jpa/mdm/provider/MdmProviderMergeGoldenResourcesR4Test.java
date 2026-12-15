@@ -12,6 +12,7 @@ import ca.uhn.fhir.mdm.api.MdmMatchResultEnum;
 import ca.uhn.fhir.mdm.util.MdmResourceUtil;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
+import ca.uhn.fhir.rest.server.provider.ProviderConstants;
 import ca.uhn.fhir.util.TerserUtil;
 import org.hl7.fhir.r4.model.Patient;
 import org.hl7.fhir.r4.model.StringType;
@@ -116,6 +117,8 @@ public class MdmProviderMergeGoldenResourcesR4Test extends BaseMdmProviderR4Test
 	@Test
 	public void testMergeOnSamePartition() {
 		myPartitionSettings.setPartitioningEnabled(true);
+		myInterceptorRegistry.registerInterceptor(myTenantPartitionInterceptor);
+		myRequestDetails.setTenantId(PARTITION_1);
 		myPartitionLookupSvc.createPartition(new PartitionEntity().setId(1).setName(PARTITION_1), null);
 		RequestPartitionId requestPartitionId = RequestPartitionId.fromPartitionId(1);
 		Patient fromGoldenPatient = createPatientOnPartition(new Patient(), true, false, requestPartitionId);
@@ -151,6 +154,8 @@ public class MdmProviderMergeGoldenResourcesR4Test extends BaseMdmProviderR4Test
 	@Test
 	public void testMergeOnDifferentPartitions() {
 		myPartitionSettings.setPartitioningEnabled(true);
+		myInterceptorRegistry.registerInterceptor(myTenantPartitionInterceptor);
+		myRequestDetails.setTenantId(ProviderConstants.ALL_PARTITIONS_TENANT_NAME);
 		myMdmSettings.setSearchAllPartitionForMatch(false);
 		myPartitionLookupSvc.createPartition(new PartitionEntity().setId(1).setName(PARTITION_1), null);
 		RequestPartitionId requestPartitionId1 = RequestPartitionId.fromPartitionId(1);
