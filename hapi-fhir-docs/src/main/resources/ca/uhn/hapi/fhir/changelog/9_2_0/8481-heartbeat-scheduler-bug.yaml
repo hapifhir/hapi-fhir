@@ -1,0 +1,5 @@
+---
+type: fix
+issue: 8481
+title: "Fixed an issue where batch2 heartbeat jobs would be scheduled, but never unscheduled.
+"

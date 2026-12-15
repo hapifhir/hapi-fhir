@@ -79,8 +79,11 @@ public class WorkChunkHeartbeatService {
 		definition.setJobClass(HeartbeatJob.class);
 		definition.setId(jobId);
 		definition.addJobData(CHUNK_ID, theChunkId);
-		TriggerKey key = definition.toTriggerKey();
+
+		// scheduleLocalJob assigns the default group to the definition, so the key
+		// must be built afterwards or it will not match the scheduled trigger
 		myScheduleSvc.scheduleLocalJob(myHeartbeatInterval.toMillis(), definition);
+		TriggerKey key = definition.toTriggerKey();
 		return () -> myScheduleSvc.unscheduleLocalJobs(key);
 	}
 
