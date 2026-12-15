@@ -45,6 +45,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -1544,7 +1545,7 @@ public abstract class ValueSetExpansionHSearchTestCases extends BaseJpaR4Test {
 		public void expandValueSet_withCodeAccumulator_includesConceptsWithDesignations() {
 			createCodeSystem();
 
-			when(myValueSetCodeAccumulator.getCapacityRemaining()).thenReturn(100);
+			when(myValueSetCodeAccumulator.getCapacityRemaining()).thenReturn(OptionalInt.of(100));
 
 			ValueSet vs = new ValueSet();
 			ValueSet.ConceptSetComponent include = vs.getCompose().addInclude();

@@ -25,6 +25,7 @@ import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 
 import java.util.Collection;
+import java.util.OptionalInt;
 
 public interface IValueSetConceptAccumulator {
 
@@ -76,14 +77,20 @@ public interface IValueSetConceptAccumulator {
 	@Deprecated(since = "9.0.0", forRemoval = true)
 	void excludeConcept(String theSystem, String theCode);
 
-	@Nullable
-	default Integer getCapacityRemaining() {
-		return null;
+	/**
+	 * @return The number of concepts this accumulator still accepts, or empty if it has no limit
+	 */
+	@Nonnull
+	default OptionalInt getCapacityRemaining() {
+		return OptionalInt.empty();
 	}
 
-	@Nullable
-	default Integer getSkipCountRemaining() {
-		return null;
+	/**
+	 * @return The number of concepts this accumulator still skips before it adds any, or empty if it skips none
+	 */
+	@Nonnull
+	default OptionalInt getSkipCountRemaining() {
+		return OptionalInt.empty();
 	}
 
 	default boolean isTrackingHierarchy() {

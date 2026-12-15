@@ -161,6 +161,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.StringTokenizer;
 import java.util.UUID;
@@ -176,7 +177,6 @@ import static java.lang.String.join;
 import static java.util.stream.Collectors.joining;
 import static java.util.stream.Collectors.toList;
 import static java.util.stream.Collectors.toSet;
-import static org.apache.commons.lang3.ObjectUtils.defaultIfNull;
 import static org.apache.commons.lang3.StringUtils.defaultIfBlank;
 import static org.apache.commons.lang3.StringUtils.defaultString;
 import static org.apache.commons.lang3.StringUtils.isBlank;
@@ -600,12 +600,10 @@ public class TermReadSvcImpl implements ITermReadSvc {
 			boolean theOracle) {
 		// NOTE: if you modifiy the logic here, look to `expandConceptsOracle` and see if your new code applies to its
 		// copy pasted sibling
-		Integer offset = theAccumulator.getSkipCountRemaining();
-		offset = ObjectUtils.defaultIfNull(offset, 0);
+		int offset = theAccumulator.getSkipCountRemaining().orElse(0);
 		offset = Math.min(offset, theTermValueSet.getTotalConcepts().intValue());
 
-		Integer count = theAccumulator.getCapacityRemaining();
-		count = defaultIfNull(count, myStorageSettings.getMaximumExpansionSize());
+		int count = theAccumulator.getCapacityRemaining().orElse(myStorageSettings.getMaximumExpansionSize());
 
 		int conceptsExpanded = 0;
 		int designationsExpanded = 0;
@@ -722,10 +720,9 @@ public class TermReadSvcImpl implements ITermReadSvc {
 			String systemVersion = concept.getSystemVersion();
 
 			if (theAdd) {
-				if (theAccumulator.getCapacityRemaining() != null) {
-					if (theAccumulator.getCapacityRemaining() == 0) {
-						break;
-					}
+				OptionalInt capacityRemaining = theAccumulator.getCapacityRemaining();
+				if (capacityRemaining.isPresent() && capacityRemaining.getAsInt() == 0) {
+					break;
 				}
 
 				Long sourceConceptPid = pidToSourcePid.get(nextPid);
@@ -830,8 +827,7 @@ public class TermReadSvcImpl implements ITermReadSvc {
 		ourLog.debug("Working with {}", valueSetInfo);
 
 		// Offset can't be combined with excludes
-		Integer skipCountRemaining = theValueSetCodeAccumulator.getSkipCountRemaining();
-		if (skipCountRemaining != null && skipCountRemaining > 0) {
+		if (theValueSetCodeAccumulator.getSkipCountRemaining().orElse(0) > 0) {
 			if (!theValueSetToExpand.getCompose().getExclude().isEmpty()) {
 				String msg = myContext
 						.getLocalizer()
@@ -981,10 +977,8 @@ public class TermReadSvcImpl implements ITermReadSvc {
 				ourLog.debug(
 						"Starting {} expansion around ValueSet: {}", (theAdd ? "inclusion" : "exclusion"), valueSetUrl);
 
-				ExpansionFilter subExpansionFilter = new ExpansionFilter(
-						theExpansionFilter,
-						theIncludeOrExclude.getFilter(),
-						theValueSetCodeAccumulator.getCapacityRemaining());
+				ExpansionFilter subExpansionFilter =
+						new ExpansionFilter(theExpansionFilter, theIncludeOrExclude.getFilter());
 
 				// TODO: DM 2019-09-10 - This is problematic because an incorrect URL that matches ValueSet.id will not
 				// be found in the terminology tables but will yield a ValueSet here. Depending on the ValueSet, the
@@ -1260,9 +1254,10 @@ public class TermReadSvcImpl implements ITermReadSvc {
 		 * Lucene in order to be more efficient.
 		 */
 		if (theAdd) {
-			Integer accumulatorCapacityRemaining = theValueSetCodeAccumulator.getCapacityRemaining();
-			if (accumulatorCapacityRemaining != null) {
-				maxResultsPerBatch = (int) Math.min(maxResultsPerBatch, (long) accumulatorCapacityRemaining + 1);
+			OptionalInt accumulatorCapacityRemaining = theValueSetCodeAccumulator.getCapacityRemaining();
+			if (accumulatorCapacityRemaining.isPresent()) {
+				maxResultsPerBatch =
+						(int) Math.min(maxResultsPerBatch, (long) accumulatorCapacityRemaining.getAsInt() + 1);
 			}
 		}
 		return maxResultsPerBatch > 0 ? Optional.of(maxResultsPerBatch) : Optional.empty();

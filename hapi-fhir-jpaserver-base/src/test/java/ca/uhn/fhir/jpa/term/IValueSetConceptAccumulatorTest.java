@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.OptionalInt;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
@@ -62,6 +63,48 @@ class IValueSetConceptAccumulatorTest {
 		assertThat(accumulator.getContains())
 				.extracting(ValueSet.ValueSetExpansionContainsComponent::getCode)
 				.containsExactly("A");
+	}
+
+	@Test
+	void getCapacityRemaining_implementationWithoutLimit_isEmpty() {
+		assertThat(new LegacyAccumulator().getCapacityRemaining()).isEmpty();
+	}
+
+	@Test
+	void getSkipCountRemaining_implementationWithoutOffset_isEmpty() {
+		assertThat(new LegacyAccumulator().getSkipCountRemaining()).isEmpty();
+	}
+
+	@Test
+	void getSkipCountRemaining_inMemoryAccumulator_countsDownToZero() {
+		ValueSetExpansionComponentWithConceptAccumulator accumulator =
+				new ValueSetExpansionComponentWithConceptAccumulator(FhirContext.forR4Cached(), 100, false);
+		accumulator.setSkipCountRemaining(1);
+		OptionalInt beforeAnyCode = accumulator.getSkipCountRemaining();
+		accumulator.includeConceptWithDesignations(CS_URL, "A", null, null, null, null, null);
+		accumulator.includeConceptWithDesignations(CS_URL, "B", null, null, null, null, null);
+
+		assertThat(beforeAnyCode).hasValue(1);
+		assertThat(accumulator.getSkipCountRemaining()).hasValue(0);
+		assertThat(accumulator.getContains())
+				.extracting(ValueSet.ValueSetExpansionContainsComponent::getCode)
+				.containsExactly("B");
+	}
+
+	@Test
+	void getCapacityRemaining_inMemoryAccumulator_countsDownToZero() {
+		ValueSetExpansionComponentWithConceptAccumulator accumulator =
+				new ValueSetExpansionComponentWithConceptAccumulator(FhirContext.forR4Cached(), 2, false);
+		accumulator.includeConceptWithDesignations(CS_URL, "A", null, null, null, null, null);
+		OptionalInt afterOneCode = accumulator.getCapacityRemaining();
+		accumulator.includeConceptWithDesignations(CS_URL, "B", null, null, null, null, null);
+		accumulator.includeConceptWithDesignations(CS_URL, "C", null, null, null, null, null);
+
+		assertThat(afterOneCode).hasValue(1);
+		assertThat(accumulator.getCapacityRemaining()).hasValue(0);
+		assertThat(accumulator.getContains())
+				.extracting(ValueSet.ValueSetExpansionContainsComponent::getCode)
+				.containsExactly("A", "B");
 	}
 
 	/**
