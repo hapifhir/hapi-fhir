@@ -766,7 +766,8 @@ public class PatientIdPartitionInterceptor {
 				// Server-level operations that act on every patient compartment, so they need all partitions
 				if (ProviderConstants.OPERATION_EXPORT.equals(extendedOp)
 						|| ProviderConstants.OPERATION_EXPORT_POLL_STATUS.equals(extendedOp)
-						|| ProviderConstants.OPERATION_EXPUNGE.equals(extendedOp)) {
+						|| ProviderConstants.OPERATION_EXPUNGE.equals(extendedOp)
+						|| ProviderConstants.OPERATION_META.equals(extendedOp)) {
 					return provideNonPatientSpecificCompartment();
 				}
 				break;

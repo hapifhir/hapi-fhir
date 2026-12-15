@@ -71,6 +71,7 @@ import org.hl7.fhir.r4.model.ExplanationOfBenefit;
 import org.hl7.fhir.r4.model.Group;
 import org.hl7.fhir.r4.model.IdType;
 import org.hl7.fhir.r4.model.Identifier;
+import org.hl7.fhir.r4.model.Meta;
 import org.hl7.fhir.r4.model.Observation;
 import org.hl7.fhir.r4.model.OperationOutcome;
 import org.hl7.fhir.r4.model.Organization;
@@ -2099,6 +2100,31 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 		patient.setActive(true);
 		DaoMethodOutcome update = myPatientDao.update(patient, mySrd);
 		return (Patient) update.getResource();
+	}
+
+	// Created by Claude Fable 5.2
+	@Test
+	public void testServerLevelMeta_returnsMetaInfoFromEveryPartition() {
+		// Patient/A and Patient/B hash to different partitions, and Organization/C is stored in the default partition
+		Patient patientA = new Patient();
+		patientA.setId("Patient/A");
+		patientA.getMeta().addTag("http://example.com/tag", "tag-a", null);
+		myPatientDao.update(patientA, mySrd);
+
+		Patient patientB = new Patient();
+		patientB.setId("Patient/B");
+		patientB.getMeta().addTag("http://example.com/tag", "tag-b", null);
+		myPatientDao.update(patientB, mySrd);
+
+		Organization organizationC = new Organization();
+		organizationC.setId("Organization/C");
+		organizationC.getMeta().addTag("http://example.com/tag", "tag-c", null);
+		myOrganizationDao.update(organizationC, mySrd);
+
+		Meta meta = myClient.meta().get(Meta.class).fromServer().execute();
+
+		// A server-level request names no patient, which means no single partition can answer it
+		assertThat(meta.getTag()).extracting(Coding::getCode).containsExactlyInAnyOrder("tag-a", "tag-b", "tag-c");
 	}
 
 	@Test
