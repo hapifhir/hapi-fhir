@@ -27,6 +27,7 @@ import ca.uhn.fhir.test.utilities.SearchTestUtil;
 import ca.uhn.fhir.test.utilities.server.RestfulServerConfigurerExtension;
 import ca.uhn.fhir.test.utilities.server.RestfulServerExtension;
 import ca.uhn.fhir.util.VersionEnum;
+import net.ttddyy.dsproxy.support.ProxyDataSourceBuilder;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r5.model.Bundle;
@@ -237,7 +238,12 @@ public abstract class BaseDatabasePartitionModeIT extends BaseJpaTest implements
 			schemaMigrator.migrate();
 			ourLog.info("Migration complete");
 
-			return dataSource;
+			// Wrap so that myCaptureQueriesListener sees the queries these tests assert on. The parent
+			// TestR5Config does this too, but this class overrides dataSource() wholesale.
+			return ProxyDataSourceBuilder.create(dataSource)
+				.afterQuery(captureQueriesListener())
+				.afterMethod(captureQueriesListener())
+				.build();
 		}
 
 		@Bean
