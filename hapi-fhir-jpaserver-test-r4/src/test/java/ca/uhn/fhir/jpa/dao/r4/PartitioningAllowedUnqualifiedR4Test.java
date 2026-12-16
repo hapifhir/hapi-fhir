@@ -212,6 +212,23 @@ public class PartitioningAllowedUnqualifiedR4Test extends BasePartitioningR4Test
 	}
 
 	@Test
+	void testHasQuery_SourcesInRequestPartition_SourceTypeAssignedElsewhere_StillMatches() {
+		addNextTargetPartitionForCreate(1);
+		IIdType patientId = createPatient(withActiveTrue());
+		addNextTargetPartitionForCreate(1);
+		createObservation(withSubject(patientId), withObservationCode("http://foo", "code"));
+		myPartitionInterceptor.addTypeToPartitionId("Observation", RequestPartitionId.fromPartitionId(2));
+
+		addNextTargetPartitionsForRead(1);
+		SearchParameterMap params = SearchParameterMap
+			.newSynchronous()
+			.add(Constants.PARAM_HAS, new HasParam("Observation", "subject", "code", "http://foo|code"));
+		IBundleProvider results = myPatientDao.search(params, mySrd);
+
+		assertThat(toUnqualifiedVersionlessIds(results)).containsExactly(patientId);
+	}
+
+	@Test
 	void testHasQuery_DatabasePartitionMode_SourcesInOtherPartition_OnlyMatchesRequestPartition() {
 		myPartitionSettings.setDatabasePartitionMode(true);
 		try {

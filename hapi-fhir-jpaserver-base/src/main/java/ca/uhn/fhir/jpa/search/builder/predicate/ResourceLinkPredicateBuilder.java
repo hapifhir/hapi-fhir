@@ -333,6 +333,7 @@ public class ResourceLinkPredicateBuilder extends BaseJoiningPredicateBuilder im
 		RequestPartitionId sourcePartitionId =
 				myRequestPartitionHelperSvc.determineReadPartitionForRequestForSearchType(
 						theRequest, theSourceResourceType);
+		// As for chain targets: in named mode the request partition is a likely home for the sources too
 		if (!myPartitionSettings.isUnnamedPartitionMode()) {
 			sourcePartitionId = sourcePartitionId.mergeIds(theRequestPartitionId);
 		}
