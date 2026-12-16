@@ -49,6 +49,7 @@ import ca.uhn.fhir.rest.server.exceptions.InternalErrorException;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.servlet.ServletRequestDetails;
 import ca.uhn.fhir.rest.server.util.CompositeInterceptorBroadcaster;
+import ca.uhn.fhir.rest.server.util.ICachedSearchDetails;
 import ca.uhn.fhir.system.HapiSystemProperties;
 import ca.uhn.fhir.util.AsyncUtil;
 import ca.uhn.fhir.util.StopWatch;
@@ -594,6 +595,17 @@ public class SearchTask implements Callable<Void> {
 	 */
 	@SuppressWarnings({"rawtypes", "unchecked"})
 	private void doSearch() {
+		// Interceptor: STORAGE_PRESEARCH_EXECUTED
+		myCompositeBroadcaster.ifHasCallHooks(Pointcut.STORAGE_PRESEARCH_EXECUTED, () -> {
+			HookParams params = new HookParams();
+			params.add(RequestDetails.class, myRequest);
+			params.addIfMatchesType(ServletRequestDetails.class, myRequest);
+			params.add(RequestPartitionId.class, myRequestPartitionId);
+			params.add(SearchParameterMap.class, myParams);
+			params.add(ICachedSearchDetails.class, mySearch);
+			return params;
+		});
+
 		/*
 		 * If the user has explicitly requested a _count, perform a
 		 *

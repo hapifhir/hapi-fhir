@@ -28,6 +28,7 @@ import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.dao.ISearchBuilder;
 import ca.uhn.fhir.jpa.dao.ISearchResultConsumer;
+import ca.uhn.fhir.jpa.dao.NonPersistedSearch;
 import ca.uhn.fhir.jpa.dao.SearchBuilderFactory;
 import ca.uhn.fhir.jpa.dao.SearchProgressTracker;
 import ca.uhn.fhir.jpa.dao.tx.HapiTransactionService;
@@ -46,6 +47,7 @@ import ca.uhn.fhir.rest.server.SimpleBundleProvider;
 import ca.uhn.fhir.rest.server.interceptor.ServerInterceptorUtil;
 import ca.uhn.fhir.rest.server.servlet.ServletRequestDetails;
 import ca.uhn.fhir.rest.server.util.CompositeInterceptorBroadcaster;
+import ca.uhn.fhir.rest.server.util.ICachedSearchDetails;
 import jakarta.persistence.EntityManager;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -93,6 +95,7 @@ public class SynchronousSearchSvcImpl implements ISynchronousSearchSvc {
 	@Override
 	@SuppressWarnings({"rawtypes", "unchecked"})
 	public IBundleProvider executeQuery(
+			String theResourceType,
 			SearchParameterMap theParams,
 			RequestDetails theRequestDetails,
 			String theSearchUuid,
@@ -108,12 +111,26 @@ public class SynchronousSearchSvcImpl implements ISynchronousSearchSvc {
 				: isWantCount(myStorageSettings.getDefaultTotalMode());
 		boolean wantCount = theParamWantOnlyCount || theParamOrConfigWantCount;
 
+		IInterceptorBroadcaster compositeBroadcaster =
+				CompositeInterceptorBroadcaster.newCompositeBroadcaster(myInterceptorBroadcaster, theRequestDetails);
+
 		// Execute the query and make sure we return distinct results
 		return myTxService
 				.withRequest(theRequestDetails)
 				.withRequestPartitionId(theRequestPartitionId)
 				.readOnly()
 				.execute(() -> {
+					// Interceptor: STORAGE_PRESEARCH_EXECUTED
+					compositeBroadcaster.ifHasCallHooks(Pointcut.STORAGE_PRESEARCH_EXECUTED, () -> {
+						HookParams params = new HookParams();
+						params.add(RequestDetails.class, theRequestDetails);
+						params.addIfMatchesType(ServletRequestDetails.class, theRequestDetails);
+						params.add(RequestPartitionId.class, theRequestPartitionId);
+						params.add(ICachedSearchDetails.class, new NonPersistedSearch(theResourceType));
+						params.add(SearchParameterMap.class, theParams);
+						return params;
+					});
+
 					Long count = 0L;
 					if (wantCount) {
 
@@ -183,9 +200,6 @@ public class SynchronousSearchSvcImpl implements ISynchronousSearchSvc {
 					}
 
 					JpaPreResourceAccessDetails accessDetails = new JpaPreResourceAccessDetails(pids, () -> theSb);
-					IInterceptorBroadcaster compositeBroadcaster =
-							CompositeInterceptorBroadcaster.newCompositeBroadcaster(
-									myInterceptorBroadcaster, theRequestDetails);
 					if (compositeBroadcaster.hasHooks(Pointcut.STORAGE_PREACCESS_RESOURCES)) {
 						HookParams params = new HookParams()
 								.add(IPreResourceAccessDetails.class, accessDetails)
@@ -357,6 +371,7 @@ public class SynchronousSearchSvcImpl implements ISynchronousSearchSvc {
 		final ISearchBuilder sb = mySearchBuilderFactory.newSearchBuilder(theResourceType, resourceTypeClass);
 		sb.setFetchSize(mySyncSize);
 		return executeQuery(
+				theResourceType,
 				theSearchParameterMap,
 				null,
 				searchUuid,

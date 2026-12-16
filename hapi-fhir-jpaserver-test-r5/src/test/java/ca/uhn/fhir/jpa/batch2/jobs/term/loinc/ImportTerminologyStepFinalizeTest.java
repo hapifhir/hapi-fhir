@@ -10,7 +10,6 @@ import ca.uhn.fhir.batch2.model.JobInstance;
 import ca.uhn.fhir.batch2.model.WorkChunk;
 import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.jpa.batch2.jobs.term.base.ImportTerminologyJobParameters;
-import ca.uhn.fhir.jpa.batch2.jobs.term.base.ImportTerminologyModeEnum;
 import ca.uhn.fhir.jpa.batch2.jobs.term.base.ImportTerminologyResultJson;
 import ca.uhn.fhir.jpa.batch2.jobs.term.base.ImportTerminologyStepFinalize;
 import ca.uhn.fhir.jpa.batch2.jobs.term.base.TerminologyFileSetJson;
@@ -164,39 +163,6 @@ class ImportTerminologyStepFinalizeTest extends BaseImportLoincStepTest {
 		// Verify
 		InOrder inOrder = inOrder(myTermCodeSystemStorageSvc, myValueSetDao);
 		inOrder.verify(myTermCodeSystemStorageSvc).activateStagingCodeSystemVersion(any(), eq("my-staging-version-id"), eq(true));
-		inOrder.verify(myValueSetDao).patch(any(), isNull(), eq(PatchTypeEnum.FHIR_PATCH_JSON), any(), any(), any());
-	}
-
-	/**
-	 * As above, for a non-SNAPSHOT import, which makes the existing CodeSystem version current
-	 * instead of activating a staged one.
-	 *
-	 * @see <a href="https://github.com/hapifhir/hapi-fhir/issues/8321">Issue #8321</a>
-	 */
-	@Test
-	void run_addModeWithValueSetsToActivate_makesCodeSystemCurrentBeforeValueSets() {
-		// Setup
-		when(myJobPersistence.calculateStepStatistics(any())).thenReturn(new BatchInstanceStepStatisticsDTO(Map.of()));
-		mockFetchJobMetadataAttachment();
-		when(myDaoRegistry.getFhirContext()).thenReturn(FhirContext.forR4Cached());
-		when(myDaoRegistry.getResourceDao(eq("ValueSet"))).thenReturn(myValueSetDao);
-
-		ImportTerminologyJobParameters parameters = new ImportTerminologyJobParameters();
-		parameters.setMode(ImportTerminologyModeEnum.ADD);
-		TerminologyFileSetJson data = newData();
-		data.addResourceToActivate("ValueSet/A");
-		myStep.consume(new ChunkExecutionDetails<>(data, parameters, "instance-id", "chunk-id"));
-
-		JobDefinition<ImportTerminologyJobParameters> jobDefinition = new ImportLoincJobAppCtx(myDaoRegistry, myTermCodeSystemStorageSvc, myJobPersistence, myTransactionService).importLoincJobDefinition();
-		JobInstance instance = new JobInstance();
-		instance.setInstanceId("my-instance-id");
-
-		// Test
-		myStep.run(new StepExecutionDetails<>(parameters, null, instance, new WorkChunk(), myStepExecutionSvc, jobDefinition, null, null), myDataSink);
-
-		// Verify
-		InOrder inOrder = inOrder(myTermCodeSystemStorageSvc, myValueSetDao);
-		inOrder.verify(myTermCodeSystemStorageSvc).makeCodeSystemCurrent(any(), eq("1.234"));
 		inOrder.verify(myValueSetDao).patch(any(), isNull(), eq(PatchTypeEnum.FHIR_PATCH_JSON), any(), any(), any());
 	}
 

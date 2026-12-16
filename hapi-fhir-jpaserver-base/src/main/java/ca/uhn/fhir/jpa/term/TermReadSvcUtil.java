@@ -19,6 +19,7 @@
  */
 package ca.uhn.fhir.jpa.term;
 
+import jakarta.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -63,5 +64,14 @@ public class TermReadSvcUtil {
 		boolean isNoVersion = !theUrl.contains("|");
 
 		return isLoincCodeSystem && isNoVersion;
+	}
+
+	/**
+	 * Whether an exclude that names the given code system version removes a concept of the given version. An exclude
+	 * without a version removes every version. A concept without a version came from an include that names none, so
+	 * every exclude applies to it.
+	 */
+	static boolean excludeAppliesToVersion(@Nullable String theExcludeVersion, @Nullable String theConceptVersion) {
+		return isBlank(theExcludeVersion) || isBlank(theConceptVersion) || theExcludeVersion.equals(theConceptVersion);
 	}
 }
