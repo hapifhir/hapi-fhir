@@ -1,0 +1,5 @@
+---
+type: security
+issue: 9035
+title: "Previously, with partitioning enabled, the type-level `Patient/$everything` and `Encounter/$everything`
+  operations returned resources from every partition. They now only return resources in the request partition."
