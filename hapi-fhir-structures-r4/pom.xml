@@ -65,10 +65,6 @@
 			<artifactId>ST4</artifactId>
 			<optional>true</optional>
 		</dependency>
-		<dependency>
-			<groupId>org.ogce</groupId>
-			<artifactId>xpp3</artifactId>
-		</dependency>
 
 
 		<!--

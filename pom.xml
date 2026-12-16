@@ -1265,7 +1265,6 @@
 		<xerces_version>2.12.2</xerces_version>
 		<xml_patch_version>0.3.1</xml_patch_version>
 		<xmlunit_version>2.10.0</xmlunit_version>
-		<xpp3_version>1.1.6</xpp3_version>
 		<zjsonpatch_version>0.6.2</zjsonpatch_version>
 		<!-- only required for third party libraries when generating JavaDoc. Not to be used internally. -->
 		<spotbugs_annotations_version>4.9.8</spotbugs_annotations_version>
@@ -1299,11 +1298,6 @@
 				<artifactId>org.hl7.fhir.convertors</artifactId>
 				<version>${fhir_core_version}</version>
 				<exclusions>
-					<!-- Core 7 switched to the org.codelibs xpp3 fork. HAPI keeps org.ogce:xpp3 to avoid duplicate org.xmlpull classes -->
-					<exclusion>
-						<groupId>org.codelibs</groupId>
-						<artifactId>xpp3</artifactId>
-					</exclusion>
 					<!-- Excluded because no HAPI FHIR class uses these jars, not because of a CVE -->
 					<exclusion>
 						<groupId>ca.uhn.hapi.fhir</groupId>
@@ -1323,72 +1317,32 @@
 				<groupId>ca.uhn.hapi.fhir</groupId>
 				<artifactId>org.hl7.fhir.dstu2</artifactId>
 				<version>${fhir_core_version}</version>
-				<exclusions>
-					<!-- Core 7 switched to the org.codelibs xpp3 fork. HAPI keeps org.ogce:xpp3 to avoid duplicate org.xmlpull classes -->
-					<exclusion>
-						<groupId>org.codelibs</groupId>
-						<artifactId>xpp3</artifactId>
-					</exclusion>
-				</exclusions>
 			</dependency>
 			<dependency>
 				<groupId>ca.uhn.hapi.fhir</groupId>
 				<artifactId>org.hl7.fhir.dstu2016may</artifactId>
 				<version>${fhir_core_version}</version>
-				<exclusions>
-					<!-- Core 7 switched to the org.codelibs xpp3 fork. HAPI keeps org.ogce:xpp3 to avoid duplicate org.xmlpull classes -->
-					<exclusion>
-						<groupId>org.codelibs</groupId>
-						<artifactId>xpp3</artifactId>
-					</exclusion>
-				</exclusions>
 			</dependency>
 			<dependency>
 				<groupId>ca.uhn.hapi.fhir</groupId>
 				<artifactId>org.hl7.fhir.dstu3</artifactId>
 				<version>${fhir_core_version}</version>
-				<exclusions>
-					<!-- Core 7 switched to the org.codelibs xpp3 fork. HAPI keeps org.ogce:xpp3 to avoid duplicate org.xmlpull classes -->
-					<exclusion>
-						<groupId>org.codelibs</groupId>
-						<artifactId>xpp3</artifactId>
-					</exclusion>
-				</exclusions>
 			</dependency>
 			<dependency>
 				<groupId>ca.uhn.hapi.fhir</groupId>
 				<artifactId>org.hl7.fhir.r4</artifactId>
 				<version>${fhir_core_version}</version>
-				<exclusions>
-					<!-- Core 7 switched to the org.codelibs xpp3 fork. HAPI keeps org.ogce:xpp3 to avoid duplicate org.xmlpull classes -->
-					<exclusion>
-						<groupId>org.codelibs</groupId>
-						<artifactId>xpp3</artifactId>
-					</exclusion>
-				</exclusions>
 			</dependency>
 			<dependency>
 				<groupId>ca.uhn.hapi.fhir</groupId>
 				<artifactId>org.hl7.fhir.r4b</artifactId>
 				<version>${fhir_core_version}</version>
-				<exclusions>
-					<!-- Core 7 switched to the org.codelibs xpp3 fork. HAPI keeps org.ogce:xpp3 to avoid duplicate org.xmlpull classes -->
-					<exclusion>
-						<groupId>org.codelibs</groupId>
-						<artifactId>xpp3</artifactId>
-					</exclusion>
-				</exclusions>
 			</dependency>
 			<dependency>
 				<groupId>ca.uhn.hapi.fhir</groupId>
 				<artifactId>org.hl7.fhir.r5</artifactId>
 				<version>${fhir_core_version}</version>
 				<exclusions>
-					<!-- Core 7 switched to the org.codelibs xpp3 fork. HAPI keeps org.ogce:xpp3 to avoid duplicate org.xmlpull classes -->
-					<exclusion>
-						<groupId>org.codelibs</groupId>
-						<artifactId>xpp3</artifactId>
-					</exclusion>
 					<!-- Excluded because no HAPI FHIR class uses these jars, not because of a CVE -->
 					<exclusion>
 						<groupId>org.eclipse.jgit</groupId>
@@ -1405,11 +1359,6 @@
 				<artifactId>org.hl7.fhir.utilities</artifactId>
 				<version>${fhir_core_version}</version>
 				<exclusions>
-					<!-- Core 7 switched to the org.codelibs xpp3 fork. HAPI keeps org.ogce:xpp3 to avoid duplicate org.xmlpull classes -->
-					<exclusion>
-						<groupId>org.codelibs</groupId>
-						<artifactId>xpp3</artifactId>
-					</exclusion>
 					<exclusion>
 						<groupId>commons-net</groupId>
 						<artifactId>commons-net</artifactId>
@@ -1421,11 +1370,6 @@
 				<artifactId>org.hl7.fhir.validation</artifactId>
 				<version>${fhir_core_version}</version>
 				<exclusions>
-					<!-- Core 7 switched to the org.codelibs xpp3 fork. HAPI keeps org.ogce:xpp3 to avoid duplicate org.xmlpull classes -->
-					<exclusion>
-						<groupId>org.codelibs</groupId>
-						<artifactId>xpp3</artifactId>
-					</exclusion>
 					<!-- Excluded because no HAPI FHIR class uses these jars, not because of a CVE -->
 					<exclusion>
 						<groupId>ca.uhn.hapi.fhir</groupId>
@@ -2825,17 +2769,6 @@
 				<groupId>org.xmlunit</groupId>
 				<artifactId>xmlunit-core</artifactId>
 				<version>${xmlunit_version}</version>
-			</dependency>
-			<dependency>
-				<groupId>org.ogce</groupId>
-				<artifactId>xpp3</artifactId>
-				<version>${xpp3_version}</version>
-				<exclusions>
-					<exclusion>
-						<groupId>junit</groupId>
-						<artifactId>junit</artifactId>
-					</exclusion>
-				</exclusions>
 			</dependency>
 			<dependency>
 				<groupId>org.flywaydb</groupId>
