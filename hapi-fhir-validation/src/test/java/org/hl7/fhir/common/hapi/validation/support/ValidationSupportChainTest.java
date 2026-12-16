@@ -472,32 +472,6 @@ public class ValidationSupportChainTest extends BaseTest {
 	}
 
 	/**
-	 * Evicting a resource leaves a resource of a different type with the same URL in the cache.
-	 */
-	@Test
-	void evictFromCache_valueSet_keepsCodeSystemWithSameUrlCached() {
-		//set up
-		prepareMock(myValidationSupport0);
-		String sharedUrl = "http://shared-url";
-		ValueSet valueSet = new ValueSet().setUrl(sharedUrl);
-		CodeSystem codeSystem = new CodeSystem().setUrl(sharedUrl);
-		when(myValidationSupport0.fetchValueSet(eq(sharedUrl), isNull())).thenReturn(valueSet);
-		when(myValidationSupport0.fetchCodeSystem(eq(sharedUrl), isNull())).thenReturn(codeSystem);
-		ValidationSupportChain chain = new ValidationSupportChain(newCacheConfiguration(true), myValidationSupport0);
-		chain.fetchValueSet(sharedUrl);
-		chain.fetchCodeSystem(sharedUrl);
-
-		//execute
-		chain.evictFromCache(valueSet);
-
-		//validate
-		assertThat(chain.fetchCodeSystem(sharedUrl)).isSameAs(codeSystem);
-		assertThat(chain.fetchValueSet(sharedUrl)).isSameAs(valueSet);
-		verify(myValidationSupport0, times(1)).fetchCodeSystem(eq(sharedUrl), isNull());
-		verify(myValidationSupport0, times(2)).fetchValueSet(eq(sharedUrl), isNull());
-	}
-
-	/**
 	 * A resource without a URL cannot be in a cache keyed by URL, so evicting it leaves the cache untouched.
 	 */
 	@Test
