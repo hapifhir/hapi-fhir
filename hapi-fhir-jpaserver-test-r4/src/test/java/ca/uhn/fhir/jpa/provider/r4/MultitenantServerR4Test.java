@@ -64,6 +64,7 @@ import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
@@ -227,18 +228,22 @@ public class MultitenantServerR4Test extends BaseMultitenantResourceProviderR4Te
 		assertThat(hasPatient).as("Bundle should contain the referenced Patient").isTrue();
 	}
 
-	@Test
-	void testPatientTypeEverything_returnsOnlyResourcesFromRequestPartition() {
+	@ParameterizedTest
+	@CsvSource({
+		"TENANT-A, TENANT-B",
+		"DEFAULT,  TENANT-A"
+	})
+	void testPatientTypeEverything_returnsOnlyResourcesFromRequestPartition(String theRequestTenant, String theOtherTenant) {
 		// Arrange
-		IIdType patientA = createPatient(withTenant(TENANT_A), withActiveTrue());
-		IIdType observationA = createObservation(withTenant(TENANT_A), withSubject(patientA.toUnqualifiedVersionless().getValue()));
+		IIdType patient = createPatient(withTenant(theRequestTenant), withActiveTrue());
+		IIdType observation = createObservation(withTenant(theRequestTenant), withSubject(patient.toUnqualifiedVersionless().getValue()));
 
-		IIdType unlinkedPatientB = createPatient(withTenant(TENANT_B), withActiveTrue());
-		IIdType patientB = createPatient(withTenant(TENANT_B), withActiveTrue());
-		IIdType observationB = createObservation(withTenant(TENANT_B), withSubject(patientB.toUnqualifiedVersionless().getValue()));
+		IIdType unlinkedOtherPatient = createPatient(withTenant(theOtherTenant), withActiveTrue());
+		IIdType otherPatient = createPatient(withTenant(theOtherTenant), withActiveTrue());
+		IIdType otherObservation = createObservation(withTenant(theOtherTenant), withSubject(otherPatient.toUnqualifiedVersionless().getValue()));
 
 		// Act
-		myTenantClientInterceptor.setTenantId(TENANT_A);
+		myTenantClientInterceptor.setTenantId(theRequestTenant);
 		Bundle everything = myClient.operation()
 			.onType(Patient.class)
 			.named(JpaConstants.OPERATION_EVERYTHING)
@@ -248,8 +253,8 @@ public class MultitenantServerR4Test extends BaseMultitenantResourceProviderR4Te
 
 		// Assert
 		assertThat(fetchAllPagesAsUnqualifiedVersionlessIds(everything))
-			.doesNotContainAnyElementsOf(toUnqualifiedVersionlessIdValues(unlinkedPatientB, patientB, observationB))
-			.containsExactlyInAnyOrderElementsOf(toUnqualifiedVersionlessIdValues(patientA, observationA));
+			.doesNotContainAnyElementsOf(toUnqualifiedVersionlessIdValues(unlinkedOtherPatient, otherPatient, otherObservation))
+			.containsExactlyInAnyOrderElementsOf(toUnqualifiedVersionlessIdValues(patient, observation));
 	}
 
 	/**
@@ -352,30 +357,6 @@ public class MultitenantServerR4Test extends BaseMultitenantResourceProviderR4Te
 		// Assert
 		assertThat(fetchAllPagesAsUnqualifiedVersionlessIds(everything))
 			.containsExactlyInAnyOrderElementsOf(toUnqualifiedVersionlessIdValues(patientA, observationA, patientB, observationB));
-	}
-
-	@Test
-	void testPatientTypeEverything_fromDefaultPartition_returnsOnlyResourcesFromDefaultPartition() {
-		// Arrange
-		IIdType patientDefault = createPatient(withTenant(JpaConstants.DEFAULT_PARTITION_NAME), withActiveTrue());
-		IIdType observationDefault = createObservation(withTenant(JpaConstants.DEFAULT_PARTITION_NAME), withSubject(patientDefault.toUnqualifiedVersionless().getValue()));
-
-		IIdType patientA = createPatient(withTenant(TENANT_A), withActiveTrue());
-		IIdType observationA = createObservation(withTenant(TENANT_A), withSubject(patientA.toUnqualifiedVersionless().getValue()));
-
-		// Act
-		myTenantClientInterceptor.setTenantId(JpaConstants.DEFAULT_PARTITION_NAME);
-		Bundle everything = myClient.operation()
-			.onType(Patient.class)
-			.named(JpaConstants.OPERATION_EVERYTHING)
-			.withNoParameters(Parameters.class)
-			.returnResourceType(Bundle.class)
-			.execute();
-
-		// Assert
-		assertThat(fetchAllPagesAsUnqualifiedVersionlessIds(everything))
-			.doesNotContainAnyElementsOf(toUnqualifiedVersionlessIdValues(patientA, observationA))
-			.containsExactlyInAnyOrderElementsOf(toUnqualifiedVersionlessIdValues(patientDefault, observationDefault));
 	}
 
 	private List<String> fetchAllPagesAsUnqualifiedVersionlessIds(Bundle theFirstPage) {

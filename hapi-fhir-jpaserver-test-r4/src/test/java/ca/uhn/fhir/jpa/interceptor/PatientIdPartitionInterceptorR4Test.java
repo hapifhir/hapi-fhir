@@ -2148,7 +2148,7 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 		observationB.getSubject().setReference("Patient/B");
 		myObservationDao.update(observationB, mySrd);
 
-		// Act: type-level $everything names no patient, so no single partition can answer it
+		// Act: type-level $everything searches every partition
 		Bundle everything = myClient.operation()
 			.onType(Patient.class)
 			.named(JpaConstants.OPERATION_EVERYTHING)
