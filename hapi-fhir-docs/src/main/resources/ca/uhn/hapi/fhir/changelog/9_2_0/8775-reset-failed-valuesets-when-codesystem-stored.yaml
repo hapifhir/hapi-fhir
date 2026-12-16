@@ -1,0 +1,6 @@
+---
+type: fix
+issue: 8775
+title: "Previously, a `ValueSet` that failed to pre-expand because a `CodeSystem` it includes was missing stayed
+  `FAILED_TO_EXPAND` after the `CodeSystem` was stored or uploaded. Storing or uploading the `CodeSystem` now resets
+  each `ValueSet` that includes it directly to `NOT_EXPANDED`, without starting its pre-expansion."

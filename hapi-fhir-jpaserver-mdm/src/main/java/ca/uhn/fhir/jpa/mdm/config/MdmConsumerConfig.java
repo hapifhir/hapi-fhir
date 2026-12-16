@@ -79,7 +79,6 @@ import ca.uhn.fhir.mdm.util.EIDHelper;
 import ca.uhn.fhir.mdm.util.MdmPartitionHelper;
 import ca.uhn.fhir.mdm.util.MessageHelper;
 import ca.uhn.fhir.rest.api.server.storage.IResourcePersistentId;
-import ca.uhn.fhir.validation.IResourceLoader;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Bean;
@@ -248,14 +247,14 @@ public class MdmConsumerConfig {
 	@Bean
 	MdmControllerHelper mdmProviderHelper(
 			FhirContext theFhirContext,
-			IResourceLoader theResourceLoader,
+			DaoRegistry theDaoRegistry,
 			IMdmSettings theMdmSettings,
 			IMdmMatchFinderSvc theMdmMatchFinderSvc,
 			MessageHelper messageHelper,
 			IRequestPartitionHelperSvc partitionHelperSvc) {
 		return new MdmControllerHelper(
 				theFhirContext,
-				theResourceLoader,
+				theDaoRegistry,
 				theMdmMatchFinderSvc,
 				theMdmSettings,
 				messageHelper,

@@ -136,10 +136,10 @@ public class HapiFhirJpaMigrationTasks extends BaseMigrationTasks<VersionEnum> {
 		init880();
 		init8_10_0();
 		init8_12_0();
-		init9_2_2();
+		init9_2_0();
 	}
 
-	protected void init9_2_2() {
+	protected void init9_2_0() {
 		Builder version = forVersion(VersionEnum.V9_2_0);
 
 		Builder.BuilderAddTableByColumns mdmMatchClaimTable =

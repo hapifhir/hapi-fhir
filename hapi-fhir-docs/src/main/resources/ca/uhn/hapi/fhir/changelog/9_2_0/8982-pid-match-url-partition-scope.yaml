@@ -1,0 +1,5 @@
+---
+type: security
+issue: 8982
+title: "Previously, with partitioning enabled, the `_pid` search parameter matched a resource by its database ID in
+  any partition. The `_pid` parameter now matches only resources in the partition of the request."

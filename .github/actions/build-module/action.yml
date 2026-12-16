@@ -40,7 +40,7 @@ runs:
     - name: Restore Maven Cache
       uses: ./.github/actions/caching-handler
       with:
-        key: ${{ github.ref_name }}-maven-${{ hashFiles('**/pom.xml') }}
+        key: maven-${{ hashFiles('**/pom.xml') }}
 
     - name: Restore HAPI Cache
       uses: ./.github/actions/caching-handler

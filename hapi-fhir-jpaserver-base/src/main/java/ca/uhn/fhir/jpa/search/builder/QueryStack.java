@@ -2722,7 +2722,9 @@ public class QueryStack {
 
 			case Constants.PARAM_PID:
 				return createPredicateResourcePID(
-						theSearchForIdsParams.mySourceJoinColumn, theSearchForIdsParams.myAndOrParams);
+						theSearchForIdsParams.mySourceJoinColumn,
+						theSearchForIdsParams.myAndOrParams,
+						theSearchForIdsParams.myRequestPartitionId);
 
 			case PARAM_HAS:
 				return createPredicateHas(
@@ -2776,12 +2778,15 @@ public class QueryStack {
 	 * Raw match on RES_ID
 	 */
 	private Condition createPredicateResourcePID(
-			DbColumn[] theSourceJoinColumn, List<List<IQueryParameterType>> theAndOrParams) {
+			DbColumn[] theSourceJoinColumn,
+			List<List<IQueryParameterType>> theAndOrParams,
+			RequestPartitionId theRequestPartitionId) {
 		DbColumn pidColumn = getResourceIdColumn(theSourceJoinColumn);
+		BaseJoiningPredicateBuilder rootPredicateBuilder = null;
 
 		if (pidColumn == null) {
-			BaseJoiningPredicateBuilder predicateBuilder = mySqlBuilder.getOrCreateFirstPredicateBuilder();
-			pidColumn = predicateBuilder.getResourceIdColumn();
+			rootPredicateBuilder = mySqlBuilder.getOrCreateFirstPredicateBuilder();
+			pidColumn = rootPredicateBuilder.getResourceIdColumn();
 		}
 
 		// we don't support any modifiers for now
@@ -2798,7 +2803,15 @@ public class QueryStack {
 			return null;
 		}
 
-		return toEqualToOrInPredicate(pidColumn, mySqlBuilder.generatePlaceholders(pids));
+		Condition predicate = toEqualToOrInPredicate(pidColumn, mySqlBuilder.generatePlaceholders(pids));
+
+		// The id alone would match a resource in any partition. Restrict the match to the
+		// partitions of the request.
+		if (rootPredicateBuilder != null) {
+			predicate = rootPredicateBuilder.combineWithRequestPartitionIdPredicate(theRequestPartitionId, predicate);
+		}
+
+		return predicate;
 	}
 
 	private Condition createReverseSearchPredicateLastUpdated(

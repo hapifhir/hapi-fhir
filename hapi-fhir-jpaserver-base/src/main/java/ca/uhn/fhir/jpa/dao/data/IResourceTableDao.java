@@ -50,6 +50,30 @@ public interface IResourceTableDao
 	Slice<JpaPid> findIdsOfDeletedResourcesOfType(Pageable thePageable, @Param("restype") String theResourceName);
 
 	@Query(
+			"SELECT t.myPid FROM ResourceTable t WHERE t.myDeleted IS NOT NULL AND t.myPartitionIdValue IN (:partition_id)")
+	Slice<JpaPid> findIdsOfDeletedResourcesInPartitionIds(
+			Pageable thePageable, @Param("partition_id") List<Integer> thePartitionIds);
+
+	@Query(
+			"SELECT t.myPid FROM ResourceTable t WHERE t.myDeleted IS NOT NULL AND (t.myPartitionIdValue IS NULL OR t.myPartitionIdValue IN (:partition_id))")
+	Slice<JpaPid> findIdsOfDeletedResourcesInPartitionIdsOrNullPartition(
+			Pageable thePageable, @Param("partition_id") List<Integer> thePartitionIds);
+
+	@Query(
+			"SELECT t.myPid FROM ResourceTable t WHERE t.myResourceType = :restype AND t.myDeleted IS NOT NULL AND t.myPartitionIdValue IN (:partition_id)")
+	Slice<JpaPid> findIdsOfDeletedResourcesOfTypeInPartitionIds(
+			Pageable thePageable,
+			@Param("restype") String theResourceName,
+			@Param("partition_id") List<Integer> thePartitionIds);
+
+	@Query(
+			"SELECT t.myPid FROM ResourceTable t WHERE t.myResourceType = :restype AND t.myDeleted IS NOT NULL AND (t.myPartitionIdValue IS NULL OR t.myPartitionIdValue IN (:partition_id))")
+	Slice<JpaPid> findIdsOfDeletedResourcesOfTypeInPartitionIdsOrNullPartition(
+			Pageable thePageable,
+			@Param("restype") String theResourceName,
+			@Param("partition_id") List<Integer> thePartitionIds);
+
+	@Query(
 			"SELECT t.myPid FROM ResourceTable t WHERE t.myPid.myId = :resid AND t.myResourceType = :restype AND t.myDeleted IS NOT NULL")
 	Slice<JpaPid> findIdsOfDeletedResourcesOfType(
 			Pageable thePageable, @Param("resid") Long theResourceId, @Param("restype") String theResourceName);

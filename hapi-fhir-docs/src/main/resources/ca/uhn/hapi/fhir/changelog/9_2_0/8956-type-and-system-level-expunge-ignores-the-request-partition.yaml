@@ -1,0 +1,5 @@
+---
+type: security
+issue: 8956
+title: "With partitioning enabled, `$expunge` at the type and system level now only affects the request partition,
+  and `expungeEverything` requires a request for all partitions, for example `[base]/_ALL/$expunge`."

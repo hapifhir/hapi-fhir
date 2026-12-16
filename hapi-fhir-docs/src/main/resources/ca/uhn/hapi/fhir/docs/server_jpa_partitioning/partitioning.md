@@ -197,6 +197,9 @@ None of the limitations listed here are considered permanent. Over time the HAPI
    
 * **Package Operations are not partition aware**: Package operations will only create, update and query resources in the default partition.
 
-* **Advanced Elasticsearch indexing is not partition optimized**: The results are correctly partitioned, but the extended indexing is not optimized to account for partitions. 
+* **Full-text indexing is not supported with partitioning**: The [Lucene/Elasticsearch index](../server_jpa/elastic.html) does not record which partition a resource belongs to, so results that come from the index can include data from every partition. For example:
+    * Search totals on searches that use the index, such as `_summary=count` or `_total=accurate`, and every search when the `setDefaultTotalMode()` option of JpaStorageSettings is `ACCURATE`.
+    * Searches answered from resources stored in the index, when the `setAdvancedHSearchIndexing()` and `setStoreResourceInHSearchIndex()` options are both enabled.
+    * ValueSet `$expand` with `contextDirection=existing` (the autocomplete extension), which suggests codes used by resources in every partition.
 
 * **Subscriptions are partition aware**: Subscriptions can be placed on any partition and will deliver matching resources from the same partition. A subscription on the default can deliver resource from all partition if it is placed in the default partition with the cross-partition extension and the server allows cross-partition subscriptions.

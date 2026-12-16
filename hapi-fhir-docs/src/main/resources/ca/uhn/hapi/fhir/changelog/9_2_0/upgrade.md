@@ -61,3 +61,31 @@ after the upgrade if its job failed or was cancelled on an earlier version, or i
 earlier version and failed or was cancelled after the upgrade. Find and re-expand these ValueSets as
 described in
 [ValueSets left at EXPANSION_IN_PROGRESS](/hapi-fhir/docs/server_jpa/valueset_expansion.html#valuesets-left-at-expansion-in-progress).
+
+## Expansions Missing Codes After a CodeSystem Was Stored
+
+From 8.12.0, a `ValueSet` pre-expanded while a `CodeSystem` it uses was being stored can be `EXPANDED` with codes
+missing. If a `CodeSystem` was created, updated or uploaded on 8.12.0 or later, pre-expand every `EXPANDED` ValueSet
+again:
+
+1. List them all with
+   [`$hapi.fhir.expansion-status`](/hapi-fhir/docs/server_jpa/valueset_expansion.html#expansion-status) and
+   `expansionStatus=EXPANDED`.
+2. Invoke `$invalidate-expansion` on a few of them at a time, waiting for each batch's
+   [jobs to finish](/hapi-fhir/docs/server_jpa/valueset_expansion.html#invalidate-expansion-polling) before starting
+   the next. Invalidating them all at once slows other background jobs, and code validation against these ValueSets,
+   until every pre-expansion has finished.
+
+## Scheduled Pre-Expansion of `NOT_EXPANDED` ValueSets
+
+A new scheduled task queues a pre-expansion job for each `NOT_EXPANDED` ValueSet that has none, while fewer than
+50 pre-expansion jobs are queued or running. See [the scheduled pre-expansion](/hapi-fhir/docs/server_jpa/valueset_expansion.html#scheduled-pre-expansion).
+
+After the upgrade it also pre-expands the ValueSets already `NOT_EXPANDED`, such as those whose pre-expansion
+`CodeSystem` changes reset since HAPI FHIR 8.12.0, so a server with many of them runs pre-expansion jobs for a while.
+The task runs every 10 seconds. It waits while a terminology upload or asynchronous package install job is queued
+or running.
+
+The task does not fix ValueSets that are marked `EXPANDED` but are missing codes, because it only pre-expands
+ValueSets that are `NOT_EXPANDED`. To fix those, follow "Expansions Missing Codes After a CodeSystem Was Stored"
+above.

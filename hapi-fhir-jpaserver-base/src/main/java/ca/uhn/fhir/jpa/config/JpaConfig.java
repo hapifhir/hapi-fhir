@@ -77,6 +77,7 @@ import ca.uhn.fhir.jpa.dao.data.IResourceSearchUrlDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceTagDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceTypeDao;
 import ca.uhn.fhir.jpa.dao.data.ITagDefinitionDao;
+import ca.uhn.fhir.jpa.dao.data.ITermValueSetDao;
 import ca.uhn.fhir.jpa.dao.expunge.ExpungeEverythingService;
 import ca.uhn.fhir.jpa.dao.expunge.ExpungeOperation;
 import ca.uhn.fhir.jpa.dao.expunge.ExpungeService;
@@ -167,7 +168,10 @@ import ca.uhn.fhir.jpa.search.cache.DatabaseSearchResultCacheSvcImpl;
 import ca.uhn.fhir.jpa.search.cache.ISearchCacheSvc;
 import ca.uhn.fhir.jpa.search.cache.ISearchResultCacheSvc;
 import ca.uhn.fhir.jpa.search.elastic.IndexNamePrefixLayoutStrategy;
-import ca.uhn.fhir.jpa.search.exec.*;
+import ca.uhn.fhir.jpa.search.exec.CacheAwareJpaSearchSvcImpl;
+import ca.uhn.fhir.jpa.search.exec.ICacheAwareJpaSearchSvc;
+import ca.uhn.fhir.jpa.search.exec.IStatelessJpaSearchSvc;
+import ca.uhn.fhir.jpa.search.exec.StatelessJpaSearchSvcImpl;
 import ca.uhn.fhir.jpa.search.reindex.IInstanceReindexService;
 import ca.uhn.fhir.jpa.search.reindex.IResourceReindexingSvc;
 import ca.uhn.fhir.jpa.search.reindex.InstanceReindexServiceImpl;
@@ -187,6 +191,7 @@ import ca.uhn.fhir.jpa.term.TermCodeSystemStorageSvcImpl;
 import ca.uhn.fhir.jpa.term.TermConceptMappingSvcImpl;
 import ca.uhn.fhir.jpa.term.TermReadSvcImpl;
 import ca.uhn.fhir.jpa.term.TermReindexingSvcImpl;
+import ca.uhn.fhir.jpa.term.TermValueSetPreExpansionScheduler;
 import ca.uhn.fhir.jpa.term.TermValueSetStorageSvcImpl;
 import ca.uhn.fhir.jpa.term.api.ITermCodeSystemStorageSvc;
 import ca.uhn.fhir.jpa.term.api.ITermConceptMappingSvc;
@@ -200,7 +205,6 @@ import ca.uhn.fhir.jpa.util.MemoryCacheService;
 import ca.uhn.fhir.jpa.util.PartitionedIdModeVerificationSvc;
 import ca.uhn.fhir.jpa.util.PersistenceContextProvider;
 import ca.uhn.fhir.jpa.validation.JpaValidationSupportChain;
-import ca.uhn.fhir.jpa.validation.ResourceLoaderImpl;
 import ca.uhn.fhir.jpa.validation.ValidationSettings;
 import ca.uhn.fhir.model.api.IPrimitiveDatatype;
 import ca.uhn.fhir.replacereferences.PreviousResourceVersionRestorer;
@@ -355,9 +359,16 @@ public class JpaConfig {
 			FhirContext theContext,
 			ISearchParamRegistry theSearchParamRegistry,
 			DaoRegistry theDaoRegistry,
-			IInterceptorService theInterceptorService) {
+			IInterceptorService theInterceptorService,
+			PartitionSettings thePartitionSettings,
+			JpaStorageSettings theStorageSettings) {
 		return new PreResolveChainedSearchesInterceptor(
-				theContext, theInterceptorService, theSearchParamRegistry, theDaoRegistry);
+				theContext,
+				theInterceptorService,
+				theSearchParamRegistry,
+				theDaoRegistry,
+				thePartitionSettings,
+				theStorageSettings);
 	}
 
 	@Lazy
@@ -989,11 +1000,6 @@ public class JpaConfig {
 	}
 
 	@Bean
-	public ResourceLoaderImpl jpaResourceLoader() {
-		return new ResourceLoaderImpl();
-	}
-
-	@Bean
 	public UnknownCodeSystemWarningValidationSupport unknownCodeSystemWarningValidationSupport(
 			FhirContext theFhirContext) {
 		return new UnknownCodeSystemWarningValidationSupport(theFhirContext);
@@ -1035,6 +1041,17 @@ public class JpaConfig {
 	@Bean
 	public ITermValueSetStorageSvc termValueSetStorageSvc() {
 		return new TermValueSetStorageSvcImpl();
+	}
+
+	@Bean
+	public TermValueSetPreExpansionScheduler termValueSetPreExpansionScheduler(
+			JpaStorageSettings theStorageSettings,
+			PartitionSettings thePartitionSettings,
+			ITermValueSetDao theTermValueSetDao,
+			IJobCoordinator theJobCoordinator,
+			IHapiTransactionService theTxService) {
+		return new TermValueSetPreExpansionScheduler(
+				theStorageSettings, thePartitionSettings, theTermValueSetDao, theJobCoordinator, theTxService);
 	}
 
 	@Bean
