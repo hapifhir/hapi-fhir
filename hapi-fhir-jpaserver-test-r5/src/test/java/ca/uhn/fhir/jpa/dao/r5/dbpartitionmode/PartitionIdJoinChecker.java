@@ -45,8 +45,8 @@ import javax.sql.DataSource;
  * <li>A correlated subquery between two partitioned tables must match {@literal PARTITION_ID} to
  * {@literal PARTITION_ID}. Matching it to {@literal TARGET_RES_PARTITION_ID} is rejected.</li>
  * <li>Inside such a subquery, every join to a partitioned table must also match {@literal PARTITION_ID} to
- * {@literal PARTITION_ID}. Optional, because only the SQL generated for PostgreSQL follows it: other databases keep
- * such joins in chained searches with contained resource indexing.</li>
+ * {@literal PARTITION_ID}. Optional, because chained searches with contained resource indexing break it on this
+ * branch, which does not have #8840.</li>
  * <li>An outer join to a partitioned table must match its {@literal PARTITION_ID} to {@literal PARTITION_ID} or
  * {@literal TARGET_RES_PARTITION_ID} of the other table.</li>
  * </ul>
