@@ -331,6 +331,53 @@ public class MultitenantServerR4Test extends BaseMultitenantResourceProviderR4Te
 			.contains(encounterA.toUnqualifiedVersionless().getValue());
 	}
 
+	@Test
+	void testPatientTypeEverything_withAllPartitionsRequest_returnsResourcesFromEveryPartition() {
+		// Arrange
+		IIdType patientA = createPatient(withTenant(TENANT_A), withActiveTrue());
+		IIdType observationA = createObservation(withTenant(TENANT_A), withSubject(patientA.toUnqualifiedVersionless().getValue()));
+
+		IIdType patientB = createPatient(withTenant(TENANT_B), withActiveTrue());
+		IIdType observationB = createObservation(withTenant(TENANT_B), withSubject(patientB.toUnqualifiedVersionless().getValue()));
+
+		// Act
+		myTenantClientInterceptor.setTenantId(ProviderConstants.ALL_PARTITIONS_TENANT_NAME);
+		Bundle everything = myClient.operation()
+			.onType(Patient.class)
+			.named(JpaConstants.OPERATION_EVERYTHING)
+			.withNoParameters(Parameters.class)
+			.returnResourceType(Bundle.class)
+			.execute();
+
+		// Assert
+		assertThat(fetchAllPagesAsUnqualifiedVersionlessIds(everything))
+			.containsExactlyInAnyOrderElementsOf(toUnqualifiedVersionlessIdValues(patientA, observationA, patientB, observationB));
+	}
+
+	@Test
+	void testPatientTypeEverything_fromDefaultPartition_returnsOnlyResourcesFromDefaultPartition() {
+		// Arrange
+		IIdType patientDefault = createPatient(withTenant(JpaConstants.DEFAULT_PARTITION_NAME), withActiveTrue());
+		IIdType observationDefault = createObservation(withTenant(JpaConstants.DEFAULT_PARTITION_NAME), withSubject(patientDefault.toUnqualifiedVersionless().getValue()));
+
+		IIdType patientA = createPatient(withTenant(TENANT_A), withActiveTrue());
+		IIdType observationA = createObservation(withTenant(TENANT_A), withSubject(patientA.toUnqualifiedVersionless().getValue()));
+
+		// Act
+		myTenantClientInterceptor.setTenantId(JpaConstants.DEFAULT_PARTITION_NAME);
+		Bundle everything = myClient.operation()
+			.onType(Patient.class)
+			.named(JpaConstants.OPERATION_EVERYTHING)
+			.withNoParameters(Parameters.class)
+			.returnResourceType(Bundle.class)
+			.execute();
+
+		// Assert
+		assertThat(fetchAllPagesAsUnqualifiedVersionlessIds(everything))
+			.doesNotContainAnyElementsOf(toUnqualifiedVersionlessIdValues(patientA, observationA))
+			.containsExactlyInAnyOrderElementsOf(toUnqualifiedVersionlessIdValues(patientDefault, observationDefault));
+	}
+
 	private List<String> fetchAllPagesAsUnqualifiedVersionlessIds(Bundle theFirstPage) {
 		List<String> retVal = new ArrayList<>();
 		Bundle page = theFirstPage;

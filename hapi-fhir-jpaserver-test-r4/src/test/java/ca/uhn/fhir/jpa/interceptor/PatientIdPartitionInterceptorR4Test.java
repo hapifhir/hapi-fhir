@@ -50,6 +50,7 @@ import ca.uhn.fhir.rest.server.provider.ProviderConstants;
 import ca.uhn.fhir.storage.interceptor.AutoCreatePlaceholderReferenceEnabledByTypeInterceptor;
 import ca.uhn.fhir.test.utilities.HttpTestResponse;
 import ca.uhn.fhir.util.BundleBuilder;
+import ca.uhn.fhir.util.BundleUtil;
 import ca.uhn.fhir.util.FhirPatchBuilder;
 import ca.uhn.fhir.util.FhirTerser;
 import ca.uhn.fhir.util.HapiExtensions;
@@ -2125,6 +2126,40 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 
 		// A server-level request names no patient, which means no single partition can answer it
 		assertThat(meta.getTag()).extracting(Coding::getCode).containsExactlyInAnyOrder("tag-a", "tag-b", "tag-c");
+	}
+
+	@Test
+	void testPatientTypeEverything_returnsResourcesFromEveryPatientPartition() {
+		// Arrange: Patient/A and Patient/B hash to different partitions, and each Observation is stored with its Patient
+		createPatientA();
+
+		Patient patientB = new Patient();
+		patientB.setId("Patient/B");
+		patientB.setActive(true);
+		myPatientDao.update(patientB, mySrd);
+
+		Observation observationA = new Observation();
+		observationA.setId("Observation/OA");
+		observationA.getSubject().setReference("Patient/A");
+		myObservationDao.update(observationA, mySrd);
+
+		Observation observationB = new Observation();
+		observationB.setId("Observation/OB");
+		observationB.getSubject().setReference("Patient/B");
+		myObservationDao.update(observationB, mySrd);
+
+		// Act: type-level $everything names no patient, so no single partition can answer it
+		Bundle everything = myClient.operation()
+			.onType(Patient.class)
+			.named(JpaConstants.OPERATION_EVERYTHING)
+			.withNoParameters(Parameters.class)
+			.returnResourceType(Bundle.class)
+			.execute();
+
+		// Assert
+		assertThat(BundleUtil.toListOfResources(myFhirContext, everything))
+			.extracting(resource -> resource.getIdElement().toUnqualifiedVersionless().getValue())
+			.containsExactlyInAnyOrder("Patient/A", "Patient/B", "Observation/OA", "Observation/OB");
 	}
 
 	@Test
