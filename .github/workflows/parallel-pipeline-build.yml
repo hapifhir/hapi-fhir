@@ -123,12 +123,15 @@ jobs:
 
       - name: Test hapi-fhir-jpaserver-elastic-test-utilities against Elasticsearch ${{ env.ELASTICSEARCH_VERSION }}
         shell: bash
+        # Same as in run-tests-and-archive-results: the caches above are restored relative to the workspace, into a
+        # directory literally named "$HOME", so Maven has to use the unexpanded path to find the HAPI snapshots.
         env:
+          MAVEN_CACHE_FOLDER: $HOME/.m2/repository
           MAVEN_OPTS: '-Xmx1024m -Dorg.slf4j.simpleLogger.showDateTime=true -Dorg.slf4j.simpleLogger.dateTimeFormat=HH:mm:ss,SSS -Duser.timezone=America/Toronto'
         run: |
           mvn clean verify -pl hapi-fhir-jpaserver-elastic-test-utilities \
             -P CI -e -B \
-            -Dmaven.repo.local="$HOME/.m2/repository" \
+            -Dmaven.repo.local="$MAVEN_CACHE_FOLDER" \
             -Dmaven.wagon.http.pool=false -Dhttp.keepAlive=false \
             -Dhapi.test.elasticsearch.version="$ELASTICSEARCH_VERSION"
 
