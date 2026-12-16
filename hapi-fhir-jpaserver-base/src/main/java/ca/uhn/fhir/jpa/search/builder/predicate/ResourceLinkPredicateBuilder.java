@@ -1034,8 +1034,11 @@ public class ResourceLinkPredicateBuilder extends BaseJoiningPredicateBuilder im
 					.getTuplePredicateBuilder()
 					.toInPredicate(joinColumns, List.of(theTargetPids), false);
 		} else {
-			// ... otherwise we look for resource types
-			condition = BinaryCondition.equalTo(myColumnTargetResourceType, generatePlaceholder(theResourceName));
+			// ... otherwise (type-level $everything) find every resource that references a resource of this type,
+			// keeping only the ones stored in the request partition.
+			condition = combineWithRequestPartitionIdPredicate(
+					getRequestPartitionId(),
+					BinaryCondition.equalTo(myColumnTargetResourceType, generatePlaceholder(theResourceName)));
 		}
 
 		if (!theSourceResourceNames.isEmpty()) {
