@@ -278,6 +278,31 @@ public class PartitioningAllowedUnqualifiedR4Test extends BasePartitioningR4Test
 		assertThat(toUnqualifiedVersionlessIds(results)).containsExactly(observationId1);
 	}
 
+	/**
+	 * Observation?subject.identifier=... can target Patient, Device, Group or Location. Each target type
+	 * must be searched in the partitions assigned to that type, not in those of every candidate type.
+	 */
+	@Test
+	void testSearch_UnqualifiedChain_SearchesEachTargetTypeInItsOwnPartition() {
+		myPartitionInterceptor.addTypeToPartitionId("Observation", RequestPartitionId.fromPartitionId(1));
+		myPartitionInterceptor.addTypeToPartitionId("Patient", RequestPartitionId.fromPartitionId(2));
+		myPartitionInterceptor.addTypeToPartitionId("Device", RequestPartitionId.fromPartitionId(2));
+
+		IIdType patientId = createPatient(withIdentifier("http://foo", "X"));
+		IIdType deviceId = createDevice(withIdentifier("http://foo", "X"));
+		IIdType observationId1 = createObservation(withSubject(patientId));
+		createObservation(withSubject(deviceId));
+
+		myPartitionInterceptor.addTypeToPartitionId("Device", RequestPartitionId.fromPartitionId(3));
+		myPartitionInterceptor.addTypeToPartitionId("*", RequestPartitionId.fromPartitionId(4));
+
+		SearchParameterMap map = SearchParameterMap.newSynchronous(
+			Observation.SP_SUBJECT, new ReferenceParam("identifier", "http://foo|X"));
+		IBundleProvider results = myObservationDao.search(map, mySrd);
+
+		assertThat(toUnqualifiedVersionlessIds(results)).containsExactly(observationId1);
+	}
+
 	@ParameterizedTest
 	@CsvSource({
 		"_type,        Encounter",
