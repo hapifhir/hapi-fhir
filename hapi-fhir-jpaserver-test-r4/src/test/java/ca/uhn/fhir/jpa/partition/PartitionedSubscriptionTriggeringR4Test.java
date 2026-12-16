@@ -420,6 +420,28 @@ public class PartitionedSubscriptionTriggeringR4Test extends BaseSubscriptionsR4
 	}
 
 	@Test
+	void testUpdateWithMultiPartitionHeader_deliversOnlyToSubscriptionInStoragePartition() throws Exception {
+		// Given: RequestHeaderPartitionInterceptor is registered, and partitions 1 and 2 each have a Patient subscription
+		useRequestHeaderPartitioning();
+		createPatientSubscriptionInPartition(1, false);
+		createPatientSubscriptionInPartition(2, false);
+		waitForActivatedSubscriptionCount(2);
+
+		// Given: a Patient stored in partition 1. Update looks up the existing resource in the first partition of
+		// the header only, so this is the only partition "1,2" can update.
+		IIdType patientId = createPatientInPartitionAndAwaitDelivery("1");
+
+		// When: the Patient is updated with X-Request-Partition-IDs "1,2"
+		Patient updatedPatient = new Patient().setActive(false);
+		updatedPatient.setId(patientId.toUnqualifiedVersionless());
+		myPatientDao.update(updatedPatient, createRequestDetailsWithPartitionHeader("1,2"));
+
+		// Then: only the partition 1 subscription receives it
+		awaitDeliveriesAndDrain();
+		assertThat(getDeliveringSubscriptionPartitions()).containsExactly("1");
+	}
+
+	@Test
 	void testDeleteWithMultiPartitionHeader_ofResourceInSecondPartition_deliversOnlyToSubscriptionInStoragePartition() throws Exception {
 		// Given: RequestHeaderPartitionInterceptor is registered, and partitions 1 and 2 each have a Patient
 		// subscription that sends delete messages
