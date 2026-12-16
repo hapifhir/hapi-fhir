@@ -16,8 +16,8 @@ on:
         required: true
         type: string
 
-# A new commit on a pull request cancels the run of the previous one, which would otherwise hold a runner until its
-# GitLab pipeline finishes. The GitLab pipeline itself is not cancelled. Manual runs each get their own group.
+# A new commit on a pull request cancels the run of the previous one, which frees the runner that polls its GitLab
+# pipeline. Manual runs each get their own group.
 concurrency:
   group: compile-against-cdr-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
