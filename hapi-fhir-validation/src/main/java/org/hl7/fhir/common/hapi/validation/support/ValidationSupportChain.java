@@ -121,6 +121,12 @@ import static org.apache.commons.lang3.StringUtils.isNotBlank;
  */
 public class ValidationSupportChain implements IValidationSupport {
 	public static final ValueSetExpansionOptions EMPTY_EXPANSION_OPTIONS = new ValueSetExpansionOptions();
+
+	private static final List<FetchAllKey> SEARCHPARAMETER_AND_STRUCTUREDEFINITION_KEYS = List.of(
+		new FetchAllKey(FetchAllKey.TypeEnum.ALL_SEARCHPARAMETERS),
+		new FetchAllKey(FetchAllKey.TypeEnum.ALL_NON_BASE_STRUCTUREDEFINITIONS)
+	);
+
 	static Logger ourLog = Logs.getTerminologyTroubleshootingLog();
 	private final List<IValidationSupport> myChain = new CopyOnWriteArrayList<>();
 
@@ -364,20 +370,51 @@ public class ValidationSupportChain implements IValidationSupport {
 	}
 
 	@Override
+	public void invalidateTerminologyCachesOnly() {
+		doInvalidateCaches(false);
+	}
+
+	@Override
 	public void invalidateCaches() {
+		doInvalidateCaches(true);
+	}
+
+	private void doInvalidateCaches(boolean theIncludeStructureDefinitionsBool) {
 		ourLog.debug("Invalidating caches in {} validation support modules", myChain.size());
-		myHaveFetchedAllStructureDefinitions = false;
 		for (IValidationSupport next : myChain) {
-			next.invalidateCaches();
+			if (theIncludeStructureDefinitionsBool) {
+				next.invalidateCaches();
+			} else {
+				next.invalidateTerminologyCachesOnly();
+			}
 		}
+
 		if (myNonExpiringCache != null) {
-			myNonExpiringCache.clear();
+			if (!theIncludeStructureDefinitionsBool) {
+				// ALL contains everything, including ValueSets and CodeSystems
+				// the other 2 keys (ALL_NON_BASE_STRUCTUREDEFINITIONS and ALL_SEARCHPARAMETERS)
+				// hold SearchParameters and StructureDefinitions (profiles) so we won't toss them
+				// (on this path)
+				myNonExpiringCache.remove(new FetchAllKey(FetchAllKey.TypeEnum.ALL));
+			} else {
+				myNonExpiringCache.clear();
+			}
 		}
+
 		if (myExpiringCache != null) {
+			Map<BaseKey<?>, Object> toKeep = new HashMap<>();
+			if (!theIncludeStructureDefinitionsBool) {
+				toKeep = myExpiringCache.getAllPresent(SEARCHPARAMETER_AND_STRUCTUREDEFINITION_KEYS);
+			}
 			myExpiringCache.invalidateAll();
+			myExpiringCache.putAll(toKeep);
 		}
-		synchronized (myStructureDefinitionsByUrl) {
-			myStructureDefinitionsByUrl.clear();
+
+		if (theIncludeStructureDefinitionsBool) {
+			myHaveFetchedAllStructureDefinitions = false;
+			synchronized (myStructureDefinitionsByUrl) {
+				myStructureDefinitionsByUrl.clear();
+			}
 		}
 	}
 
@@ -655,21 +692,7 @@ public class ValidationSupportChain implements IValidationSupport {
 			if (myExpiringCache != null) {
 				synchronized (myStructureDefinitionsByUrl) {
 					for (IBaseResource structureDefinition : allStructureDefinitions) {
-						String url = terser.getSinglePrimitiveValueOrNull(structureDefinition, "url");
-						String version = terser.getSinglePrimitiveValueOrNull(structureDefinition, "version");
-
-						// Most queries to the base structure definitions are versionless
-						// And they shouldn't be overwritten with multiple versions anyway
-						// (see JpaPersistedResourceValidationSupportChain#doFetchResource())
-						// So we'll cache them without version.
-						boolean shouldAppendVersionToUrl = !Strings.isNullOrEmpty(url)
-								&& version != null
-								&& !url.startsWith(URL_PREFIX_STRUCTURE_DEFINITION);
-						if (shouldAppendVersionToUrl) {
-							url = url + "|" + version;
-						}
-
-						url = defaultIfBlank(url, UUID.randomUUID().toString());
+						String url = extractStructureDefinitionUrl(structureDefinition, terser);
 						myStructureDefinitionsByUrl.putIfAbsent(url, structureDefinition);
 					}
 				}
@@ -680,6 +703,26 @@ public class ValidationSupportChain implements IValidationSupport {
 			return getDistinctStructureDefinitions();
 		}
 	}
+
+	private static String extractStructureDefinitionUrl(IBaseResource theStructureDefinition, FhirTerser theTerser) {
+		String url = theTerser.getSinglePrimitiveValueOrNull(theStructureDefinition, "url");
+		String version = theTerser.getSinglePrimitiveValueOrNull(theStructureDefinition, "version");
+
+		// Most queries to the base structure definitions are versionless
+		// And they shouldn't be overwritten with multiple versions anyway
+		// (see JpaPersistedResourceValidationSupportChain#doFetchResource())
+		// So we'll cache them without version.
+		boolean shouldAppendVersionToUrl = !Strings.isNullOrEmpty(url)
+			&& version != null
+			&& !url.startsWith(URL_PREFIX_STRUCTURE_DEFINITION);
+		if (shouldAppendVersionToUrl) {
+			url = url + "|" + version;
+		}
+
+		url = defaultIfBlank(url, UUID.randomUUID().toString());
+		return url;
+	}
+
 
 	/**
 	 * The cached structure definitions, each instance once, in the order first cached. The caller must hold

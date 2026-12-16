@@ -129,7 +129,7 @@ public class Step8GenerateReportStep
 		 * but in that case we can expect that the cache will time out eventually anyhow.
 		 * This is mostly for unit tests and small local testing scenarios.
 		 */
-		myValidationSupport.invalidateCaches();
+		myValidationSupport.invalidateTerminologyCachesOnly();
 		myTermReadSvc.invalidateCaches();
 
 		return RunOutcome.SUCCESS;

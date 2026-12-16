@@ -361,8 +361,7 @@ public class JpaResourceDaoValueSet<T extends IBaseResource> extends BaseHapiFhi
 		// Empty the validation cache after commit. Register this before storeTermValueSet: its pre-expansion job also
 		// starts after commit and must find this ValueSet, not a cached "not found".
 		if (!retVal.isUnchangedInCurrentOperation()) {
-			HapiTransactionService.executeAfterCommitOrExecuteNowIfNoTransactionIsActive(
-					myValidationSupport::invalidateCaches);
+			HapiTransactionService.executeAfterCommitOrExecuteNowIfNoTransactionIsActive(myValidationSupport::invalidateTerminologyCachesOnly);
 		}
 
 		if (thePerformIndexing
