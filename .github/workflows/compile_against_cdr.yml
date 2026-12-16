@@ -30,7 +30,7 @@ jobs:
         if: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
         run: echo "Skipping CDR compilation for fork - this is expected and safe"
 
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
         if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
         name: Checkout
       - name: Install poetry
