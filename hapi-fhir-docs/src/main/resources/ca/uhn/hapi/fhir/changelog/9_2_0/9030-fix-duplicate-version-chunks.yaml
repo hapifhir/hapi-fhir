@@ -1,0 +1,8 @@
+---
+type: fix
+issue: 9030
+jira: SMILE-13612
+title: "Previously, bulk modification jobs that rewrite resource history, such as
+  `$hapi.fhir.bulk-patch-rewrite-history`, submitted the same resource versions in many overlapping work chunks
+  when the resources in a batch had more versions than the batch size. This made the jobs very slow and inflated
+  the number of processed resources. Each resource version is now submitted in exactly one work chunk."
