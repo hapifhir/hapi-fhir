@@ -36,9 +36,14 @@ runs:
           -Dmaven.repo.local=$MAVEN_CACHE_FOLDER)
         JUNIT_VERSION=$(mvn help:evaluate -Dexpression=junit_version -q -DforceStdout -N \
           -Dmaven.repo.local=$MAVEN_CACHE_FOLDER)
+        # JUnit 5 numbers the Platform 1.x (JUnit 5.11.4 ships junit-platform-launcher 1.11.4); JUnit 6 uses one version.
+        PLATFORM_VERSION=$JUNIT_VERSION
+        if [[ "$JUNIT_VERSION" == 5.* ]]; then
+          PLATFORM_VERSION="1.${JUNIT_VERSION#5.}"
+        fi
         mvn dependency:get -N -B \
           -Dartifact=org.apache.maven.surefire:surefire-junit-platform:$SUREFIRE_VERSION \
           -Dmaven.repo.local=$MAVEN_CACHE_FOLDER
         mvn dependency:get -N -B \
-          -Dartifact=org.junit.platform:junit-platform-launcher:$JUNIT_VERSION \
+          -Dartifact=org.junit.platform:junit-platform-launcher:$PLATFORM_VERSION \
           -Dmaven.repo.local=$MAVEN_CACHE_FOLDER
