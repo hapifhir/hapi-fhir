@@ -408,7 +408,7 @@ public class ValidationSupportChain implements IValidationSupport {
 
 	private void evictFromCache(IBaseResource theResource, String theCanonicalUrl) {
 		ResourceByUrlKey<?> key =
-				switch (theResource.fhirType()) {
+				switch (getFhirContext().getResourceType(theResource)) {
 					case "CodeSystem" -> new ResourceByUrlKey<>(ResourceByUrlKey.TypeEnum.CODESYSTEM, theCanonicalUrl);
 					case "StructureDefinition" -> new ResourceByUrlKey<>(
 							ResourceByUrlKey.TypeEnum.STRUCTUREDEFINITION, theCanonicalUrl);
