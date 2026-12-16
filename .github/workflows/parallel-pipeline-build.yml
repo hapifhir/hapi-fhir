@@ -38,7 +38,7 @@ jobs:
         uses: ./.github/actions/checkstyle-validation
         with:
           java-version: '21'
-          maven-cache-key: ${{ github.ref_name }}-maven-${{ hashFiles('**/pom.xml') }}
+          maven-cache-key: maven-${{ hashFiles('**/pom.xml') }}
           hapi-cache-key: ${{ github.ref_name }}-hapi-${{ github.run_id }}
 
   generate-module-list:
@@ -120,3 +120,14 @@ jobs:
             || contains(needs.*.result, 'cancelled')
             || contains(needs.*.result, 'skipped')
           }}
+
+      # A passed run no longer needs its HAPI build, so delete it instead of leaving it in the repository cache, where
+      # it evicts caches that open pull requests still use. A failed run keeps it, because re-running its failed jobs
+      # restores it. To re-run a job of a passed run, re-run all jobs, so that the HAPI build is made again. Pull
+      # requests from forks get a read-only token; their caches go when they close.
+      - name: Delete HAPI Cache
+        if: success() && github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh cache delete "${{ github.ref_name }}-hapi-${{ github.run_id }}" --repo "${{ github.repository }}"

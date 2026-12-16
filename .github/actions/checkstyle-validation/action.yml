@@ -25,6 +25,13 @@ runs:
       env:
         MAVEN_CACHE_FOLDER: $HOME/.m2/repository
 
+    # The Maven cache is restored first, so that this run's HAPI build overwrites any HAPI release artifacts in it.
+    - name: Restore Maven Cache
+      uses: ./.github/actions/caching-handler
+      with:
+        key: ${{ inputs.maven-cache-key }}
+        restore-keys: maven-
+
     - name: Restore HAPI Cache
       uses: ./.github/actions/caching-handler
       with:
@@ -36,12 +43,6 @@ runs:
       with:
         distribution: 'temurin'
         java-version: ${{ inputs.java-version }}
-        cache: 'maven'
-
-    - name: Restore Maven Cache
-      uses: ./.github/actions/caching-handler
-      with:
-        key: ${{ inputs.maven-cache-key }}
 
     - name: Debug cache contents
       shell: bash

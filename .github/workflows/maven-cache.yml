@@ -1,0 +1,72 @@
+# Created by Claude Opus 5.5
+name: Maven Cache
+
+# Saves the Maven cache on master and the release branches. Pull request runs can restore it, so their first run, and
+# their first run after a pom.xml change, does not download every dependency from Maven Central.
+on:
+  push:
+    branches:
+      - master
+      - 'rel_*'
+    paths:
+      - '**/pom.xml'
+      - '.github/workflows/maven-cache.yml'
+  # GitHub deletes a cache that goes unused for 7 days. The daily run saves master's cache again if it was deleted.
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  maven-cache:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      # No restore-keys here: starting from an older cache would carry its unused versions into every later one.
+      - name: Restore Maven Cache
+        id: load-cache
+        uses: ./.github/actions/caching-handler
+        with:
+          key: maven-${{ hashFiles('**/pom.xml') }}
+
+      - name: Populate Maven Cache
+        if: steps.load-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/populate-maven-cache
+        with:
+          cache-path: $HOME/.m2/repository
+
+      # The build downloads plugins and dependencies the populate steps do not, such as the animal-sniffer signatures.
+      # Without them in the cache, every pull request run downloads them again.
+      - name: Build with Maven
+        if: steps.load-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/build-hapi
+        with:
+          cache-path: $HOME/.m2/repository
+
+      # Use the path as Maven and actions/cache get it, from the environment, without expanding $HOME: both treat it as a
+      # folder named $HOME under the workspace.
+      - name: Remove HAPI Snapshots from the Maven Cache
+        if: steps.load-cache.outputs.cache-hit != 'true'
+        env:
+          MAVEN_CACHE_FOLDER: $HOME/.m2/repository
+        run: |
+          if [ -d "$MAVEN_CACHE_FOLDER/ca/uhn" ]; then
+            find "$MAVEN_CACHE_FOLDER/ca/uhn" -type d -name '*-SNAPSHOT' -prune -exec rm -rf {} +
+          fi
+
+      - name: Save Maven Cache
+        if: steps.load-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/caching-handler
+        with:
+          key: maven-${{ hashFiles('**/pom.xml') }}
+          save: 'true'
