@@ -1295,15 +1295,15 @@ public class QueryStack {
 							.setRequest(theRequest)
 							.setRequestPartitionId(sourcePartitionId));
 
-			// In database partition mode the inner search confines the link rows to the request partition,
+			// In database partition mode the inner search already confines the link rows to the request partition,
 			// unless cross-partition references widened it to other partitions
-			if (myPartitionSettings.isDatabasePartitionMode()
-					&& !myPartitionSettings.isAllowUnqualifiedCrossPartitionReference()) {
-				andPredicates.add(toAndPredicate(pathPredicate, typePredicate, linkedPredicate));
-			} else {
-				Condition partitionPredicate = resourceLinkTableJoin.createPartitionIdPredicate(theRequestPartitionId);
-				andPredicates.add(toAndPredicate(partitionPredicate, pathPredicate, typePredicate, linkedPredicate));
+			if (!myPartitionSettings.isDatabasePartitionMode()
+					|| myPartitionSettings.isAllowUnqualifiedCrossPartitionReference()) {
+				andPredicates.add(resourceLinkTableJoin.createPartitionIdPredicate(theRequestPartitionId));
 			}
+			andPredicates.add(pathPredicate);
+			andPredicates.add(typePredicate);
+			andPredicates.add(linkedPredicate);
 		}
 
 		return toAndPredicate(andPredicates);

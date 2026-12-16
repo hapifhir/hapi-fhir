@@ -268,7 +268,7 @@ public class ResourceLinkPredicateBuilder extends BaseJoiningPredicateBuilder im
 					 * Handle chained search, e.g. Patient?organization.name=Kwik-e-mart
 					 */
 
-					// Some chains (e.g. _type, _lastUpdated) add no target-side partition predicate, so
+					// Some chains (e.g. _type, _pid) add no target-side partition predicate, so
 					// the link rows themselves must be confined to the partition the sources live in
 					Condition chainCondition = addPredicateReferenceWithChain(
 							theResourceType,
