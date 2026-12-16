@@ -400,6 +400,79 @@ public class ValidationSupportChainTest extends BaseTest {
 	}
 
 	/**
+	 * The list of non-base structure definitions is cached, so once a structure definition in it has been
+	 * modified the list is reloaded. The cached list may still be served while it reloads in the background.
+	 */
+	@Test
+	void evictFromCache_structureDefinition_fetchAllNonBaseStructureDefinitionsListsTheReplacement() {
+		//set up
+		prepareMock(myValidationSupport0);
+		StructureDefinition original = new StructureDefinition().setUrl(STRUCTURE_DEFINITION_URL_0);
+		StructureDefinition replacement = new StructureDefinition().setUrl(STRUCTURE_DEFINITION_URL_0);
+		StructureDefinition other = new StructureDefinition().setUrl("http://structure-definition-url-1");
+		when(myValidationSupport0.fetchAllNonBaseStructureDefinitions())
+			.thenReturn(List.of(original, other), List.of(replacement, other));
+		ValidationSupportChain chain = new ValidationSupportChain(newCacheConfiguration(true), myValidationSupport0);
+		assertThat(chain.<IBaseResource>fetchAllNonBaseStructureDefinitions()).containsExactlyInAnyOrder(original, other);
+
+		//execute
+		chain.evictFromCache(replacement);
+
+		//validate
+		await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+			assertThat(chain.<IBaseResource>fetchAllNonBaseStructureDefinitions()).containsExactlyInAnyOrder(replacement, other));
+	}
+
+	/**
+	 * The list of all conformance resources is cached, so once a resource in it has been modified the list is
+	 * reloaded. The cached list may still be served while it reloads in the background.
+	 */
+	@Test
+	void evictFromCache_structureDefinition_fetchAllConformanceResourcesListsTheReplacement() {
+		//set up
+		prepareMock(myValidationSupport0);
+		StructureDefinition original = new StructureDefinition().setUrl(STRUCTURE_DEFINITION_URL_0);
+		StructureDefinition replacement = new StructureDefinition().setUrl(STRUCTURE_DEFINITION_URL_0);
+		ValueSet other = new ValueSet().setUrl(VALUE_SET_URL_0);
+		when(myValidationSupport0.fetchAllConformanceResources())
+			.thenReturn(List.of(original, other), List.of(replacement, other));
+		ValidationSupportChain chain = new ValidationSupportChain(newCacheConfiguration(true), myValidationSupport0);
+		assertThat(chain.fetchAllConformanceResources()).containsExactlyInAnyOrder(original, other);
+
+		//execute
+		chain.evictFromCache(replacement);
+
+		//validate
+		await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+			assertThat(chain.fetchAllConformanceResources()).containsExactlyInAnyOrder(replacement, other));
+	}
+
+	/**
+	 * The list of search parameters is cached, so once a search parameter in it has been modified the list is
+	 * reloaded. The cached list may still be served while it reloads in the background.
+	 */
+	@Test
+	void evictFromCache_searchParameter_fetchAllSearchParametersListsTheReplacement() {
+		//set up
+		prepareMock(myValidationSupport0);
+		String url = "http://search-parameter-url-0";
+		SearchParameter original = new SearchParameter().setUrl(url);
+		SearchParameter replacement = new SearchParameter().setUrl(url);
+		SearchParameter other = new SearchParameter().setUrl("http://search-parameter-url-1");
+		when(myValidationSupport0.fetchAllSearchParameters())
+			.thenReturn(List.of(original, other), List.of(replacement, other));
+		ValidationSupportChain chain = new ValidationSupportChain(newCacheConfiguration(true), myValidationSupport0);
+		assertThat(chain.<IBaseResource>fetchAllSearchParameters()).containsExactlyInAnyOrder(original, other);
+
+		//execute
+		chain.evictFromCache(replacement);
+
+		//validate
+		await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+			assertThat(chain.<IBaseResource>fetchAllSearchParameters()).containsExactlyInAnyOrder(replacement, other));
+	}
+
+	/**
 	 * A versionless value set that has been modified is fetched again on the next request, whether it is asked
 	 * for as a value set or as a resource. Cached versions of the same URL keep their instances.
 	 */
