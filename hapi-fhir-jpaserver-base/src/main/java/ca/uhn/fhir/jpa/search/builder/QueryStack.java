@@ -1681,10 +1681,16 @@ public class QueryStack {
 					// We don't want to call createPredicateReference() here, because the whole point is to avoid the
 					// recursion.
 					// TODO: Are we missing any important business logic from that method? All tests are passing.
+					boolean linkSourceIsSearchedResource = previousJoinColumn == null && builder == currentLinkBuilder;
 					ResourceLinkPredicateBuilder resourceLinkPredicateBuilder =
 							currentLinkBuilder.addReferencePredicateBuilder(this, previousJoinColumn);
-					currentLinkBuilder.addPredicate(
-							resourceLinkPredicateBuilder.createPredicateSourcePaths(Lists.newArrayList(nextLink)));
+					Condition sourcePathPredicate =
+							resourceLinkPredicateBuilder.createPredicateSourcePaths(Lists.newArrayList(nextLink));
+					if (linkSourceIsSearchedResource) {
+						sourcePathPredicate = resourceLinkPredicateBuilder.combineWithRequestPartitionIdPredicate(
+								theRequestPartitionId, sourcePathPredicate);
+					}
+					currentLinkBuilder.addPredicate(sourcePathPredicate);
 					previousJoinColumn = resourceLinkPredicateBuilder.getJoinColumnsForTarget();
 				}
 

@@ -3489,6 +3489,29 @@ class PartitioningSqlR4Test extends BasePartitioningR4Test {
 		assertThat(toUnqualifiedVersionlessIds(results)).containsExactly(observationId1);
 	}
 
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void testSearch_ChainedRefParam_NotModifier_IndexOnContained_OnlyMatchesRequestPartition(boolean theDatabasePartitionMode) {
+		myStorageSettings.setIndexOnContainedResources(true);
+		myPartitionSettings.setDatabasePartitionMode(theDatabasePartitionMode);
+		try {
+			IIdType patientId1 = createPatient(withCreatePartition(1), withActiveTrue());
+			IIdType observationId1 = createObservation(withCreatePartition(1), withSubject(patientId1));
+			IIdType patientId2 = createPatient(withCreatePartition(2), withActiveTrue());
+			createObservation(withCreatePartition(2), withSubject(patientId2));
+
+			addNextTargetPartitionsForRead(1);
+			SearchParameterMap map = SearchParameterMap.newSynchronous(
+				Observation.SP_SUBJECT, new ReferenceParam("Patient", "identifier:not", "http://foo|B"));
+			IBundleProvider results = myObservationDao.search(map, mySrd);
+
+			assertThat(toUnqualifiedVersionlessIds(results)).containsExactly(observationId1);
+		} finally {
+			myStorageSettings.setIndexOnContainedResources(new JpaStorageSettings().isIndexOnContainedResources());
+			myPartitionSettings.setDatabasePartitionMode(new PartitionSettings().isDatabasePartitionMode());
+		}
+	}
+
 	@Test
 	void testSearch_ChainedRefParam_Pid_DoesNotMatchOtherPartition() {
 		IIdType patientId1 = createPatient(withCreatePartition(1), withActiveTrue());
