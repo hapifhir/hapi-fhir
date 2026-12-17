@@ -55,6 +55,7 @@ import org.hl7.fhir.r4.model.Meta;
 import org.hl7.fhir.r4.model.Organization;
 import org.hl7.fhir.r4.model.Parameters;
 import org.hl7.fhir.r4.model.Patient;
+import org.hl7.fhir.r4.model.Questionnaire;
 import org.hl7.fhir.r4.model.Reference;
 import org.hl7.fhir.r4.model.Resource;
 import org.hl7.fhir.r4.model.StringType;
@@ -375,6 +376,39 @@ public class MultitenantServerR4Test extends BaseMultitenantResourceProviderR4Te
 		// Assert
 		assertThat(fetchAllPagesAsUnqualifiedVersionlessIds(everything))
 			.containsExactlyInAnyOrderElementsOf(toUnqualifiedVersionlessIdValues(patientA, observationA, patientB, observationB));
+	}
+
+	@Test
+	void testSearchNonPartitionableType_withDatabasePaging_returnsEveryResourceAcrossPages() {
+		// Arrange: Questionnaire is not partitionable, so it is stored in the default partition and found from any tenant
+		myTenantClientInterceptor.setTenantId(JpaConstants.DEFAULT_PARTITION_NAME);
+		List<String> expectedIds = new ArrayList<>();
+		for (int i = 0; i < 40; i++) {
+			Questionnaire questionnaire = new Questionnaire();
+			questionnaire.setId("Questionnaire/Q" + i);
+			myClient.update().resource(questionnaire).execute();
+			expectedIds.add("Questionnaire/Q" + i);
+		}
+
+		// Act
+		myTenantClientInterceptor.setTenantId(TENANT_A);
+		Bundle firstPage = myClient.search()
+			.forResource(Questionnaire.class)
+			.count(10)
+			.returnBundle(Bundle.class)
+			.execute();
+
+		// Assert
+		assertThat(fetchAllPagesAsUnqualifiedVersionlessIds(firstPage)).containsExactlyInAnyOrderElementsOf(expectedIds);
+	}
+
+	@Test
+	void testLoadPage_withUnknownSearchId_returnsGone() {
+		myServer.fhirRequest("/" + TENANT_A)
+			.withQueryParam(Constants.PARAM_PAGINGACTION, "unknown-search-id")
+			.get()
+			.assertStatus(410)
+			.assertBodyContains("unknown-search-id", "does not exist and may have expired");
 	}
 
 	private List<String> fetchAllPagesAsUnqualifiedVersionlessIds(Bundle theFirstPage) {

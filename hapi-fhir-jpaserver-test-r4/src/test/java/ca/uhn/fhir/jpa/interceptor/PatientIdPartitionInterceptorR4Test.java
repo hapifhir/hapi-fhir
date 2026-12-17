@@ -72,6 +72,7 @@ import org.hl7.fhir.r4.model.ExplanationOfBenefit;
 import org.hl7.fhir.r4.model.Group;
 import org.hl7.fhir.r4.model.IdType;
 import org.hl7.fhir.r4.model.Identifier;
+import org.hl7.fhir.r4.model.IntegerType;
 import org.hl7.fhir.r4.model.Meta;
 import org.hl7.fhir.r4.model.Observation;
 import org.hl7.fhir.r4.model.OperationOutcome;
@@ -2270,6 +2271,99 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 		assertThat(BundleUtil.toListOfResources(myFhirContext, everything))
 			.extracting(resource -> resource.getIdElement().toUnqualifiedVersionless().getValue())
 			.containsExactlyInAnyOrder("Patient/A", "Observation/OA", "Provenance/P", "Patient/B");
+	}
+
+	@Test
+	void testPatientTypeEverything_withDatabasePaging_returnsEveryResourceAcrossPages() {
+		// Arrange: 80 resources and _count=10, so the later pages need a second batch of stored results
+		myInterceptorRegistry.unregisterInterceptor(myForceOffsetSearchModeInterceptor);
+		List<String> expectedIds = createPatientsWithOneObservationEach(40);
+
+		// Act
+		Bundle firstPage = myClient.operation()
+			.onType(Patient.class)
+			.named(JpaConstants.OPERATION_EVERYTHING)
+			.withParameter(Parameters.class, "_count", new IntegerType(10))
+			.returnResourceType(Bundle.class)
+			.execute();
+		List<String> actualIds = fetchIdsFromAllPages(firstPage);
+
+		// Assert
+		assertThat(actualIds).containsExactlyInAnyOrderElementsOf(expectedIds);
+	}
+
+	@Test
+	void testPatientInstanceEverything_withDatabasePaging_returnsEveryResourceAcrossPages() {
+		// Arrange
+		myInterceptorRegistry.unregisterInterceptor(myForceOffsetSearchModeInterceptor);
+		List<String> expectedIds = new ArrayList<>();
+		createPatient(withId("A"), withActiveTrue());
+		expectedIds.add("Patient/A");
+		for (int i = 0; i < 40; i++) {
+			createObservation(withId("OA" + i), withSubject("Patient/A"));
+			expectedIds.add("Observation/OA" + i);
+		}
+
+		// Act
+		Bundle firstPage = myClient.operation()
+			.onInstance(new IdType("Patient/A"))
+			.named(JpaConstants.OPERATION_EVERYTHING)
+			.withParameter(Parameters.class, "_count", new IntegerType(10))
+			.returnResourceType(Bundle.class)
+			.execute();
+		List<String> actualIds = fetchIdsFromAllPages(firstPage);
+
+		// Assert
+		assertThat(actualIds).containsExactlyInAnyOrderElementsOf(expectedIds);
+	}
+
+	@Test
+	void testSearchPatient_withDatabasePaging_returnsEveryPatientAcrossPages() {
+		// Arrange
+		myInterceptorRegistry.unregisterInterceptor(myForceOffsetSearchModeInterceptor);
+		List<String> expectedIds = createPatientsWithOneObservationEach(40).stream()
+			.filter(id -> id.startsWith("Patient/"))
+			.toList();
+
+		// Act
+		Bundle firstPage = myClient.search()
+			.byUrl("Patient?active=true&_count=10")
+			.returnBundle(Bundle.class)
+			.execute();
+		List<String> actualIds = fetchIdsFromAllPages(firstPage);
+
+		// Assert
+		assertThat(actualIds).containsExactlyInAnyOrderElementsOf(expectedIds);
+	}
+
+	/**
+	 * Creates Patients {@code P0..Pn}, each in the partition of its own ID, and one Observation per Patient.
+	 *
+	 * @return the IDs of the created resources
+	 */
+	private List<String> createPatientsWithOneObservationEach(int thePatientCount) {
+		List<String> ids = new ArrayList<>();
+		for (int i = 0; i < thePatientCount; i++) {
+			createPatient(withId("P" + i), withActiveTrue());
+			createObservation(withId("O" + i), withSubject("Patient/P" + i));
+			ids.add("Patient/P" + i);
+			ids.add("Observation/O" + i);
+		}
+		return ids;
+	}
+
+	private List<String> fetchIdsFromAllPages(Bundle theFirstPage) {
+		List<String> ids = new ArrayList<>();
+		Bundle page = theFirstPage;
+		while (true) {
+			BundleUtil.toListOfResources(myFhirContext, page).stream()
+				.map(resource -> resource.getIdElement().toUnqualifiedVersionless().getValue())
+				.forEach(ids::add);
+			if (page.getLink(Bundle.LINK_NEXT) == null) {
+				return ids;
+			}
+			page = myClient.loadPage().next(page).execute();
+		}
 	}
 
 	@Test
