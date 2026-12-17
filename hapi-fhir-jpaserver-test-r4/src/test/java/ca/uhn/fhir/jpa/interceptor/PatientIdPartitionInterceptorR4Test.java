@@ -277,6 +277,27 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 		assertThat(toUnqualifiedVersionlessIdValues(result)).containsExactlyInAnyOrder("Observation/O-A", "Observation/O-B");
 	}
 
+	/**
+	 * Encounter.participant can target a Practitioner, stored in the default partition, or a RelatedPerson,
+	 * stored in its patient's partition. An unqualified chain must search each target type in its own partition.
+	 */
+	@Test
+	void testSearch_withUnqualifiedChainOverTargetsWithDifferentPolicies_findsBoth() {
+		myPartitionSettings.setAllowReferencesAcrossPartitions(PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
+		createPatient(withId("A"), withActiveTrue());
+		createResource("Practitioner", withId("PRAC"), withIdentifier("http://participant", "0"));
+		createResource("RelatedPerson", withId("REL"), withReference("patient", "Patient/A"), withIdentifier("http://participant", "0"));
+		createEncounter(withId("E-PRAC"), withSubject("Patient/A"), t -> ((Encounter) t).addParticipant().setIndividual(new Reference("Practitioner/PRAC")));
+		createEncounter(withId("E-REL"), withSubject("Patient/A"), t -> ((Encounter) t).addParticipant().setIndividual(new Reference("RelatedPerson/REL")));
+
+		SearchParameterMap map = SearchParameterMap.newSynchronous();
+		map.add(Encounter.SP_PATIENT, new ReferenceParam("Patient/A"));
+		map.add(Encounter.SP_PARTICIPANT, new ReferenceParam("identifier", "http://participant|0"));
+		IBundleProvider result = myEncounterDao.search(map, newSrd());
+
+		assertThat(toUnqualifiedVersionlessIdValues(result)).containsExactlyInAnyOrder("Encounter/E-PRAC", "Encounter/E-REL");
+	}
+
 	@Test
 	public void testDeleteResource_InPatientCompartment() {
 		// Setup
