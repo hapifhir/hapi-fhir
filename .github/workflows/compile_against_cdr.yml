@@ -16,6 +16,12 @@ on:
         required: true
         type: string
 
+# A new commit on a pull request cancels the run of the previous one, which frees the runner that polls its GitLab
+# pipeline. Manual runs each get their own group.
+concurrency:
+  group: compile-against-cdr-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   compile-against-cdr:
     runs-on: ubuntu-latest
@@ -24,7 +30,7 @@ jobs:
         if: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
         run: echo "Skipping CDR compilation for fork - this is expected and safe"
 
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
         if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
         name: Checkout
       - name: Install poetry
