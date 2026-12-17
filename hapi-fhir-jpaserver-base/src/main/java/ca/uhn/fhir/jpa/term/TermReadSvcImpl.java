@@ -676,6 +676,9 @@ public class TermReadSvcImpl implements ITermReadSvc {
 			Collection<? extends ITermValueSetConceptView> page =
 					findConceptViewsByOrder(theTermValueSet, pageStart, pageStart + pageSize, theOracle);
 			accumulateConceptViews(theExpansionOptions, theAccumulator, theTermValueSet, page, null, theAdd);
+
+			// Keep the session small: it would otherwise hold the rows of every page read so far.
+			// Flush first, because clearing discards any change the caller hasn't written yet.
 			myEntityManager.flush();
 			myEntityManager.clear();
 		}
