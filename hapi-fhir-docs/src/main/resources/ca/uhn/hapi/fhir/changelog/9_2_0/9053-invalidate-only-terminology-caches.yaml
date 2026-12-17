@@ -1,0 +1,8 @@
+---
+type: perf
+issue: 9053
+title: "Previously, creating, updating or deleting a `CodeSystem` or `ValueSet`, or the end of a ValueSet
+  pre-expansion, cleared every validation cache, so the next validation reloaded all profiles from the database
+  and installed packages while other validations waited.
+  Now only the cached terminology is cleared, and the cached
+  StructureDefinitions and SearchParameters are kept."

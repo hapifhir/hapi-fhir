@@ -254,7 +254,8 @@ public class JpaResourceDaoCodeSystem<T extends IBaseResource> extends BaseHapiF
 		// Empty the validation cache after commit. Storing the version below empties it only when it resets an
 		// expansion, and never on delete.
 		if (!retVal.isUnchangedInCurrentOperation()) {
-			HapiTransactionService.executeAfterCommitOrExecuteNowIfNoTransactionIsActive(myValidationSupport::invalidateTerminologyCachesOnly);
+			HapiTransactionService.executeAfterCommitOrExecuteNowIfNoTransactionIsActive(
+					myValidationSupport::invalidateTerminologyCachesOnly);
 		}
 		if (thePerformIndexing) {
 			if (!retVal.isUnchangedInCurrentOperation()) {
