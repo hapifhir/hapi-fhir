@@ -677,7 +677,7 @@ public interface IValidationSupport {
 	 * such as StructureDefinition, whose caches do not expire.
 	 * @param theResource a FHIR resource that has been modified in the repository
 	 */
-	default void evictFromCache(IBaseResource theResource) {
+	default void evictFromCache(@Nonnull IBaseResource theResource) {
 		// If an implementer does not support targeted cache eviction, it should fall back to full cache invalidation.
 		invalidateCaches();
 	}

@@ -382,7 +382,7 @@ public class ValidationSupportChain implements IValidationSupport {
 	}
 
 	@Override
-	public void evictFromCache(IBaseResource theResource) {
+	public void evictFromCache(@Nonnull IBaseResource theResource) {
 		ourLog.debug(
 				"Evicting {} from caches in {} validation support modules",
 				theResource.getIdElement().getValue(),
