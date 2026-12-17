@@ -405,9 +405,9 @@ public class ValidationSupportChain implements IValidationSupport {
 		// do not evict from the non-expiring cache, let it do its job
 		// The next fetch will trigger an async reload
 		if (myExpiringCache != null) {
-			myExpiringCache.invalidate(new FetchAllKey(FetchAllKey.TypeEnum.ALL));
-			myExpiringCache.invalidate(new FetchAllKey(FetchAllKey.TypeEnum.ALL_NON_BASE_STRUCTUREDEFINITIONS));
-			myExpiringCache.invalidate(new FetchAllKey(FetchAllKey.TypeEnum.ALL_SEARCHPARAMETERS));
+			for (FetchAllKey.TypeEnum key : FetchAllKey.TypeEnum.values()) {
+				myExpiringCache.invalidate(new FetchAllKey(key));
+			}
 		}
 
 		if (org.apache.commons.lang3.Strings.CS.equals(theResource.fhirType(), "StructureDefinition")) {
