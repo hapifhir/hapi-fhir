@@ -149,6 +149,16 @@ public class PatientIdPartitionInterceptor {
 	private static final String PATIENT_STR = "Patient";
 
 	/**
+	 * Server-level operations that act on every patient compartment, so they need all partitions.
+	 */
+	private static final Set<String> SERVER_OPERATIONS_ON_ALL_PARTITIONS = Set.of(
+			ProviderConstants.OPERATION_EXPORT,
+			ProviderConstants.OPERATION_EXPORT_POLL_STATUS,
+			ProviderConstants.OPERATION_EXPUNGE,
+			ProviderConstants.OPERATION_META,
+			JpaConstants.OPERATION_EVERYTHING);
+
+	/**
 	 * {@link TransactionDetails} user-data key under which {@link #resolvePatientReferencesAfterPreFetch} records the
 	 * {@link RewrittenOutcome}s it applied (keyed by the resulting {@code Patient/id}), so
 	 * {@link #restoreRewrittenPatientOutcomes} can restore the outcome the caller's original request implied.
@@ -763,11 +773,7 @@ public class PatientIdPartitionInterceptor {
 				break;
 			case EXTENDED_OPERATION_SERVER:
 				String extendedOp = theReadDetails.getExtendedOperationName();
-				// Server-level operations that act on every patient compartment, so they need all partitions
-				if (ProviderConstants.OPERATION_EXPORT.equals(extendedOp)
-						|| ProviderConstants.OPERATION_EXPORT_POLL_STATUS.equals(extendedOp)
-						|| ProviderConstants.OPERATION_EXPUNGE.equals(extendedOp)
-						|| ProviderConstants.OPERATION_META.equals(extendedOp)) {
+				if (extendedOp != null && SERVER_OPERATIONS_ON_ALL_PARTITIONS.contains(extendedOp)) {
 					return provideNonPatientSpecificCompartment();
 				}
 				break;

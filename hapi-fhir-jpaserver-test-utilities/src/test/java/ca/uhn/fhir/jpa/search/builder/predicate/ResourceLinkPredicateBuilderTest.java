@@ -88,14 +88,14 @@ public class ResourceLinkPredicateBuilderTest {
 	@Test
 	public void createEverythingPredicate_withListOfPids_returnsInPredicate() {
 		when(myResourceLinkPredicateBuilder.generatePlaceholders(anyCollection())).thenReturn(List.of(PLACEHOLDER_BASE + "1", PLACEHOLDER_BASE + "2"));
-		Condition condition = myResourceLinkPredicateBuilder.createEverythingPredicate("Patient", new ArrayList<>(), JpaPid.fromId(1L), JpaPid.fromId(2L));
+		Condition condition = myResourceLinkPredicateBuilder.createEverythingPredicate(null, "Patient", new ArrayList<>(), JpaPid.fromId(1L), JpaPid.fromId(2L));
 		assertEquals(InCondition.class, condition.getClass());
 	}
 
 	@Test
 	public void createEverythingPredicate_withSinglePid_returnsInCondition() {
 		when(myResourceLinkPredicateBuilder.generatePlaceholders(anyCollection())).thenReturn(List.of(PLACEHOLDER_BASE + "1"));
-		Condition condition = myResourceLinkPredicateBuilder.createEverythingPredicate("Patient", new ArrayList<>(), JpaPid.fromId(1L));
+		Condition condition = myResourceLinkPredicateBuilder.createEverythingPredicate(null, "Patient", new ArrayList<>(), JpaPid.fromId(1L));
 		assertEquals(BinaryCondition.class, condition.getClass());
 	}
 
@@ -103,7 +103,7 @@ public class ResourceLinkPredicateBuilderTest {
 	public void createEverythingPredicate_withNoPids_returnsBinaryCondition() {
 		when(mySearchQueryBuilder.generatePlaceholder(nullable(Object.class))).thenReturn("A");
 
-		Condition condition = myResourceLinkPredicateBuilder.createEverythingPredicate("Patient", new ArrayList<>(), new JpaPid[0]);
+		Condition condition = myResourceLinkPredicateBuilder.createEverythingPredicate(null, "Patient", new ArrayList<>(), new JpaPid[0]);
 		assertEquals(BinaryCondition.class, condition.getClass());
 	}
 

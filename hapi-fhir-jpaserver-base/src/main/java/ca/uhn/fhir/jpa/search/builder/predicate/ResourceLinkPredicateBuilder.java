@@ -43,6 +43,7 @@ import ca.uhn.fhir.jpa.dao.predicate.SearchFilterParser;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.model.entity.ResourceLink;
 import ca.uhn.fhir.jpa.model.search.StorageProcessingMessage;
+import ca.uhn.fhir.jpa.model.util.JpaConstants;
 import ca.uhn.fhir.jpa.partition.IRequestPartitionHelperSvc;
 import ca.uhn.fhir.jpa.search.SearchCoordinatorSvcImpl;
 import ca.uhn.fhir.jpa.search.builder.QueryStack;
@@ -1019,9 +1020,35 @@ public class ResourceLinkPredicateBuilder extends BaseJoiningPredicateBuilder im
 		throw new InvalidRequestException(Msg.code(1250) + msg);
 	}
 
+	/**
+	 * @deprecated Use {@link #createEverythingPredicate(RequestDetails, String, List, JpaPid...)}, which takes
+	 * the request needed to look up the partitions the referencing resources are stored in.
+	 */
+	@Deprecated(since = "9.2.0", forRemoval = true)
 	@Nonnull
 	public Condition createEverythingPredicate(
-			String theResourceName, List<String> theSourceResourceNames, JpaPid... theTargetPids) {
+			@Nonnull String theResourceName,
+			@Nonnull List<String> theSourceResourceNames,
+			@Nullable JpaPid... theTargetPids) {
+		return createEverythingPredicate(null, theResourceName, theSourceResourceNames, theTargetPids);
+	}
+
+	/**
+	 * Creates the predicate that selects the resources referencing the target of an {@code $everything}
+	 * operation.
+	 *
+	 * @param theRequest The request details
+	 * @param theResourceName The resource type the operation runs on, e.g. {@code Patient}
+	 * @param theSourceResourceNames The referencing resource types to keep ({@code _type}), or empty for all
+	 * @param theTargetPids The resources the operation runs on (instance level), or none for the type level
+	 * @return The predicate on the resource link table
+	 */
+	@Nonnull
+	public Condition createEverythingPredicate(
+			@Nullable RequestDetails theRequest,
+			@Nonnull String theResourceName,
+			@Nonnull List<String> theSourceResourceNames,
+			@Nullable JpaPid... theTargetPids) {
 		Condition condition;
 
 		if (theTargetPids != null && theTargetPids.length >= 1) {
@@ -1033,6 +1060,9 @@ public class ResourceLinkPredicateBuilder extends BaseJoiningPredicateBuilder im
 			condition = getSearchQueryBuilder()
 					.getTuplePredicateBuilder()
 					.toInPredicate(joinColumns, List.of(theTargetPids), false);
+			// Keep only the referencing resources stored in a partition this request may read them from
+			condition = combineWithRequestPartitionIdPredicate(
+					calculatePartitionForEverythingReferencingResources(theRequest), condition);
 		} else {
 			// ... otherwise (type-level $everything) find every resource that references a resource of this type,
 			// keeping only the ones stored in the request partition.
@@ -1049,6 +1079,30 @@ public class ResourceLinkPredicateBuilder extends BaseJoiningPredicateBuilder im
 		}
 
 		return condition;
+	}
+
+	/**
+	 * Calculates the partitions that can hold the resources referencing the Patient or Encounter of an
+	 * instance-level {@code $everything}. They can be stored outside the request partition, so the
+	 * partitions the partition interceptor returns for them are added to it.
+	 *
+	 * @param theRequest The request details
+	 * @return The partitions to search for the referencing resources
+	 */
+	@Nullable
+	private RequestPartitionId calculatePartitionForEverythingReferencingResources(
+			@Nullable RequestDetails theRequest) {
+		RequestPartitionId requestPartitionId = getRequestPartitionId();
+		if (requestPartitionId == null || requestPartitionId.isAllPartitions()) {
+			return requestPartitionId;
+		}
+
+		// The referencing resources can be of any type, so the read details carry no resource type
+		ReadPartitionIdRequestDetails details =
+				ReadPartitionIdRequestDetails.forServerOperation(JpaConstants.OPERATION_EVERYTHING);
+		RequestPartitionId referencingPartitionId =
+				myRequestPartitionHelperSvc.determineReadPartitionForRequest(theRequest, details);
+		return requestPartitionId.mergeIds(referencingPartitionId);
 	}
 
 	@Override

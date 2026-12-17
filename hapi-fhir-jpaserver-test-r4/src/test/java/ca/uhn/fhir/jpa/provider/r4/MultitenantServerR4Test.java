@@ -257,10 +257,6 @@ public class MultitenantServerR4Test extends BaseMultitenantResourceProviderR4Te
 			.containsExactlyInAnyOrderElementsOf(toUnqualifiedVersionlessIdValues(patient, observation));
 	}
 
-	/**
-	 * With a <code>_type</code> filter that leaves out Patient, the anchor Patients are not returned, so
-	 * this checks the query that finds the resources linked to the Patients on its own.
-	 */
 	@Test
 	void testPatientTypeEverything_withTypeFilter_returnsOnlyLinkedResourcesFromRequestPartition() {
 		// Arrange
@@ -285,10 +281,6 @@ public class MultitenantServerR4Test extends BaseMultitenantResourceProviderR4Te
 			.containsExactly(observationA.toUnqualifiedVersionless().getValue());
 	}
 
-	/**
-	 * A resource stored in another partition that references a Patient in the request partition
-	 * belongs to the other partition, so it must not be returned.
-	 */
 	@Test
 	void testPatientTypeEverything_withCrossPartitionReference_doesNotReturnReferencingResourceFromOtherPartition() {
 		// Arrange
@@ -309,6 +301,32 @@ public class MultitenantServerR4Test extends BaseMultitenantResourceProviderR4Te
 		assertThat(fetchAllPagesAsUnqualifiedVersionlessIds(everything))
 			.doesNotContain(observationB.toUnqualifiedVersionless().getValue())
 			.containsExactly(patientA.toUnqualifiedVersionless().getValue());
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {"Patient", "Encounter"})
+	void testInstanceEverything_withCrossPartitionReference_doesNotReturnReferencingResourceFromOtherPartition(String theResourceType) {
+		// Arrange
+		myPartitionSettings.setAllowReferencesAcrossPartitions(PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
+		IIdType patientA = createPatient(withTenant(TENANT_A), withActiveTrue());
+		IIdType encounterA = createEncounter(withTenant(TENANT_A), withSubject(patientA.toUnqualifiedVersionless().getValue()));
+		IIdType observationA = createObservation(withTenant(TENANT_A), withSubject(patientA.toUnqualifiedVersionless().getValue()), withEncounter(encounterA.toUnqualifiedVersionless().getValue()));
+		IIdType observationB = createObservation(withTenant(TENANT_B), withSubject(patientA.toUnqualifiedVersionless().getValue()), withEncounter(encounterA.toUnqualifiedVersionless().getValue()));
+		IIdType focusId = "Patient".equals(theResourceType) ? patientA : encounterA;
+
+		// Act
+		myTenantClientInterceptor.setTenantId(TENANT_A);
+		Bundle everything = myClient.operation()
+			.onInstance(focusId.toUnqualifiedVersionless())
+			.named(JpaConstants.OPERATION_EVERYTHING)
+			.withNoParameters(Parameters.class)
+			.returnResourceType(Bundle.class)
+			.execute();
+
+		// Assert
+		assertThat(fetchAllPagesAsUnqualifiedVersionlessIds(everything))
+			.doesNotContain(observationB.toUnqualifiedVersionless().getValue())
+			.contains(observationA.toUnqualifiedVersionless().getValue());
 	}
 
 	@Test

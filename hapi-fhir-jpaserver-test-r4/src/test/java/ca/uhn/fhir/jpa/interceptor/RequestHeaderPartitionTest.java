@@ -2,6 +2,7 @@ package ca.uhn.fhir.jpa.interceptor;
 
 import ca.uhn.fhir.batch2.model.JobInstance;
 import ca.uhn.fhir.batch2.model.JobInstanceStartRequest;
+import ca.uhn.fhir.jpa.api.dao.PatientEverythingParameters;
 import ca.uhn.fhir.jpa.api.model.BulkExportJobResults;
 import ca.uhn.fhir.jpa.api.model.DaoMethodOutcome;
 import ca.uhn.fhir.jpa.batch.models.Batch2JobStartResponse;
@@ -10,6 +11,7 @@ import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.test.BaseJpaR4Test;
 import ca.uhn.fhir.jpa.test.BulkExportJobHelper;
 import ca.uhn.fhir.rest.api.Constants;
+import ca.uhn.fhir.rest.api.server.IBundleProvider;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.bulk.BulkExportJobParameters;
 import ca.uhn.fhir.rest.server.RestfulServer;
@@ -78,6 +80,7 @@ public class RequestHeaderPartitionTest extends BaseJpaR4Test {
 		PartitionSettings defaultPartitionSettings = new PartitionSettings();
 		myPartitionSettings.setPartitioningEnabled(defaultPartitionSettings.isPartitioningEnabled());
 		myPartitionSettings.setUnnamedPartitionMode(defaultPartitionSettings.isUnnamedPartitionMode());
+		myPartitionSettings.setAllowReferencesAcrossPartitions(defaultPartitionSettings.getAllowReferencesAcrossPartitions());
 		mySrdInterceptorService.unregisterInterceptor(myPartitionInterceptor);
 		myHapiTransactionService.setTransactionPropagationWhenChangingPartitions(DEFAULT_TRANSACTION_PROPAGATION_WHEN_CHANGING_PARTITIONS);
 	}
@@ -227,6 +230,28 @@ public class RequestHeaderPartitionTest extends BaseJpaR4Test {
 		//try reading the same resource from the remaining partitions
 		RequestDetails requestDetailsForReadingWithRemainingIds = createRequestDetailsWithPartitionHeader(remainingIds);
 		assertThrows(ResourceNotFoundException.class, () -> myPatientDao.read(createdPatientId, requestDetailsForReadingWithRemainingIds));
+	}
+
+	@Test
+	void testPatientInstanceEverything_withCrossPartitionReference_doesNotReturnReferencingResourceFromOtherPartition() {
+		// Arrange
+		myPartitionSettings.setAllowReferencesAcrossPartitions(PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
+		String patientId = myPatientIdInPartition1.toUnqualifiedVersionless().getValue();
+		String observationInPartition1 = myObservationDao
+			.create((Observation) buildObservation(withSubject(patientId)), createRequestDetailsWithPartitionHeader("1"))
+			.getId().toUnqualifiedVersionless().getValue();
+		String observationInPartition2 = myObservationDao
+			.create((Observation) buildObservation(withSubject(patientId)), createRequestDetailsWithPartitionHeader("2"))
+			.getId().toUnqualifiedVersionless().getValue();
+
+		// Act
+		IBundleProvider everything = myPatientDao.patientInstanceEverything(
+			null, createRequestDetailsWithPartitionHeader("1"), new PatientEverythingParameters(), myPatientIdInPartition1);
+
+		// Assert
+		assertThat(toUnqualifiedVersionlessIdValues(everything))
+			.doesNotContain(observationInPartition2)
+			.containsExactlyInAnyOrder(patientId, observationInPartition1);
 	}
 
 	@Test

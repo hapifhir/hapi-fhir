@@ -2163,11 +2163,109 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 	}
 
 	@Test
+	void testPatientInstanceEverything_returnsReferencingResourceFromDefaultPartition() {
+		// Arrange: a Provenance targeting two Patients is stored in the default partition
+		myPartitionSettings.setAllowReferencesAcrossPartitions(PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
+		createPatient(withId("A"), withActiveTrue());
+		createPatient(withId("B"), withActiveTrue());
+		createObservation(withId("OA"), withSubject("Patient/A"));
+
+		Provenance provenance = new Provenance();
+		provenance.setId("Provenance/P");
+		provenance.addTarget().setReference("Patient/A");
+		provenance.addTarget().setReference("Patient/B");
+		IIdType provenanceId = myProvenanceDao.update(provenance, newSrd()).getId();
+		assertResourceIsInPartition(ALTERNATE_DEFAULT_ID, provenanceId);
+
+		// Act
+		Bundle everything = myClient.operation()
+			.onInstance(new IdType("Patient/A"))
+			.named(JpaConstants.OPERATION_EVERYTHING)
+			.withNoParameters(Parameters.class)
+			.returnResourceType(Bundle.class)
+			.execute();
+
+		// Assert
+		assertThat(BundleUtil.toListOfResources(myFhirContext, everything))
+			.extracting(resource -> resource.getIdElement().toUnqualifiedVersionless().getValue())
+			.containsExactlyInAnyOrder("Patient/A", "Provenance/P", "Observation/OA");
+	}
+
+	@Test
+	void testPatientInstanceEverything_returnsReferencingResourceFromAnotherPatientPartition() {
+		// Arrange: Patient B, stored in its own partition, links to Patient A
+		myPartitionSettings.setAllowReferencesAcrossPartitions(PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
+		createPatient(withId("A"), withActiveTrue());
+		Patient patientB = new Patient();
+		patientB.setId("Patient/B");
+		patientB.addLink().setType(Patient.LinkType.REPLACES).setOther(new Reference("Patient/A"));
+		myPatientDao.update(patientB, newSrd());
+
+		// Act
+		Bundle everything = myClient.operation()
+			.onInstance(new IdType("Patient/A"))
+			.named(JpaConstants.OPERATION_EVERYTHING)
+			.withNoParameters(Parameters.class)
+			.returnResourceType(Bundle.class)
+			.execute();
+
+		// Assert
+		assertThat(BundleUtil.toListOfResources(myFhirContext, everything))
+			.extracting(resource -> resource.getIdElement().toUnqualifiedVersionless().getValue())
+			.containsExactlyInAnyOrder("Patient/A", "Patient/B");
+	}
+
+	@Test
+	void testPatientInstanceEverything_returnsReferencingResourcesStoredByTransactionUnderNotAllowed() {
+		// Arrange: a transaction stores references to Patient A from other partitions even under NOT_ALLOWED
+		assertThat(myPartitionSettings.getAllowReferencesAcrossPartitions())
+			.isEqualTo(PartitionSettings.CrossPartitionReferenceMode.NOT_ALLOWED);
+		createPatient(withId("A"), withActiveTrue());
+		createPatient(withId("B"), withActiveTrue());
+		createObservation(withId("OA"), withSubject("Patient/A"));
+
+		Provenance provenance = new Provenance();
+		provenance.setId("Provenance/P");
+		provenance.addTarget().setReference("Patient/A");
+		provenance.addTarget().setReference("Patient/B");
+		Patient patientB = new Patient();
+		patientB.setId("Patient/B");
+		patientB.addLink().setType(Patient.LinkType.REPLACES).setOther(new Reference("Patient/A"));
+		BundleBuilder bb = new BundleBuilder(myFhirContext);
+		bb.addTransactionUpdateEntry(provenance);
+		bb.addTransactionUpdateEntry(patientB);
+		mySystemDao.transaction(newSrd(), bb.getBundleTyped());
+		assertResourceIsInPartition(ALTERNATE_DEFAULT_ID, new IdType("Provenance/P"));
+
+		// Act
+		Bundle everything = myClient.operation()
+			.onInstance(new IdType("Patient/A"))
+			.named(JpaConstants.OPERATION_EVERYTHING)
+			.withNoParameters(Parameters.class)
+			.returnResourceType(Bundle.class)
+			.execute();
+
+		// Assert
+		assertThat(BundleUtil.toListOfResources(myFhirContext, everything))
+			.extracting(resource -> resource.getIdElement().toUnqualifiedVersionless().getValue())
+			.containsExactlyInAnyOrder("Patient/A", "Observation/OA", "Provenance/P", "Patient/B");
+	}
+
+	@Test
 	public void testIdentifyForRead_serverOperation_returnsAllPartitions() {
 		ReadPartitionIdRequestDetails readRequestDetails = ReadPartitionIdRequestDetails.forServerOperation(ProviderConstants.OPERATION_EXPORT);
 		RequestPartitionId requestPartitionId = mySvc.identifyForRead(readRequestDetails, mySrd);
 		assertEquals(requestPartitionId, RequestPartitionId.allPartitions());
 		assertEquals(RestOperationTypeEnum.EXTENDED_OPERATION_SERVER, readRequestDetails.getRestOperationType());
+	}
+
+	@Test
+	void testIdentifyForRead_everythingReferencingResources_returnsAllPartitions() {
+		ReadPartitionIdRequestDetails readRequestDetails = ReadPartitionIdRequestDetails.forServerOperation(JpaConstants.OPERATION_EVERYTHING);
+
+		RequestPartitionId requestPartitionId = mySvc.identifyForRead(readRequestDetails, mySrd);
+
+		assertThat(requestPartitionId).isEqualTo(RequestPartitionId.allPartitions());
 	}
 
 	@Test

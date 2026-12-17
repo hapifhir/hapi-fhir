@@ -3223,8 +3223,8 @@ public class QueryStack {
 	public void addPredicateEverythingOperation(
 			String theResourceName, List<String> theTypeSourceResourceNames, JpaPid... theTargetPids) {
 		ResourceLinkPredicateBuilder table = mySqlBuilder.addReferencePredicateBuilder(this, null);
-		Condition predicate =
-				table.createEverythingPredicate(theResourceName, theTypeSourceResourceNames, theTargetPids);
+		Condition predicate = table.createEverythingPredicate(
+				myRequestDetails, theResourceName, theTypeSourceResourceNames, theTargetPids);
 		mySqlBuilder.addPredicate(predicate);
 		mySqlBuilder.getSelect().setIsDistinct(true);
 		addGrouping();
