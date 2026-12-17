@@ -3,6 +3,11 @@ name: Pull Request Pipeline
 on:
   pull_request:
 
+# A new commit on a pull request cancels the pipeline of the previous one, which frees its runners.
+concurrency:
+  group: pull-request-pipeline-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   load-config-and-run:
     runs-on: ubuntu-latest
