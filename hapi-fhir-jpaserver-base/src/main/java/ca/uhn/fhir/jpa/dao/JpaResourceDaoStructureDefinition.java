@@ -77,8 +77,16 @@ public class JpaResourceDaoStructureDefinition<T extends IBaseResource> extends 
 			// URI will be evicted.
 			// We generally assume StructureDefinitions don't change over the IValidationSupport lifetime so this
 			// really shouldn't be happening too often.
-			HapiTransactionService.executeAfterCommitOrExecuteNowIfNoTransactionIsActive(
-					() -> myValidationSupport.evictFromCache(theResource));
+			HapiTransactionService.executeAfterCommitOrExecuteNowIfNoTransactionIsActive(() -> {
+				if (theResource != null) {
+					// targeted eviction if possible
+					myValidationSupport.evictFromCache(theResource);
+				} else {
+					// if we don't know which resource was updated (probably in the case of a delete)
+					// fall back to emptying the whole cache
+					myValidationSupport.invalidateCaches();
+				}
+			});
 		}
 
 		return retVal;
