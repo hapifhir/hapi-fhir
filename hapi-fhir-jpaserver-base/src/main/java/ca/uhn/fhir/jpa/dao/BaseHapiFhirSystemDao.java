@@ -37,6 +37,7 @@ import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.model.entity.BaseHasResource;
 import ca.uhn.fhir.jpa.model.entity.ResourceHistoryTable;
 import ca.uhn.fhir.jpa.model.entity.ResourceTable;
+import ca.uhn.fhir.jpa.model.entity.TagDefinition;
 import ca.uhn.fhir.jpa.partition.IRequestPartitionHelperSvc;
 import ca.uhn.fhir.jpa.search.PersistedJpaHistoryBundleProviderFactory;
 import ca.uhn.fhir.jpa.search.SearchConstants;
@@ -47,6 +48,7 @@ import ca.uhn.fhir.rest.api.server.IBundleProvider;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.storage.IResourcePersistentId;
 import ca.uhn.fhir.rest.server.exceptions.MethodNotAllowedException;
+import ca.uhn.fhir.rest.server.provider.ProviderConstants;
 import ca.uhn.fhir.util.StopWatch;
 import com.google.common.annotations.VisibleForTesting;
 import jakarta.annotation.Nonnull;
@@ -133,6 +135,26 @@ public abstract class BaseHapiFhirSystemDao<T extends IBaseBundle, MT> extends B
 		if (theExpungeOptions.isExpungeEverything() && !getStorageSettings().isAllowMultipleDelete()) {
 			throw new MethodNotAllowedException(Msg.code(2081) + "Multiple delete is not enabled on this server");
 		}
+	}
+
+	/**
+	 * Finds the tags, security labels and profiles in use in the partition of the request. This is the content of
+	 * the server-level <code>$meta</code> operation.
+	 *
+	 * @param theRequestDetails the request the operation is serving
+	 * @return the tag definitions that at least one resource in the partition of the request uses
+	 */
+	@Nonnull
+	protected List<TagDefinition> findTagDefinitionsInUse(RequestDetails theRequestDetails) {
+		RequestPartitionId requestPartitionId =
+				myRequestPartitionHelperService.determineReadPartitionForRequestForServerOperation(
+						theRequestDetails, ProviderConstants.OPERATION_META);
+
+		return myTransactionService
+				.withRequest(theRequestDetails)
+				.withRequestPartitionId(requestPartitionId)
+				.execute(() -> ResourceTagDefinitionFinder.with(myEntityManager, requestPartitionId)
+						.findTagDefinitionsInUse());
 	}
 
 	@Override

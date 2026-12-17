@@ -268,14 +268,18 @@ public class ResourceLinkPredicateBuilder extends BaseJoiningPredicateBuilder im
 					 * Handle chained search, e.g. Patient?organization.name=Kwik-e-mart
 					 */
 
-					return addPredicateReferenceWithChain(
+					// Some chains (e.g. _type, _pid) add no target-side partition predicate, so
+					// the link rows themselves must be confined to the partition the sources live in
+					Condition chainCondition = addPredicateReferenceWithChain(
 							theResourceType,
+							theParam,
 							theParamName,
 							theQualifiers,
 							theReferenceOrParamList,
 							ref,
 							theRequest,
-							predicateTargetPartitionId);
+							theRequestPartitionId);
+					return combineWithRequestPartitionIdPredicate(theRequestPartitionId, chainCondition);
 				}
 
 			} else {
@@ -306,6 +310,99 @@ public class ResourceLinkPredicateBuilder extends BaseJoiningPredicateBuilder im
 			Condition retVal = createPredicateReference(inverse, pathsToMatch, targetPidList, targetQualifiedUrls);
 			return combineWithRequestPartitionIdPredicate(getRequestPartitionId(), retVal);
 		}
+	}
+
+	/**
+	 * Calculates the partitions that can hold the source resources of a {@code _has} reverse chain,
+	 * e.g. the Observations in {@code Patient?_has:Observation:subject:code=...}. When cross-partition
+	 * references are allowed, those sources are not necessarily in the request partition.
+	 *
+	 * @param theRequest The request details
+	 * @param theRequestPartitionId The request partition of the resources being searched for
+	 * @param theSourceResourceType The resource type holding the reference, e.g. {@code Observation}
+	 * @return The partitions to search for the source resources
+	 */
+	@Nonnull
+	public RequestPartitionId calculatePartitionForHasSource(
+			@Nullable RequestDetails theRequest,
+			@Nonnull RequestPartitionId theRequestPartitionId,
+			@Nonnull String theSourceResourceType) {
+		if (!myPartitionSettings.isAllowUnqualifiedCrossPartitionReference()) {
+			return theRequestPartitionId;
+		}
+
+		RequestPartitionId sourcePartitionId =
+				myRequestPartitionHelperSvc.determineReadPartitionForRequestForSearchType(
+						theRequest, theSourceResourceType);
+		// As for chain targets: in named mode the request partition is a likely home for the sources too
+		if (!myPartitionSettings.isUnnamedPartitionMode()) {
+			sourcePartitionId = sourcePartitionId.mergeIds(theRequestPartitionId);
+		}
+		return sourcePartitionId;
+	}
+
+	/**
+	 * Calculates the partitions to search for one candidate target type of a chained reference,
+	 * e.g. the Patients in {@code Observation?subject.identifier=...}. When cross-partition
+	 * references are allowed, each target type is searched in the partitions the partition
+	 * interceptor assigns to that type, so a type is never searched in another type's partitions.
+	 *
+	 * @param theRequest The request details
+	 * @param theRequestPartitionId The request partition of the resources holding the reference
+	 * @param theParam The SearchParameter indexing the reference
+	 * @param theTargetType The candidate target type, e.g. {@code Patient}
+	 * @param theReferenceOrParamList The chained parameter values
+	 * @return The partitions to search for targets of that type
+	 */
+	@Nonnull
+	private RequestPartitionId calculatePartitionForChainTarget(
+			RequestDetails theRequest,
+			RequestPartitionId theRequestPartitionId,
+			RuntimeSearchParam theParam,
+			String theTargetType,
+			List<? extends IQueryParameterType> theReferenceOrParamList) {
+		if (!myPartitionSettings.isAllowUnqualifiedCrossPartitionReference()) {
+			return theRequestPartitionId;
+		}
+
+		// A reference that declares no target types (Reference(Any)) can point to any partition
+		if (theParam.getTargets().isEmpty()) {
+			return RequestPartitionId.allPartitions();
+		}
+
+		RequestPartitionId retVal = null;
+		if (!myPartitionSettings.isUnnamedPartitionMode()) {
+			retVal = theRequestPartitionId;
+		}
+
+		for (IQueryParameterType next : theReferenceOrParamList) {
+			if (!(next instanceof ReferenceParam refParam) || isBlank(refParam.getChain())) {
+				continue;
+			}
+
+			String chain = StringUtils.substringBefore(refParam.getChain(), '.');
+			RuntimeSearchParam chainParam = mySearchParamRegistry.getActiveSearchParam(
+					theTargetType, chain, ISearchParamRegistry.SearchParamLookupContextEnum.SEARCH);
+			if (chainParam == null) {
+				continue;
+			}
+
+			QualifiedParamList chainParamList = QualifiedParamList.singleton(refParam.getValue());
+			IQueryParameterAnd<?> targetParam = JpaParamUtil.parseQueryParams(
+					mySearchParamRegistry, myFhirContext, chainParam, chain, List.of(chainParamList));
+			SearchParameterMap targetParamMap = new SearchParameterMap();
+			targetParamMap.add(chain, targetParam);
+
+			ReadPartitionIdRequestDetails details =
+					ReadPartitionIdRequestDetails.forSearchType(theTargetType, targetParamMap, null);
+			details.setRequestPartitionId(theRequestPartitionId);
+
+			RequestPartitionId nextPartitionId =
+					myRequestPartitionHelperSvc.determineReadPartitionForRequest(theRequest, details);
+			retVal = nextPartitionId.mergeIds(retVal);
+		}
+
+		return getIfNull(retVal, theRequestPartitionId);
 	}
 
 	/**
@@ -350,6 +447,7 @@ public class ResourceLinkPredicateBuilder extends BaseJoiningPredicateBuilder im
 					next instanceof ReferenceParam, "Unexpected type %s for param %s", next.getClass(), paramName);
 			ReferenceParam refParam = (ReferenceParam) next;
 
+			// Chained values are resolved per target type, see calculatePartitionForChainTarget()
 			if (isBlank(refParam.getChain())) {
 
 				/*
@@ -392,55 +490,6 @@ public class ResourceLinkPredicateBuilder extends BaseJoiningPredicateBuilder im
 					RequestPartitionId nextPartitionId =
 							myRequestPartitionHelperSvc.determineReadPartitionForRequestForRead(theRequest, id);
 					predicateTargetPartitionId = nextPartitionId.mergeIds(predicateTargetPartitionId);
-				}
-			} else {
-
-				/*
-				 * If we're chaining into target resources in an environment where cross-partition
-				 * references are allowed, we need to figure out which partitions the target might be
-				 * on so that we can correctly target them in cases where partitioning is based
-				 * on the resource type.
-				 *
-				 * Most reference parameters declare a target resource type (or a small number of
-				 * resource types) so we can just ask the partition interceptor to tell us
-				 * which partition would handle the chained search for each potential target
-				 * type. If the reference doesn't declare any target types, we'll just
-				 * assume it's a Reference(All) and target all partitions.
-				 */
-				if (!theParam.getTargets().isEmpty()) {
-					String chain = refParam.getChain();
-					chain = StringUtils.substringBefore(chain, '.');
-
-					for (String targetType : theParam.getTargets()) {
-						if (myDaoRegistry.isResourceTypeSupported(targetType)) {
-							RuntimeSearchParam chainParam = mySearchParamRegistry.getActiveSearchParam(
-									targetType, chain, ISearchParamRegistry.SearchParamLookupContextEnum.SEARCH);
-							if (chainParam != null) {
-								QualifiedParamList chainParamList = QualifiedParamList.singleton(refParam.getValue());
-								IQueryParameterAnd<?> targetParam = JpaParamUtil.parseQueryParams(
-										mySearchParamRegistry,
-										myFhirContext,
-										chainParam,
-										chain,
-										List.of(chainParamList));
-								SearchParameterMap targetParamMap = new SearchParameterMap();
-								targetParamMap.add(chain, targetParam);
-
-								ReadPartitionIdRequestDetails details =
-										ReadPartitionIdRequestDetails.forSearchType(targetType, targetParamMap, null);
-								details.setRequestPartitionId(theRequestPartitionId);
-
-								RequestPartitionId nextPartitionId =
-										myRequestPartitionHelperSvc.determineReadPartitionForRequest(
-												theRequest, details);
-
-								predicateTargetPartitionId = nextPartitionId.mergeIds(predicateTargetPartitionId);
-							}
-						}
-					}
-				} else {
-					predicateTargetPartitionId = RequestPartitionId.allPartitions();
-					break;
 				}
 			}
 		}
@@ -582,6 +631,7 @@ public class ResourceLinkPredicateBuilder extends BaseJoiningPredicateBuilder im
 	@Nullable
 	private Condition addPredicateReferenceWithChain(
 			String theResourceName,
+			RuntimeSearchParam theParam,
 			String theParamName,
 			List<String> theQualifiers,
 			List<? extends IQueryParameterType> theList,
@@ -698,7 +748,9 @@ public class ResourceLinkPredicateBuilder extends BaseJoiningPredicateBuilder im
 			}
 
 			candidateTargetTypes.add(nextType);
-			chainTargets.add(new ChainedTargetType(subResourceName, param, orValues));
+			RequestPartitionId targetPartitionId =
+					calculatePartitionForChainTarget(theRequest, theRequestPartitionId, theParam, nextType, theList);
+			chainTargets.add(new ChainedTargetType(subResourceName, param, orValues, targetPartitionId));
 		}
 
 		if (candidateTargetTypes.isEmpty()) {
@@ -724,7 +776,7 @@ public class ResourceLinkPredicateBuilder extends BaseJoiningPredicateBuilder im
 					targetResourceNames,
 					chainTargets.get(0).searchParam(),
 					chainTargets.get(0).values(),
-					theRequestPartitionId);
+					chainTargets.get(0).partitionId());
 		} else {
 			for (ChainedTargetType nextTarget : chainTargets) {
 				List<Condition> andPredicates = new ArrayList<>();
@@ -736,7 +788,7 @@ public class ResourceLinkPredicateBuilder extends BaseJoiningPredicateBuilder im
 								.setParamName(chain)
 								.setAndOrParams(chainParamValues)
 								.setRequest(theRequest)
-								.setRequestPartitionId(theRequestPartitionId)));
+								.setRequestPartitionId(nextTarget.partitionId())));
 
 				orPredicates.add(QueryParameterUtils.toAndPredicate(andPredicates));
 			}
@@ -767,6 +819,14 @@ public class ResourceLinkPredicateBuilder extends BaseJoiningPredicateBuilder im
 			List<ChainedTargetType> theChainTargets) {
 
 		if (theRemainingChain != null || theIsMeta || theParamInverted || theChainTargets.size() <= 1) {
+			return false;
+		}
+
+		if (theChainTargets.stream()
+						.map(ChainedTargetType::partitionId)
+						.distinct()
+						.count()
+				> 1) {
 			return false;
 		}
 
@@ -1092,5 +1152,8 @@ public class ResourceLinkPredicateBuilder extends BaseJoiningPredicateBuilder im
 	 * Target type of a chained search, with the chained parameter and values resolved against it.
 	 */
 	private record ChainedTargetType(
-			String resourceName, RuntimeSearchParam searchParam, List<IQueryParameterType> values) {}
+			String resourceName,
+			RuntimeSearchParam searchParam,
+			List<IQueryParameterType> values,
+			RequestPartitionId partitionId) {}
 }
