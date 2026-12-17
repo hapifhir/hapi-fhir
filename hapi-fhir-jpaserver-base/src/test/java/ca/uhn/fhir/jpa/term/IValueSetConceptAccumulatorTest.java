@@ -108,6 +108,22 @@ class IValueSetConceptAccumulatorTest {
 	}
 
 	/**
+	 * {@link IValueSetConceptAccumulator#NO_CAPACITY_LIMIT} is for pre-expansions, which clear the persistence context
+	 * as they read, so an expansion with the largest possible limit must not return it.
+	 */
+	// Created by Claude Fable 5.2
+	@Test
+	void getCapacityRemaining_inMemoryAccumulatorWithTheLargestCapacity_isNotNoCapacityLimit() {
+		ValueSetExpansionComponentWithConceptAccumulator accumulator =
+				new ValueSetExpansionComponentWithConceptAccumulator(
+						FhirContext.forR4Cached(), Integer.MAX_VALUE, false);
+
+		assertThat(accumulator.getCapacityRemaining())
+				.isPositive()
+				.isNotEqualTo(IValueSetConceptAccumulator.NO_CAPACITY_LIMIT);
+	}
+
+	/**
 	 * An implementation written before the version-aware {@code excludeConcept} existed.
 	 */
 	private static class LegacyAccumulator implements IValueSetConceptAccumulator {

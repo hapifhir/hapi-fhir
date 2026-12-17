@@ -82,7 +82,10 @@ public interface IValueSetConceptAccumulator {
 	void excludeConcept(String theSystem, String theCode);
 
 	/**
-	 * @return The number of concepts this accumulator still accepts, or {@link #NO_CAPACITY_LIMIT} if it has no limit
+	 * @return how many more concepts this accumulator accepts, or {@link #NO_CAPACITY_LIMIT} for no limit. An
+	 * accumulator that builds an expansion to return, such as an {@code $expand} response, returns its remaining
+	 * capacity. An accumulator that stores a pre-expansion returns {@link #NO_CAPACITY_LIMIT}: the pre-expansion must
+	 * hold every concept of the ValueSet.
 	 */
 	default int getCapacityRemaining() {
 		return NO_CAPACITY_LIMIT;

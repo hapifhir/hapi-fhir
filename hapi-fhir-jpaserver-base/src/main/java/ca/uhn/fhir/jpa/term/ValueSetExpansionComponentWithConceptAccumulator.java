@@ -75,7 +75,9 @@ public class ValueSetExpansionComponentWithConceptAccumulator extends ValueSet.V
 
 	@Override
 	public int getCapacityRemaining() {
-		return Math.max(0, (myMaxCapacity - myAddedConcepts) + mySkipCountRemaining);
+		int capacityRemaining = Math.max(0, (myMaxCapacity - myAddedConcepts) + mySkipCountRemaining);
+		// This accumulator always has a limit, even if it is the largest int
+		return Math.min(capacityRemaining, NO_CAPACITY_LIMIT - 1);
 	}
 
 	public List<String> getMessages() {
