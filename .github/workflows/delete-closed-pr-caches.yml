@@ -1,8 +1,8 @@
 # Created by Claude Opus 5.5
 name: Delete Closed Pull Request Caches
 
-# A closed pull request's caches are never restored again. Delete them instead of leaving them in the repository cache,
-# where they evict caches that open pull requests still use.
+# A closed pull request's caches, and the HAPI builds of an open pull request's older runs, are never restored again.
+# Delete them instead of leaving them in the repository cache, where they evict caches that open pull requests still use.
 #
 # This runs on a schedule rather than when a pull request closes: GitHub blocks pull_request_target on public
 # repositories by default, and pull_request gives pull requests from forks a token that can't delete caches. Each run
@@ -42,4 +42,22 @@ jobs:
                   echo "Pull request #$pr is $state: deleting its caches"
                   gh cache delete --all --succeed-on-no-caches --ref "refs/pull/$pr/merge"
                 fi
+              done
+
+      # A pull request run keeps its HAPI build when it fails, so that re-running its failed jobs can restore it. Once a
+      # newer run of the pull request has saved its own, the older one is never restored again.
+      - name: Delete HAPI Builds of Older Pull Request Runs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh api --paginate "repos/$GH_REPO/actions/caches?per_page=100" --jq '.actions_caches[].key' \
+            | { grep -E '^[0-9]+/merge-hapi-[0-9]+$' || true; } \
+            | awk -F'[/-]' '
+                { key[NR] = $0; pr[NR] = $1; run[NR] = $4; if (run[NR] + 0 > newest[$1] + 0) newest[$1] = run[NR] }
+                END { for (i = 1; i <= NR; i++) if (run[i] != newest[pr[i]]) print key[i] }' \
+            | while read -r key; do
+                echo "Deleting $key: a newer run of the pull request has saved its HAPI build"
+                gh cache delete "$key"
               done
