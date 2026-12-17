@@ -31,6 +31,8 @@ import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
 import ca.uhn.fhir.rest.server.exceptions.UnprocessableEntityException;
 import ca.uhn.fhir.validation.FhirValidator;
 import ca.uhn.fhir.validation.ValidationResult;
+import org.hl7.fhir.common.hapi.validation.support.InMemoryTerminologyServerValidationSupport;
+import org.hl7.fhir.common.hapi.validation.support.PrePopulatedValidationSupport;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.AllergyIntolerance;
 import org.hl7.fhir.r4.model.AllergyIntolerance.AllergyIntoleranceCategory;
@@ -83,6 +85,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class FhirResourceDaoR4TerminologyTest extends BaseJpaR4Test {
 
 	private static final org.slf4j.Logger ourLog = org.slf4j.LoggerFactory.getLogger(FhirResourceDaoR4TerminologyTest.class);
+	private static final String LARGE_VALUE_SET_CODE_SYSTEM_URL = "http://example.com/CodeSystem/larger-than-limit";
 	private static final int LARGE_VALUE_SET_CODE_COUNT = 5;
 	private static final int LARGE_VALUE_SET_MAXIMUM_EXPANSION_SIZE = 3;
 
@@ -2061,13 +2064,109 @@ public class FhirResourceDaoR4TerminologyTest extends BaseJpaR4Test {
 	}
 
 	/**
+	 * Codes past the limit are dropped before the excludes are applied, so the codes left can be fewer than the limit
+	 * and still be incomplete. The search must fail then too.
+	 */
+	// Created by Claude Fable 5.2
+	@ParameterizedTest(name = "modifier={0}")
+	@CsvSource({"IN", "NOT_IN"})
+	void search_tokenInOrNotInWhenExcludesBringATruncatedExpansionUnderTheLimit_fails(TokenParamModifier theModifier) {
+		// Setup
+		createValueSetWithAnObservationPerCode(false, LARGE_VALUE_SET_CODE_COUNT);
+		String vsUrl = createValueSetExcludingCodes("code0", "code1");
+
+		SearchParameterMap params = SearchParameterMap.newSynchronous();
+		params.add(Observation.SP_CODE, new TokenParam(null, vsUrl).setModifier(theModifier));
+
+		// Test & Verify
+		assertThatThrownBy(() -> toUnqualifiedVersionlessIdValues(myObservationDao.search(params, mySrd)))
+				.isInstanceOf(NotImplementedOperationException.class)
+				.hasMessageContaining("HAPI-3102")
+				.hasMessageContaining(vsUrl);
+	}
+
+	/**
+	 * Excludes alone don't fail the search: with no more included codes than the limit, nothing was dropped.
+	 */
+	// Created by Claude Fable 5.2
+	@Test
+	void search_tokenInOverAValueSetWithExcludesAtTheMaximumExpansionSize_matchesOnTheCodesLeft() {
+		// Setup
+		LargeValueSetFixture fixture =
+				createValueSetWithAnObservationPerCode(false, LARGE_VALUE_SET_MAXIMUM_EXPANSION_SIZE);
+		String vsUrl = createValueSetExcludingCodes("code0");
+
+		SearchParameterMap params = SearchParameterMap.newSynchronous();
+		params.add(Observation.SP_CODE, new TokenParam(null, vsUrl).setModifier(TokenParamModifier.IN));
+
+		// Test
+		List<String> found = toUnqualifiedVersionlessIdValues(myObservationDao.search(params, mySrd));
+
+		// Verify
+		List<String> expected = fixture.idsInValueSet().subList(1, LARGE_VALUE_SET_MAXIMUM_EXPANSION_SIZE);
+		assertThat(found).containsExactlyInAnyOrderElementsOf(expected);
+	}
+
+	/**
+	 * A ValueSet that is not stored in the repository is expanded by {@link InMemoryTerminologyServerValidationSupport},
+	 * which returns every code whatever the limit. The set is complete, so the searches run.
+	 */
+	// Created by Claude Fable 5.2
+	@Test
+	void search_tokenInAndNotInOverALargeValueSetExpandedInMemory_matchOnEveryCodeOfTheValueSet() {
+		// Setup
+		LargeValueSetFixture fixture = createValueSetWithAnObservationPerCode(false, LARGE_VALUE_SET_CODE_COUNT);
+		ValueSet vs = new ValueSet();
+		vs.setUrl("http://example.com/ValueSet/not-in-repository");
+		vs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		vs.getCompose().addInclude().setSystem(LARGE_VALUE_SET_CODE_SYSTEM_URL);
+		PrePopulatedValidationSupport valueSetSource = new PrePopulatedValidationSupport(myFhirContext);
+		valueSetSource.addValueSet(vs);
+		myAddedValidationSupport = valueSetSource;
+		myJpaValidationSupportChain.addValidationSupport(valueSetSource);
+		myValidationSupport.invalidateCaches();
+
+		SearchParameterMap inParams = SearchParameterMap.newSynchronous();
+		inParams.add(Observation.SP_CODE, new TokenParam(null, vs.getUrl()).setModifier(TokenParamModifier.IN));
+		SearchParameterMap notInParams = SearchParameterMap.newSynchronous();
+		notInParams.add(Observation.SP_CODE, new TokenParam(null, vs.getUrl()).setModifier(TokenParamModifier.NOT_IN));
+
+		// Test
+		List<String> foundIn = toUnqualifiedVersionlessIdValues(myObservationDao.search(inParams, mySrd));
+		List<String> foundNotIn = toUnqualifiedVersionlessIdValues(myObservationDao.search(notInParams, mySrd));
+
+		// Verify
+		assertThat(foundIn).containsExactlyInAnyOrderElementsOf(fixture.idsInValueSet());
+		assertThat(foundNotIn).containsExactly(fixture.idOutsideValueSet());
+	}
+
+	/**
+	 * Stores a ValueSet including the whole CodeSystem that {@link #createValueSetWithAnObservationPerCode} stored,
+	 * except for the given codes.
+	 */
+	private String createValueSetExcludingCodes(String... theCodes) {
+		ValueSet vs = new ValueSet();
+		vs.setUrl("http://example.com/ValueSet/with-excludes");
+		vs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		vs.getCompose().addInclude().setSystem(LARGE_VALUE_SET_CODE_SYSTEM_URL);
+		ValueSet.ConceptSetComponent exclude =
+				vs.getCompose().addExclude().setSystem(LARGE_VALUE_SET_CODE_SYSTEM_URL);
+		for (String code : theCodes) {
+			exclude.addConcept().setCode(code);
+		}
+		myValueSetDao.create(vs, mySrd);
+		myValidationSupport.invalidateCaches();
+		return vs.getUrl();
+	}
+
+	/**
 	 * Stores a ValueSet including a whole CodeSystem of {@code theCodeCount} codes, one Observation per code and one
 	 * Observation with a code from another system, then lowers the maximum expansion size to
 	 * {@link #LARGE_VALUE_SET_MAXIMUM_EXPANSION_SIZE}. The limit is lowered last, so pre-expansion stores every code.
 	 */
 	private LargeValueSetFixture createValueSetWithAnObservationPerCode(boolean thePreExpanded, int theCodeCount) {
 		myStorageSettings.setPreExpandValueSets(thePreExpanded);
-		String csUrl = "http://example.com/CodeSystem/larger-than-limit";
+		String csUrl = LARGE_VALUE_SET_CODE_SYSTEM_URL;
 		String vsUrl = "http://example.com/ValueSet/larger-than-limit";
 
 		CodeSystem cs = new CodeSystem();

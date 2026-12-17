@@ -99,5 +99,19 @@ instead of searching with only some of its codes. See
 This includes `:in` and `:not-in` searches added by
 [`SearchNarrowingInterceptor`](/hapi-fhir/docs/security/search_narrowing_interceptor.html). To narrow by a ValueSet
 this large, call `setValidationSupport(...)` on the interceptor, keep `setPostFilterLargeValueSetThreshold` at or below
-the maximum expansion size (and not `-1`), and enable
+the maximum expansion size, and enable
 [ResultSet Narrowing](/hapi-fhir/docs/security/search_narrowing_interceptor.html#resultset-narrowing).
+
+A subscription whose criteria needs such a search, and which is matched by querying the database, no longer matches any
+resource. The server logs an error naming the subscription each time. Raise the maximum expansion size or change the
+criteria.
+
+The following changes affect custom terminology code:
+
+* `IValueSetConceptAccumulator.getCapacityRemaining()` and `getSkipCountRemaining()` now return `int` instead of
+  `Integer`. An implementation that overrides them must change the return type, and return `NO_CAPACITY_LIMIT` or `0`
+  where it returned `null`.
+* `ExpansionFilter.getMaxCount()` has been removed. Nothing used its value.
+* An `IValidationSupport` whose `expandValueSet` returns only as many codes as `ValueSetExpansionOptions.getCount()`
+  should throw `ExpansionTooCostlyException` when `isFailIfMoreCodesThanCount()` is `true` and there are more. Otherwise
+  `:in` and `:not-in` searches use only the codes it returns.

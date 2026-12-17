@@ -201,14 +201,29 @@ public class ValueSetExpansionComponentWithConceptAccumulator extends ValueSet.V
 
 	private void incrementConceptsCount() {
 		if (myHardExpansionMaximumSize > 0 && myAddedConcepts > myHardExpansionMaximumSize) {
-			String msg = myContext
-					.getLocalizer()
-					.getMessage(TermReadSvcImpl.class, "expansionTooLarge", myHardExpansionMaximumSize);
-			msg = appendAccumulatorMessages(msg);
-			throw new ExpansionTooCostlyException(Msg.code(832) + msg);
+			throw newExpansionTooLargeException(myHardExpansionMaximumSize);
 		}
 
 		myAddedConcepts++;
+	}
+
+	/**
+	 * Fails if this accumulator is full, meaning that it may have dropped codes. The codes it holds can't show that:
+	 * excludes remove codes without freeing capacity.
+	 *
+	 * @param theMaximumSize the maximum number of codes to name in the error
+	 */
+	// Created by Claude Fable 5.2
+	void failIfFull(int theMaximumSize) {
+		if (getCapacityRemaining() == 0) {
+			throw newExpansionTooLargeException(theMaximumSize);
+		}
+	}
+
+	private ExpansionTooCostlyException newExpansionTooLargeException(int theMaximumSize) {
+		String msg = myContext.getLocalizer().getMessage(TermReadSvcImpl.class, "expansionTooLarge", theMaximumSize);
+		msg = appendAccumulatorMessages(msg);
+		return new ExpansionTooCostlyException(Msg.code(832) + msg);
 	}
 
 	@Nonnull

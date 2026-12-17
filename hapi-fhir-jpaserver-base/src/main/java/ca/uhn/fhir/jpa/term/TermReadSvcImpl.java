@@ -464,10 +464,13 @@ public class TermReadSvcImpl implements ITermReadSvc {
 		ValueSetExpansionOptions expansionOptions = provideExpansionOptions(theExpansionOptions);
 		int offset = expansionOptions.getOffset();
 		int count = expansionOptions.getCount();
+		boolean failIfMoreCodesThanCount = expansionOptions.isFailIfMoreCodesThanCount();
+		// With room for one code past the count, a full accumulator shows that there are more codes than the count
+		int capacity = failIfMoreCodesThanCount ? (int) Math.min(Integer.MAX_VALUE, (long) count + 1) : count;
 
 		ValueSetExpansionComponentWithConceptAccumulator accumulator =
 				new ValueSetExpansionComponentWithConceptAccumulator(
-						myContext, count, expansionOptions.isIncludeHierarchy());
+						myContext, capacity, expansionOptions.isIncludeHierarchy());
 		accumulator.setHardExpansionMaximumSize(myStorageSettings.getMaximumExpansionSize());
 		accumulator.setSkipCountRemaining(offset);
 		accumulator.setIdentifier(UUID.randomUUID().toString());
@@ -481,6 +484,10 @@ public class TermReadSvcImpl implements ITermReadSvc {
 
 		myTxTemplate.executeWithoutResult(tx ->
 				expandValueSetIntoAccumulator(theValueSetToExpand, theExpansionOptions, accumulator, theFilter, true));
+
+		if (failIfMoreCodesThanCount) {
+			accumulator.failIfFull(count);
+		}
 
 		if (accumulator.getTotalConcepts() != null) {
 			accumulator.setTotal(accumulator.getTotalConcepts());

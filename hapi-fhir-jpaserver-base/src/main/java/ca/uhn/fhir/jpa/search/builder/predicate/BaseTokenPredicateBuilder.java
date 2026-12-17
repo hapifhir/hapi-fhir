@@ -36,6 +36,7 @@ import ca.uhn.fhir.jpa.dao.predicate.SearchFilterParser;
 import ca.uhn.fhir.jpa.model.entity.ResourceIndexedSearchParamToken;
 import ca.uhn.fhir.jpa.search.builder.sql.SearchQueryBuilder;
 import ca.uhn.fhir.jpa.term.api.ITermReadSvc;
+import ca.uhn.fhir.jpa.term.ex.ExpansionTooCostlyException;
 import ca.uhn.fhir.jpa.util.QueryParameterUtils;
 import ca.uhn.fhir.model.api.IQueryParameterType;
 import ca.uhn.fhir.model.base.composite.BaseCodingDt;
@@ -186,13 +187,7 @@ public abstract class BaseTokenPredicateBuilder extends BaseSearchParamPredicate
 			// process token modifiers (:in, :not-in, :above, :below, :of-type, :not)
 			if (modifier == TokenParamModifier.IN || modifier == TokenParamModifier.NOT_IN) {
 				if (myContext.getVersion().getVersion().isNewerThan(FhirVersionEnum.DSTU2)) {
-					ValueSetExpansionOptions valueSetExpansionOptions = new ValueSetExpansionOptions();
-					// One code past the limit shows that the ValueSet is larger than the limit
-					valueSetExpansionOptions.setCount(
-							(int) Math.min(Integer.MAX_VALUE, (long) myStorageSettings.getMaximumExpansionSize() + 1));
-					IValidationSupport.ValueSetExpansionOutcome expanded = myValidationSupport.expandValueSet(
-							new ValidationSupportContext(myValidationSupport), valueSetExpansionOptions, code);
-					addExpandedCodes(expanded, modifier, code, codes);
+					codes.addAll(expandValueSetOrFailIfIncomplete(modifier, code));
 				} else {
 					codes.addAll(myTerminologySvc.expandValueSetIntoConceptList(null, code));
 				}
@@ -261,29 +256,35 @@ public abstract class BaseTokenPredicateBuilder extends BaseSearchParamPredicate
 		return predicate;
 	}
 
-	private void addExpandedCodes(
-			IValidationSupport.ValueSetExpansionOutcome theExpanded,
-			TokenParamModifier theModifier,
-			String theValueSetUrl,
-			List<FhirVersionIndependentConcept> theCodesToReturn) {
-		// An outcome with no ValueSet means the expansion failed; fail the search with the expansion's error, if any
-		if (theExpanded == null || theExpanded.getValueSet() == null) {
-			String msg = "Could not service request. Expansion returned no valid results.";
-			if (theExpanded != null && isNotBlank(theExpanded.getError())) {
-				msg += " " + theExpanded.getError();
-			}
-			throw new InvalidRequestException(Msg.code(3101) + msg);
-		}
+	/**
+	 * Expands the ValueSet of an {@code :in} or {@code :not-in} search, which needs every code to give right results.
+	 */
+	private List<FhirVersionIndependentConcept> expandValueSetOrFailIfIncomplete(
+			TokenParamModifier theModifier, String theValueSetUrl) {
 		int maxLimit = myStorageSettings.getMaximumExpansionSize();
+		ValueSetExpansionOptions options =
+				new ValueSetExpansionOptions().setCount(maxLimit).setFailIfMoreCodesThanCount(true);
 
-		List<FhirVersionIndependentConcept> codesToAdd = extractValueSetCodes(theExpanded.getValueSet());
-		if (codesToAdd.size() > maxLimit) {
+		IValidationSupport.ValueSetExpansionOutcome expanded;
+		try {
+			expanded = myValidationSupport.expandValueSet(
+					new ValidationSupportContext(myValidationSupport), options, theValueSetUrl);
+		} catch (ExpansionTooCostlyException e) {
 			String msg = String.format(
-					"Unable to perform \"%s\" search on ValueSet \"%s\"; more than %d codes were returned (the server's maximum expansion size). Searching with an incomplete set would give wrong results.",
+					"Unable to perform \"%s\" search on ValueSet \"%s\"; its expansion includes more than %d codes (the server's maximum expansion size). Searching with an incomplete set would give wrong results.",
 					theModifier.getValue(), defaultIfBlank(theValueSetUrl, "<unknown>"), maxLimit);
 			throw new NotImplementedOperationException(Msg.code(3102) + msg);
 		}
-		theCodesToReturn.addAll(codesToAdd);
+
+		// An outcome with no ValueSet means the expansion failed; fail the search with the expansion's error, if any
+		if (expanded == null || expanded.getValueSet() == null) {
+			String msg = "Could not service request. Expansion returned no valid results.";
+			if (expanded != null && isNotBlank(expanded.getError())) {
+				msg += " " + expanded.getError();
+			}
+			throw new InvalidRequestException(Msg.code(3101) + msg);
+		}
+		return extractValueSetCodes(expanded.getValueSet());
 	}
 
 	/**

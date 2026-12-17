@@ -32,6 +32,7 @@ public class ValueSetExpansionOptions {
 
 	private boolean myFailOnMissingCodeSystem = true;
 	private int myCount = 1000;
+	private boolean myFailIfMoreCodesThanCount;
 	private int myOffset = 0;
 	private boolean myIncludeHierarchy;
 	private String myFilter;
@@ -66,6 +67,33 @@ public class ValueSetExpansionOptions {
 	public ValueSetExpansionOptions setCount(int theCount) {
 		Validate.isTrue(theCount >= 0, "theCount must be >= 0");
 		myCount = theCount;
+		return this;
+	}
+
+	/**
+	 * Should the expansion fail, instead of returning only some of the codes, if it includes more codes than
+	 * {@link #getCount()}? See {@link #setFailIfMoreCodesThanCount(boolean)}.
+	 *
+	 * @since 9.2.0
+	 */
+	// Created by Claude Fable 5.2
+	public boolean isFailIfMoreCodesThanCount() {
+		return myFailIfMoreCodesThanCount;
+	}
+
+	/**
+	 * Should the expansion fail, instead of returning only some of the codes, if it includes more codes than
+	 * {@link #getCount()}? Codes are counted before any excludes are applied. An {@link IValidationSupport} that
+	 * ignores the count and always returns every code can ignore this setting too.
+	 * <p>
+	 * Default is <code>false</code>
+	 * </p>
+	 *
+	 * @since 9.2.0
+	 */
+	// Created by Claude Fable 5.2
+	public ValueSetExpansionOptions setFailIfMoreCodesThanCount(boolean theFailIfMoreCodesThanCount) {
+		myFailIfMoreCodesThanCount = theFailIfMoreCodesThanCount;
 		return this;
 	}
 
@@ -136,6 +164,7 @@ public class ValueSetExpansionOptions {
 		ValueSetExpansionOptions that = (ValueSetExpansionOptions) theO;
 		return myFailOnMissingCodeSystem == that.myFailOnMissingCodeSystem
 				&& myCount == that.myCount
+				&& myFailIfMoreCodesThanCount == that.myFailIfMoreCodesThanCount
 				&& myOffset == that.myOffset
 				&& myIncludeHierarchy == that.myIncludeHierarchy
 				&& Objects.equals(myFilter, that.myFilter)
@@ -145,6 +174,12 @@ public class ValueSetExpansionOptions {
 	@Override
 	public int hashCode() {
 		return Objects.hash(
-				myFailOnMissingCodeSystem, myCount, myOffset, myIncludeHierarchy, myFilter, myDisplayLanguage);
+				myFailOnMissingCodeSystem,
+				myCount,
+				myFailIfMoreCodesThanCount,
+				myOffset,
+				myIncludeHierarchy,
+				myFilter,
+				myDisplayLanguage);
 	}
 }
