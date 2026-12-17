@@ -1,0 +1,7 @@
+---
+type: fix
+issue: 9062
+title: "Previously, when Hibernate Search was enabled in the JPA server, storing a CodeSystem failed if the code of one
+  of its concept properties contained a dot, such as `my.status`. Installing a package that contained such a CodeSystem
+  also failed, including `hl7.terminology.r4` versions 7.3.0 to 7.5.0. This has been fixed, and a ValueSet can filter on
+  these properties."
