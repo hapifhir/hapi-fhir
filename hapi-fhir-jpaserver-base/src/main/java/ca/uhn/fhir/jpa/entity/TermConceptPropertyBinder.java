@@ -41,37 +41,21 @@ public class TermConceptPropertyBinder implements PropertyBinder {
 
 	public static final String CONCEPT_PROPERTY_PREFIX_NAME = "P:";
 
-	/**
-	 * Hibernate Search reads a dot in a field name as a path separator, so a dot is written as this character followed
-	 * by {@code _}, and this character itself is doubled. No two property codes then share a field name.
-	 */
-	private static final char ESCAPE = '\t';
-
 	private static final Logger ourLog = LoggerFactory.getLogger(TermConceptPropertyBinder.class);
 
 	/**
-	 * Returns the name of the index field that holds the values of a concept property. Use this both to write and to
-	 * query the field.
+	 * Returns the name of the index field that holds the values of a concept property, for writing and querying it.
+	 * The name is {@link #CONCEPT_PROPERTY_PREFIX_NAME} followed by the code, with each tab doubled and each dot
+	 * written as a tab followed by {@code _}, since Hibernate Search reads a dot in a field name as a path separator.
+	 * Two different codes never get the same name.
 	 *
 	 * @param thePropertyCode the concept property code, as it appears in the CodeSystem
 	 * @return the index field name
 	 */
 	@Nonnull
 	public static String toIndexFieldName(@Nonnull String thePropertyCode) {
-		if (thePropertyCode.indexOf('.') < 0 && thePropertyCode.indexOf(ESCAPE) < 0) {
-			return CONCEPT_PROPERTY_PREFIX_NAME + thePropertyCode;
-		}
-		StringBuilder retVal = new StringBuilder(CONCEPT_PROPERTY_PREFIX_NAME);
-		for (char next : thePropertyCode.toCharArray()) {
-			if (next == '.') {
-				retVal.append(ESCAPE).append('_');
-			} else if (next == ESCAPE) {
-				retVal.append(ESCAPE).append(ESCAPE);
-			} else {
-				retVal.append(next);
-			}
-		}
-		return retVal.toString();
+		return CONCEPT_PROPERTY_PREFIX_NAME
+				+ thePropertyCode.replace("\t", "\t\t").replace(".", "\t_");
 	}
 
 	@Override
