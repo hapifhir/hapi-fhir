@@ -1,7 +1,7 @@
 ---
 type: fix
 issue: 9035
-title: "Previously, with partitioning enabled and database-backed paging, the next pages of search results could be
-  loaded from the wrong partition. With Patient ID partitioning, searches returned incomplete results and
+title: "Previously, with partitioning enabled and database-backed paging, the next pages of search results were not
+  always loaded from the same partition as the first page. With Patient ID partitioning, searches returned incomplete results and
   instance-level `Patient/$everything` failed on the next page with HAPI-2841. With request tenant partitioning,
   searches for non-partitionable resource types returned incomplete results. This has been fixed."
