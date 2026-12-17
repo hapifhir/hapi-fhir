@@ -20,6 +20,17 @@ class TermConceptPropertyBinderTest {
 
 	@Test
 	void toIndexFieldName_codeWithDots_replacesEveryDot() {
-		assertThat(TermConceptPropertyBinder.toIndexFieldName(".my..status.")).isEqualTo("P:\tmy\t\tstatus\t");
+		assertThat(TermConceptPropertyBinder.toIndexFieldName(".my..status."))
+				.isEqualTo("P:\t_my\t_\t_status\t_");
+	}
+
+	@Test
+	void toIndexFieldName_codeWithTab_doesNotMatchTheFieldNameOfACodeWithADot() {
+		assertThat(TermConceptPropertyBinder.toIndexFieldName("my\tstatus"))
+				.isNotEqualTo(TermConceptPropertyBinder.toIndexFieldName("my.status"));
+		assertThat(TermConceptPropertyBinder.toIndexFieldName("my\t_status"))
+				.isNotEqualTo(TermConceptPropertyBinder.toIndexFieldName("my.status"));
+		assertThat(TermConceptPropertyBinder.toIndexFieldName("a\t"))
+				.isNotEqualTo(TermConceptPropertyBinder.toIndexFieldName("a.."));
 	}
 }

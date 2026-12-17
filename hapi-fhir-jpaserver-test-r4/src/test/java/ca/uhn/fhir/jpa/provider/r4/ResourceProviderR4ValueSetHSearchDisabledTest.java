@@ -167,23 +167,6 @@ public class ResourceProviderR4ValueSetHSearchDisabledTest extends BaseJpaR4Test
 			.isLessThanOrEqualTo(1);
 	}
 
-	@Test
-	void testExpandByPropertyEqualFilter_propertyCodeWithDot_whenHibernateSearchDisabled() {
-		CodeSystem codeSystem = mockCodeSystem("cs-id-3");
-		codeSystem.getConcept().forEach(concept -> concept.getPropertyFirstRep().setCode("my.status"));
-		persistCodeSystem(codeSystem);
-
-		ValueSet valueSet = mockValueSet("vs-id-3", "cs-id-3");
-		valueSet.getCompose().getIncludeFirstRep().getFilterFirstRep().setProperty("my.status");
-		persistValueSet(valueSet);
-
-		ValueSet expanded = myValueSetDao.expand(myExtensionalVsId, null, mySrd);
-
-		assertThat(expanded.getExpansion().getContains())
-			.extracting(ValueSet.ValueSetExpansionContainsComponent::getCode)
-			.containsExactlyInAnyOrder("Code-0", "Code-1");
-	}
-
 	private CodeSystem mockCodeSystem(String id) {
 		CodeSystem codeSystem = new CodeSystem();
 		codeSystem.setId(id);

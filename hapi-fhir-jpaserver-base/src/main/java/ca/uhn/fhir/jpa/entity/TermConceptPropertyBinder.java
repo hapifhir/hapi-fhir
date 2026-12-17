@@ -42,10 +42,10 @@ public class TermConceptPropertyBinder implements PropertyBinder {
 	public static final String CONCEPT_PROPERTY_PREFIX_NAME = "P:";
 
 	/**
-	 * Hibernate Search reads a dot in a field name as a path separator. A tab can't appear in a valid FHIR code, so
-	 * the replaced name can't match the field name of another property.
+	 * Hibernate Search reads a dot in a field name as a path separator, so a dot is written as this character followed
+	 * by {@code _}, and this character itself is doubled. No two property codes then share a field name.
 	 */
-	private static final char DOT_REPLACEMENT = '\t';
+	private static final char ESCAPE = '\t';
 
 	private static final Logger ourLog = LoggerFactory.getLogger(TermConceptPropertyBinder.class);
 
@@ -58,7 +58,20 @@ public class TermConceptPropertyBinder implements PropertyBinder {
 	 */
 	@Nonnull
 	public static String toIndexFieldName(@Nonnull String thePropertyCode) {
-		return CONCEPT_PROPERTY_PREFIX_NAME + thePropertyCode.replace('.', DOT_REPLACEMENT);
+		if (thePropertyCode.indexOf('.') < 0 && thePropertyCode.indexOf(ESCAPE) < 0) {
+			return CONCEPT_PROPERTY_PREFIX_NAME + thePropertyCode;
+		}
+		StringBuilder retVal = new StringBuilder(CONCEPT_PROPERTY_PREFIX_NAME);
+		for (char next : thePropertyCode.toCharArray()) {
+			if (next == '.') {
+				retVal.append(ESCAPE).append('_');
+			} else if (next == ESCAPE) {
+				retVal.append(ESCAPE).append(ESCAPE);
+			} else {
+				retVal.append(next);
+			}
+		}
+		return retVal.toString();
 	}
 
 	@Override
