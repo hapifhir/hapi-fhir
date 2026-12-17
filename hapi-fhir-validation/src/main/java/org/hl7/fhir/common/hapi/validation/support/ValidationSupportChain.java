@@ -401,6 +401,15 @@ public class ValidationSupportChain implements IValidationSupport {
 			evictFromCache(theResource, canonicalUrl.url());
 		}
 
+		// evict the compound structures from the expiring cache
+		// do not evict from the non-expiring cache, let it do its job
+		// The next fetch will trigger an async reload
+		if (myExpiringCache != null) {
+			myExpiringCache.invalidate(new FetchAllKey(FetchAllKey.TypeEnum.ALL));
+			myExpiringCache.invalidate(new FetchAllKey(FetchAllKey.TypeEnum.ALL_NON_BASE_STRUCTUREDEFINITIONS));
+			myExpiringCache.invalidate(new FetchAllKey(FetchAllKey.TypeEnum.ALL_SEARCHPARAMETERS));
+		}
+
 		if (org.apache.commons.lang3.Strings.CS.equals(theResource.fhirType(), "StructureDefinition")) {
 			myHaveFetchedAllStructureDefinitions = false;
 		}
