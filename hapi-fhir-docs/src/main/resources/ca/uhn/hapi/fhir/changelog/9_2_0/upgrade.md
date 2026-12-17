@@ -53,22 +53,25 @@ Check the following when upgrading:
 A CodeSystem is complete as soon as the request that stores it returns, so you no longer need to wait or poll for
 concepts to finish storing.
 
-## ValueSets Left at `EXPANSION_IN_PROGRESS`
+## ValueSet Pre-Expansions to Check After Upgrading
 
-From this release, a ValueSet pre-expansion job that fails or is cancelled sets the ValueSet to
-`FAILED_TO_EXPAND` and removes the partial expansion. A ValueSet can stay at `EXPANSION_IN_PROGRESS`
-after the upgrade if its job failed or was cancelled on an earlier version, or if its job started on an
-earlier version and failed or was cancelled after the upgrade. Find and re-expand these ValueSets as
-described in
-[ValueSets left at EXPANSION_IN_PROGRESS](/hapi-fhir/docs/server_jpa/valueset_expansion.html#valuesets-left-at-expansion-in-progress).
+Earlier releases could leave a ValueSet pre-expansion incomplete. After upgrading, check for ValueSets in these
+states:
 
-## Expansions Missing Codes After a CodeSystem Was Stored
+| Status | Affected if | What to do |
+|---|---|---|
+| `EXPANSION_IN_PROGRESS` | Its pre-expansion job failed or was cancelled before the upgrade, or started before the upgrade and failed or was cancelled after it | Follow [ValueSets left at EXPANSION_IN_PROGRESS](/hapi-fhir/docs/server_jpa/valueset_expansion.html#valuesets-left-at-expansion-in-progress) |
+| `EXPANDED`, but missing codes from a CodeSystem | A CodeSystem was created, updated or uploaded on 8.12.0 or later while the ValueSet was being pre-expanded | Re-expand every `EXPANDED` ValueSet (steps below) |
+| `EXPANDED`, but missing codes from an included ValueSet | It includes another ValueSet (`compose.include.valueSet`) with more codes than the maximum expansion size (`JpaStorageSettings#setMaximumExpansionSize`, 1000 by default), and was pre-expanded after that ValueSet | Re-expand it (steps below). Re-expanding every `EXPANDED` ValueSet also fixes it |
+| `EXPANDED`, but holding codes from an excluded ValueSet | It excludes another ValueSet (`compose.exclude.valueSet`) with more codes than the maximum expansion size, and was pre-expanded after that ValueSet | Re-expand it (steps below). Re-expanding every `EXPANDED` ValueSet also fixes it |
+| `NOT_EXPANDED` | Its pre-expansion was reset, for example by a CodeSystem change since 8.12.0 | Nothing: the [scheduled pre-expansion](/hapi-fhir/docs/server_jpa/valueset_expansion.html#scheduled-pre-expansion) pre-expands it |
 
-From 8.12.0, a `ValueSet` pre-expanded while a `CodeSystem` it uses was being stored can be `EXPANDED` with codes
-missing. If a `CodeSystem` was created, updated or uploaded on 8.12.0 or later, pre-expand every `EXPANDED` ValueSet
-again:
+From this release, a pre-expansion job that fails or is cancelled sets the ValueSet to `FAILED_TO_EXPAND` and removes
+the partial expansion, so it no longer stays at `EXPANSION_IN_PROGRESS`.
 
-1. List them all with
+To re-expand `EXPANDED` ValueSets:
+
+1. List them with
    [`$hapi.fhir.expansion-status`](/hapi-fhir/docs/server_jpa/valueset_expansion.html#expansion-status) and
    `expansionStatus=EXPANDED`.
 2. Invoke `$invalidate-expansion` on a few of them at a time, waiting for each batch's
@@ -85,7 +88,3 @@ After the upgrade it also pre-expands the ValueSets already `NOT_EXPANDED`, such
 `CodeSystem` changes reset since HAPI FHIR 8.12.0, so a server with many of them runs pre-expansion jobs for a while.
 The task runs every 10 seconds. It waits while a terminology upload or asynchronous package install job is queued
 or running.
-
-The task does not fix ValueSets that are marked `EXPANDED` but are missing codes, because it only pre-expands
-ValueSets that are `NOT_EXPANDED`. To fix those, follow "Expansions Missing Codes After a CodeSystem Was Stored"
-above.
