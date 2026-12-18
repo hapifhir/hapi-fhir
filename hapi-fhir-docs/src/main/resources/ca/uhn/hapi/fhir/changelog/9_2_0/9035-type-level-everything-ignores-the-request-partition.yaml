@@ -2,4 +2,6 @@
 type: security
 issue: 9035
 title: "Previously, with partitioning enabled, the type-level `Patient/$everything` and `Encounter/$everything`
-  operations returned resources from every partition. They now only return resources in the request partition."
+  operations returned resources from every partition. They now only return the Patients or Encounters stored in the
+  request partition and the resources that reference them. With cross-partition references allowed, the referencing
+  resources can be stored in other partitions, as with `_revinclude`."

@@ -60,6 +60,7 @@ import ca.uhn.fhir.model.primitive.IdDt;
 import ca.uhn.fhir.parser.DataFormatException;
 import ca.uhn.fhir.rest.api.QualifiedParamList;
 import ca.uhn.fhir.rest.api.RestSearchParameterTypeEnum;
+import ca.uhn.fhir.rest.api.SearchIncludeDeletedEnum;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.param.ReferenceParam;
 import ca.uhn.fhir.rest.param.TokenParam;
@@ -74,6 +75,7 @@ import com.google.common.collect.Lists;
 import com.healthmarketscience.sqlbuilder.BinaryCondition;
 import com.healthmarketscience.sqlbuilder.ComboCondition;
 import com.healthmarketscience.sqlbuilder.Condition;
+import com.healthmarketscience.sqlbuilder.InCondition;
 import com.healthmarketscience.sqlbuilder.NotCondition;
 import com.healthmarketscience.sqlbuilder.SelectQuery;
 import com.healthmarketscience.sqlbuilder.UnaryCondition;
@@ -1094,11 +1096,12 @@ public class ResourceLinkPredicateBuilder extends BaseJoiningPredicateBuilder im
 					.getTuplePredicateBuilder()
 					.toInPredicate(joinColumns, List.of(theTargetPids), false);
 		} else {
-			// ... otherwise (type-level $everything) find every resource that references a resource of this type,
-			// keeping only the ones stored in the request partition.
-			condition = combineWithRequestPartitionIdPredicate(
-					getRequestPartitionId(),
-					BinaryCondition.equalTo(myColumnTargetResourceType, generatePlaceholder(theResourceName)));
+			// ... otherwise (type-level $everything) find every resource that references a resource of this type
+			condition = BinaryCondition.equalTo(myColumnTargetResourceType, generatePlaceholder(theResourceName));
+			Condition partitionCondition = createTypeLevelEverythingPartitionPredicate(theResourceName);
+			if (partitionCondition != null) {
+				condition = QueryParameterUtils.toAndPredicate(partitionCondition, condition);
+			}
 		}
 
 		if (!theSourceResourceNames.isEmpty()) {
@@ -1109,6 +1112,36 @@ public class ResourceLinkPredicateBuilder extends BaseJoiningPredicateBuilder im
 		}
 
 		return condition;
+	}
+
+	/**
+	 * Creates the partition predicate for a type-level {@code $everything}. It keeps the resources, stored in any
+	 * partition, that reference a resource of the operation's type stored in the request partition. The partition
+	 * of the referenced resource is read from {@code HFJ_RESOURCE}, because
+	 * {@code HFJ_RES_LINK.TARGET_RES_PARTITION_ID} is null for links stored before that column was added.
+	 *
+	 * @param theResourceName The resource type the operation runs on, e.g. {@code Patient}
+	 * @return The predicate, or {@code null} if the request covers all partitions
+	 */
+	@Nullable
+	private Condition createTypeLevelEverythingPartitionPredicate(String theResourceName) {
+		RequestPartitionId requestPartitionId = getRequestPartitionId();
+		ResourceTablePredicateBuilder targetResourceTable =
+				new ResourceTablePredicateBuilder(getSearchQueryBuilder(), SearchIncludeDeletedEnum.NEVER);
+		Condition targetInRequestPartition = targetResourceTable.createPartitionIdPredicate(requestPartitionId);
+		if (targetInRequestPartition == null) {
+			return null;
+		}
+
+		SelectQuery targetsInRequestPartition = new SelectQuery();
+		targetsInRequestPartition.addColumns(targetResourceTable.getResourceIdColumn());
+		targetsInRequestPartition.addFromTable(targetResourceTable.getTable());
+		targetsInRequestPartition.addCondition(ComboCondition.and(
+				BinaryCondition.equalTo(
+						targetResourceTable.getResourceTypeColumn(), generatePlaceholder(theResourceName)),
+				targetInRequestPartition));
+
+		return new InCondition(myColumnTargetResourceId, targetsInRequestPartition);
 	}
 
 	@Override

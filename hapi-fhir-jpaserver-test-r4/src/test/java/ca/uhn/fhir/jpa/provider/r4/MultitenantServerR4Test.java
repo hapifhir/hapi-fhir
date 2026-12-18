@@ -283,25 +283,72 @@ public class MultitenantServerR4Test extends BaseMultitenantResourceProviderR4Te
 	}
 
 	@Test
-	void testPatientTypeEverything_withCrossPartitionReference_doesNotReturnReferencingResourceFromOtherPartition() {
+	void testPatientTypeEverything_withCrossPartitionReference_returnsReferencingResourceFromOtherPartition() {
 		// Arrange
 		myPartitionSettings.setAllowReferencesAcrossPartitions(PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
 		IIdType patientA = createPatient(withTenant(TENANT_A), withActiveTrue());
-		IIdType observationB = createObservation(withTenant(TENANT_B), withSubject(patientA.toUnqualifiedVersionless().getValue()));
+		IIdType observationBForPatientA = createObservation(withTenant(TENANT_B), withSubject(patientA.toUnqualifiedVersionless().getValue()));
+		IIdType patientB = createPatient(withTenant(TENANT_B), withActiveTrue());
+		IIdType observationBForPatientB = createObservation(withTenant(TENANT_B), withSubject(patientB.toUnqualifiedVersionless().getValue()));
 
 		// Act
-		myTenantClientInterceptor.setTenantId(TENANT_A);
-		Bundle everything = myClient.operation()
-			.onType(Patient.class)
-			.named(JpaConstants.OPERATION_EVERYTHING)
-			.withNoParameters(Parameters.class)
-			.returnResourceType(Bundle.class)
-			.execute();
+		List<String> everything = patientTypeEverything(TENANT_A);
 
 		// Assert
-		assertThat(fetchAllPagesAsUnqualifiedVersionlessIds(everything))
-			.doesNotContain(observationB.toUnqualifiedVersionless().getValue())
-			.containsExactly(patientA.toUnqualifiedVersionless().getValue());
+		assertThat(everything)
+			.doesNotContainAnyElementsOf(toUnqualifiedVersionlessIdValues(patientB, observationBForPatientB))
+			.containsExactlyInAnyOrderElementsOf(toUnqualifiedVersionlessIdValues(patientA, observationBForPatientA));
+	}
+
+	@Test
+	void testPatientTypeEverything_withCrossPartitionReference_doesNotReturnOwnResourceReferencingOtherPartition() {
+		// Arrange
+		myPartitionSettings.setAllowReferencesAcrossPartitions(PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
+		IIdType patientA = createPatient(withTenant(TENANT_A), withActiveTrue());
+		IIdType patientB = createPatient(withTenant(TENANT_B), withActiveTrue());
+		IIdType observationAForPatientB = createObservation(withTenant(TENANT_A), withSubject(patientB.toUnqualifiedVersionless().getValue()));
+
+		// Act
+		List<String> everything = patientTypeEverything(TENANT_A);
+
+		// Assert
+		assertThat(everything)
+			.doesNotContain(observationAForPatientB.toUnqualifiedVersionless().getValue())
+			.contains(patientA.toUnqualifiedVersionless().getValue());
+	}
+
+	@Test
+	void testPatientTypeEverything_withCrossPartitionReferenceWithoutTargetPartition_returnsReferencingResourceFromOtherPartition() {
+		// Arrange: links stored before HFJ_RES_LINK.TARGET_RES_PARTITION_ID existed have no value there
+		myPartitionSettings.setAllowReferencesAcrossPartitions(PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
+		IIdType patientA = createPatient(withTenant(TENANT_A), withActiveTrue());
+		IIdType observationBForPatientA = createObservation(withTenant(TENANT_B), withSubject(patientA.toUnqualifiedVersionless().getValue()));
+		clearTargetResourcePartitionIdOfAllResourceLinks();
+
+		// Act
+		List<String> everything = patientTypeEverything(TENANT_A);
+
+		// Assert
+		assertThat(everything)
+			.containsExactlyInAnyOrderElementsOf(toUnqualifiedVersionlessIdValues(patientA, observationBForPatientA));
+	}
+
+	@Test
+	void testPatientTypeEverything_inDefaultPartitionWithoutTargetPartition_doesNotReturnResourcesFromOtherPartition() {
+		// Arrange: links stored before HFJ_RES_LINK.TARGET_RES_PARTITION_ID existed have no value there,
+		// which is also how a link to the default partition is stored when it has no partition ID
+		IIdType patient = createPatient(withTenant(JpaConstants.DEFAULT_PARTITION_NAME), withActiveTrue());
+		IIdType patientB = createPatient(withTenant(TENANT_B), withActiveTrue());
+		IIdType observationBForPatientB = createObservation(withTenant(TENANT_B), withSubject(patientB.toUnqualifiedVersionless().getValue()));
+		clearTargetResourcePartitionIdOfAllResourceLinks();
+
+		// Act
+		List<String> everything = patientTypeEverything(JpaConstants.DEFAULT_PARTITION_NAME);
+
+		// Assert
+		assertThat(everything)
+			.doesNotContainAnyElementsOf(toUnqualifiedVersionlessIdValues(patientB, observationBForPatientB))
+			.containsExactly(patient.toUnqualifiedVersionless().getValue());
 	}
 
 	@ParameterizedTest
@@ -352,6 +399,28 @@ public class MultitenantServerR4Test extends BaseMultitenantResourceProviderR4Te
 		assertThat(fetchAllPagesAsUnqualifiedVersionlessIds(everything))
 			.doesNotContainAnyElementsOf(toUnqualifiedVersionlessIdValues(patientB, encounterB, observationB))
 			.contains(encounterA.toUnqualifiedVersionless().getValue());
+	}
+
+	@Test
+	void testEncounterTypeEverything_withCrossPartitionReference_returnsReferencingResourceFromOtherPartition() {
+		// Arrange
+		myPartitionSettings.setAllowReferencesAcrossPartitions(PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
+		IIdType patientA = createPatient(withTenant(TENANT_A), withActiveTrue());
+		IIdType encounterA = createEncounter(withTenant(TENANT_A), withSubject(patientA.toUnqualifiedVersionless().getValue()));
+		IIdType observationBForEncounterA = createObservation(withTenant(TENANT_B), withEncounter(encounterA.toUnqualifiedVersionless().getValue()));
+
+		// Act
+		myTenantClientInterceptor.setTenantId(TENANT_A);
+		Bundle everything = myClient.operation()
+			.onType(Encounter.class)
+			.named(JpaConstants.OPERATION_EVERYTHING)
+			.withNoParameters(Parameters.class)
+			.returnResourceType(Bundle.class)
+			.execute();
+
+		// Assert
+		assertThat(fetchAllPagesAsUnqualifiedVersionlessIds(everything))
+			.contains(encounterA.toUnqualifiedVersionless().getValue(), observationBForEncounterA.toUnqualifiedVersionless().getValue());
 	}
 
 	@Test
@@ -421,6 +490,23 @@ public class MultitenantServerR4Test extends BaseMultitenantResourceProviderR4Te
 			page = myClient.loadPage().next(page).execute();
 		}
 		return retVal;
+	}
+
+	private List<String> patientTypeEverything(String theTenantId) {
+		myTenantClientInterceptor.setTenantId(theTenantId);
+		Bundle everything = myClient.operation()
+			.onType(Patient.class)
+			.named(JpaConstants.OPERATION_EVERYTHING)
+			.withNoParameters(Parameters.class)
+			.returnResourceType(Bundle.class)
+			.execute();
+		return fetchAllPagesAsUnqualifiedVersionlessIds(everything);
+	}
+
+	private void clearTargetResourcePartitionIdOfAllResourceLinks() {
+		runInTransaction(() -> myEntityManager
+			.createNativeQuery("UPDATE HFJ_RES_LINK SET TARGET_RES_PARTITION_ID = NULL")
+			.executeUpdate());
 	}
 
 	private static List<String> toUnqualifiedVersionlessIdValues(IIdType... theIds) {
