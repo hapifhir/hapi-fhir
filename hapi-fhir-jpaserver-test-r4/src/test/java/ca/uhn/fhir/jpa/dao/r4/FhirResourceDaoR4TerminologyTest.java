@@ -18,6 +18,7 @@ import ca.uhn.fhir.jpa.model.entity.ResourceTable;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import ca.uhn.fhir.jpa.term.TermReindexingSvcImpl;
 import ca.uhn.fhir.jpa.term.TermTestUtil;
+import ca.uhn.fhir.jpa.term.ex.ExpansionTooCostlyException;
 import ca.uhn.fhir.jpa.test.BaseJpaR4Test;
 import ca.uhn.fhir.jpa.validation.JpaValidationSupportChain;
 import ca.uhn.fhir.parser.IParser;
@@ -2078,7 +2079,8 @@ public class FhirResourceDaoR4TerminologyTest extends BaseJpaR4Test {
 		assertThatThrownBy(() -> toUnqualifiedVersionlessIdValues(myObservationDao.search(params, mySrd)))
 				.isInstanceOf(NotImplementedOperationException.class)
 				.hasMessageContaining("HAPI-3102")
-				.hasMessageContaining(vsUrl);
+				.hasMessageContaining(vsUrl)
+				.hasCauseInstanceOf(ExpansionTooCostlyException.class);
 	}
 
 	/**
@@ -2233,6 +2235,35 @@ public class FhirResourceDaoR4TerminologyTest extends BaseJpaR4Test {
 
 		// Verify
 		assertThat(managedEntityNames).doesNotContain(TermValueSetConceptView.class.getName());
+	}
+
+	/**
+	 * {@code $expand} with a count reads an included pre-expanded ValueSet in one query when the codes listed before it
+	 * are its first codes and leave room for only one more code.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void expand_withACountLeavingRoomForOneCodeBeforeAnIncludedPreExpandedValueSet_readsItInOneQuery() {
+		// Setup
+		LargeValueSetFixture fixture = createValueSetWithAnObservationPerCode(true, LARGE_VALUE_SET_CODE_COUNT);
+		ValueSet vs = newValueSetIncludingCodes(
+				"http://example.com/ValueSet/listing-the-first-codes-of-an-included-value-set", "code0", "code1");
+		vs.getCompose().addInclude().addValueSet(fixture.valueSetUrl());
+		createValueSet(vs, false);
+		ValueSetExpansionOptions options = new ValueSetExpansionOptions().setCount(LARGE_VALUE_SET_MAXIMUM_EXPANSION_SIZE);
+
+		// Test
+		myCaptureQueriesListener.clear();
+		ValueSet expanded = myValueSetDao.expand(vs, options);
+
+		// Verify
+		assertThat(toCodesContains(expanded.getExpansion().getContains()))
+				.containsExactlyInAnyOrder("code0", "code1", "code2");
+		List<String> preExpandedValueSetReads = myCaptureQueriesListener.getSelectQueriesForCurrentThread().stream()
+				.map(query -> query.getSql(false, false))
+				.filter(sql -> sql.contains("CONCEPT_VALUESET_ORDER"))
+				.toList();
+		assertThat(preExpandedValueSetReads).hasSize(1);
 	}
 
 	/**

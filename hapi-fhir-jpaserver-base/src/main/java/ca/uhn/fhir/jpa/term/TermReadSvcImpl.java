@@ -683,11 +683,10 @@ public class TermReadSvcImpl implements ITermReadSvc {
 		int totalConcepts = theTermValueSet.getTotalConcepts().intValue();
 		int fromOrder = theFromOrder;
 		while (fromOrder < totalConcepts) {
-			int pageSize = theAdd ? theAccumulator.getCapacityRemaining() : SearchBuilder.getMaximumPageSize();
-			if (pageSize == 0) {
+			if (theAdd && theAccumulator.getCapacityRemaining() == 0) {
 				return;
 			}
-			int toOrder = (int) Math.min(totalConcepts, (long) fromOrder + pageSize);
+			int toOrder = (int) Math.min(totalConcepts, (long) fromOrder + SearchBuilder.getMaximumPageSize());
 			Collection<? extends ITermValueSetConceptView> page =
 					findConceptViewsByOrder(theTermValueSet, fromOrder, toOrder, theOracle);
 			accumulateConceptViews(theExpansionOptions, theAccumulator, theTermValueSet, page, null, theAdd);

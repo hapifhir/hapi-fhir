@@ -118,9 +118,7 @@ class IValueSetConceptAccumulatorTest {
 				new ValueSetExpansionComponentWithConceptAccumulator(
 						FhirContext.forR4Cached(), Integer.MAX_VALUE, false);
 
-		assertThat(accumulator.getCapacityRemaining())
-				.isPositive()
-				.isNotEqualTo(IValueSetConceptAccumulator.NO_CAPACITY_LIMIT);
+		assertThat(accumulator.getCapacityRemaining()).isEqualTo(IValueSetConceptAccumulator.NO_CAPACITY_LIMIT - 1);
 	}
 
 	/**

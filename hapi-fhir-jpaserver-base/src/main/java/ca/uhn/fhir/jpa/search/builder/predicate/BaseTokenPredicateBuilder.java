@@ -273,7 +273,7 @@ public abstract class BaseTokenPredicateBuilder extends BaseSearchParamPredicate
 			String msg = String.format(
 					"Unable to perform \"%s\" search on ValueSet \"%s\"; its expansion includes more than %d codes (the server's maximum expansion size). Searching with an incomplete set would give wrong results.",
 					theModifier.getValue(), defaultIfBlank(theValueSetUrl, "<unknown>"), maxLimit);
-			throw new NotImplementedOperationException(Msg.code(3102) + msg);
+			throw new NotImplementedOperationException(Msg.code(3102) + msg, e);
 		}
 
 		// An outcome with no ValueSet means the expansion failed; fail the search with the expansion's error, if any
