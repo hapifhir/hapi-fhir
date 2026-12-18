@@ -669,7 +669,8 @@ public class TermReadSvcImpl implements ITermReadSvc {
 	/**
 	 * Includes the concepts of a pre-expanded ValueSet, from {@code theFromOrder} on, until the accumulator is full, or
 	 * excludes all of them if {@code theAdd} is {@code false}. Concepts already in the accumulator don't use up its
-	 * capacity, so reading continues past them.
+	 * capacity, so reading continues past them. Detaches the rows of each page once they are read; other entities in
+	 * the persistence context stay managed.
 	 */
 	// Created by Claude Opus 5.5
 	private void accumulateConceptsUntilFull(
@@ -690,6 +691,7 @@ public class TermReadSvcImpl implements ITermReadSvc {
 			Collection<? extends ITermValueSetConceptView> page =
 					findConceptViewsByOrder(theTermValueSet, fromOrder, toOrder, theOracle);
 			accumulateConceptViews(theExpansionOptions, theAccumulator, theTermValueSet, page, null, theAdd);
+			page.forEach(myEntityManager::detach);
 			fromOrder = toOrder;
 		}
 	}
