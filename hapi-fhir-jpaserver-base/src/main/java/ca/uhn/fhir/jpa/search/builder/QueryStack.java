@@ -1295,8 +1295,8 @@ public class QueryStack {
 							.setRequest(theRequest)
 							.setRequestPartitionId(sourcePartitionId));
 
-			// In database partition mode the inner search already confines the link rows to the request partition,
-			// unless cross-partition references widened it to other partitions
+			// Without cross-partition references a link's target shares its source's partition, so in database
+			// partition mode the inner search already keeps the searched resources in the request partition
 			if (!myPartitionSettings.isDatabasePartitionMode()
 					|| myPartitionSettings.isAllowUnqualifiedCrossPartitionReference()) {
 				andPredicates.add(resourceLinkTableJoin.createPartitionIdPredicate(theRequestPartitionId));
