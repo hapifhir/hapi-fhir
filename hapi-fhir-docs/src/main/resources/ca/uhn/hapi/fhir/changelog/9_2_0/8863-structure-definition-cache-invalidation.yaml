@@ -1,0 +1,6 @@
+---
+type: fix
+issue: 8863
+title: "Previously, when a `StructureDefinition` was patched or deleted, the `$validate` operation
+would continue to use a cached instance of the former version of the resource. The cache will now
+refresh correctly after a delete or patch."
