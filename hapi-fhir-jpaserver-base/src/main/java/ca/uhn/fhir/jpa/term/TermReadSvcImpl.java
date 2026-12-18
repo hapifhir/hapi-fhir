@@ -464,10 +464,13 @@ public class TermReadSvcImpl implements ITermReadSvc {
 		ValueSetExpansionOptions expansionOptions = provideExpansionOptions(theExpansionOptions);
 		int offset = expansionOptions.getOffset();
 		int count = expansionOptions.getCount();
+		boolean failIfMoreCodesThanCount = expansionOptions.isFailIfMoreCodesThanCount();
+		// With room for one code past the count, a full accumulator shows that there are more codes than the count
+		int capacity = failIfMoreCodesThanCount ? (int) Math.min(Integer.MAX_VALUE, (long) count + 1) : count;
 
 		ValueSetExpansionComponentWithConceptAccumulator accumulator =
 				new ValueSetExpansionComponentWithConceptAccumulator(
-						myContext, count, expansionOptions.isIncludeHierarchy());
+						myContext, capacity, expansionOptions.isIncludeHierarchy());
 		accumulator.setHardExpansionMaximumSize(myStorageSettings.getMaximumExpansionSize());
 		accumulator.setSkipCountRemaining(offset);
 		accumulator.setIdentifier(UUID.randomUUID().toString());
@@ -481,6 +484,10 @@ public class TermReadSvcImpl implements ITermReadSvc {
 
 		myTxTemplate.executeWithoutResult(tx ->
 				expandValueSetIntoAccumulator(theValueSetToExpand, theExpansionOptions, accumulator, theFilter, true));
+
+		if (failIfMoreCodesThanCount) {
+			accumulator.failIfFull(count);
+		}
 
 		if (accumulator.getTotalConcepts() != null) {
 			accumulator.setTotal(accumulator.getTotalConcepts());
@@ -597,9 +604,9 @@ public class TermReadSvcImpl implements ITermReadSvc {
 			ExpansionFilter theFilter,
 			boolean theAdd,
 			boolean theOracle) {
-		Integer offset = theAccumulator.getSkipCountRemaining();
-		offset = ObjectUtils.defaultIfNull(offset, 0);
-		offset = Math.min(offset, theTermValueSet.getTotalConcepts().intValue());
+		int offset = Math.min(
+				theAccumulator.getSkipCountRemaining(),
+				theTermValueSet.getTotalConcepts().intValue());
 
 		Collection<? extends ITermValueSetConceptView> conceptViews;
 		String filterDisplayValue = null;
@@ -617,13 +624,14 @@ public class TermReadSvcImpl implements ITermReadSvc {
 				theAccumulator.incrementOrDecrementTotalConcepts(
 						true, theTermValueSet.getTotalConcepts().intValue());
 			}
-			Integer count = theAccumulator.getCapacityRemaining();
-			if (count == null) {
+			if (theAccumulator.getCapacityRemaining() == IValueSetConceptAccumulator.NO_CAPACITY_LIMIT) {
 				accumulateEveryConceptOnePageAtATime(
 						theExpansionOptions, theAccumulator, theTermValueSet, offset, theAdd, theOracle);
-				return;
+			} else {
+				accumulateConceptsUntilFull(
+						theExpansionOptions, theAccumulator, theTermValueSet, offset, theAdd, theOracle);
 			}
-			conceptViews = findConceptViewsByOrder(theTermValueSet, offset, offset + count, theOracle);
+			return;
 		}
 
 		accumulateConceptViews(
@@ -655,6 +663,35 @@ public class TermReadSvcImpl implements ITermReadSvc {
 					theTermValueSet.getId(), theTermValueSet.getPartitionId().getPartitionId(), theDisplayValue);
 		} else {
 			return myTermValueSetConceptViewDao.findByTermValueSetId(theTermValueSet.getId(), theDisplayValue);
+		}
+	}
+
+	/**
+	 * Includes the concepts of a pre-expanded ValueSet, from {@code theFromOrder} on, until the accumulator is full, or
+	 * excludes all of them if {@code theAdd} is {@code false}. Concepts already in the accumulator don't use up its
+	 * capacity, so reading continues past them. Detaches the rows of each page once they are read; other entities in
+	 * the persistence context stay managed.
+	 */
+	// Created by Claude Opus 5.5
+	private void accumulateConceptsUntilFull(
+			ValueSetExpansionOptions theExpansionOptions,
+			IValueSetConceptAccumulator theAccumulator,
+			TermValueSet theTermValueSet,
+			int theFromOrder,
+			boolean theAdd,
+			boolean theOracle) {
+		int totalConcepts = theTermValueSet.getTotalConcepts().intValue();
+		int fromOrder = theFromOrder;
+		while (fromOrder < totalConcepts) {
+			if (theAdd && theAccumulator.getCapacityRemaining() == 0) {
+				return;
+			}
+			int toOrder = (int) Math.min(totalConcepts, (long) fromOrder + SearchBuilder.getMaximumPageSize());
+			Collection<? extends ITermValueSetConceptView> page =
+					findConceptViewsByOrder(theTermValueSet, fromOrder, toOrder, theOracle);
+			accumulateConceptViews(theExpansionOptions, theAccumulator, theTermValueSet, page, null, theAdd);
+			page.forEach(myEntityManager::detach);
+			fromOrder = toOrder;
 		}
 	}
 
@@ -771,10 +808,8 @@ public class TermReadSvcImpl implements ITermReadSvc {
 			String systemVersion = concept.getSystemVersion();
 
 			if (theAdd) {
-				if (theAccumulator.getCapacityRemaining() != null) {
-					if (theAccumulator.getCapacityRemaining() == 0) {
-						break;
-					}
+				if (theAccumulator.getCapacityRemaining() == 0) {
+					break;
 				}
 
 				Long sourceConceptPid = pidToSourcePid.get(nextPid);
@@ -879,8 +914,7 @@ public class TermReadSvcImpl implements ITermReadSvc {
 		ourLog.debug("Working with {}", valueSetInfo);
 
 		// Offset can't be combined with excludes
-		Integer skipCountRemaining = theValueSetCodeAccumulator.getSkipCountRemaining();
-		if (skipCountRemaining != null && skipCountRemaining > 0) {
+		if (theValueSetCodeAccumulator.getSkipCountRemaining() > 0) {
 			if (!theValueSetToExpand.getCompose().getExclude().isEmpty()) {
 				String msg = myContext
 						.getLocalizer()
@@ -1030,10 +1064,8 @@ public class TermReadSvcImpl implements ITermReadSvc {
 				ourLog.debug(
 						"Starting {} expansion around ValueSet: {}", (theAdd ? "inclusion" : "exclusion"), valueSetUrl);
 
-				ExpansionFilter subExpansionFilter = new ExpansionFilter(
-						theExpansionFilter,
-						theIncludeOrExclude.getFilter(),
-						theValueSetCodeAccumulator.getCapacityRemaining());
+				ExpansionFilter subExpansionFilter =
+						new ExpansionFilter(theExpansionFilter, theIncludeOrExclude.getFilter());
 
 				// TODO: DM 2019-09-10 - This is problematic because an incorrect URL that matches ValueSet.id will not
 				// be found in the terminology tables but will yield a ValueSet here. Depending on the ValueSet, the
@@ -1309,10 +1341,8 @@ public class TermReadSvcImpl implements ITermReadSvc {
 		 * Lucene in order to be more efficient.
 		 */
 		if (theAdd) {
-			Integer accumulatorCapacityRemaining = theValueSetCodeAccumulator.getCapacityRemaining();
-			if (accumulatorCapacityRemaining != null) {
-				maxResultsPerBatch = Math.min(maxResultsPerBatch, accumulatorCapacityRemaining + 1);
-			}
+			maxResultsPerBatch =
+					(int) Math.min(maxResultsPerBatch, (long) theValueSetCodeAccumulator.getCapacityRemaining() + 1);
 		}
 		return maxResultsPerBatch > 0 ? Optional.of(maxResultsPerBatch) : Optional.empty();
 	}

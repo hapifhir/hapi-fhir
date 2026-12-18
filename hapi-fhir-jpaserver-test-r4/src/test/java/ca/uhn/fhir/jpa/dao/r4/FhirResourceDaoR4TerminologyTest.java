@@ -1,31 +1,40 @@
 package ca.uhn.fhir.jpa.dao.r4;
 
+import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.context.support.IValidationSupport;
 import ca.uhn.fhir.context.support.LookupCodeRequest;
 import ca.uhn.fhir.context.support.ValidationSupportContext;
 import ca.uhn.fhir.context.support.ValueSetExpansionOptions;
 import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
-import ca.uhn.fhir.jpa.entity.TermCodeSystem;
 import ca.uhn.fhir.jpa.entity.TermCodeSystemVersion;
 import ca.uhn.fhir.jpa.entity.TermConcept;
 import ca.uhn.fhir.jpa.entity.TermConceptDesignation;
 import ca.uhn.fhir.jpa.entity.TermConceptParentChildLink.RelationshipTypeEnum;
-import ca.uhn.fhir.jpa.model.dao.JpaPid;
+import ca.uhn.fhir.jpa.entity.TermValueSet;
+import ca.uhn.fhir.jpa.entity.TermValueSetConceptView;
+import ca.uhn.fhir.jpa.entity.TermValueSetPreExpansionStatusEnum;
 import ca.uhn.fhir.jpa.model.entity.ResourceTable;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import ca.uhn.fhir.jpa.term.TermReindexingSvcImpl;
 import ca.uhn.fhir.jpa.term.TermTestUtil;
+import ca.uhn.fhir.jpa.term.ex.ExpansionTooCostlyException;
 import ca.uhn.fhir.jpa.test.BaseJpaR4Test;
+import ca.uhn.fhir.jpa.validation.JpaValidationSupportChain;
 import ca.uhn.fhir.parser.IParser;
 import ca.uhn.fhir.rest.param.TokenParam;
 import ca.uhn.fhir.rest.param.TokenParamModifier;
 import ca.uhn.fhir.rest.server.exceptions.InternalErrorException;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
+import ca.uhn.fhir.rest.server.exceptions.NotImplementedOperationException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
 import ca.uhn.fhir.rest.server.exceptions.UnprocessableEntityException;
 import ca.uhn.fhir.validation.FhirValidator;
 import ca.uhn.fhir.validation.ValidationResult;
+import org.hibernate.Session;
+import org.hibernate.engine.spi.EntityKey;
+import org.hl7.fhir.common.hapi.validation.support.InMemoryTerminologyServerValidationSupport;
+import org.hl7.fhir.common.hapi.validation.support.PrePopulatedValidationSupport;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.AllergyIntolerance;
 import org.hl7.fhir.r4.model.AllergyIntolerance.AllergyIntoleranceCategory;
@@ -36,10 +45,8 @@ import org.hl7.fhir.r4.model.CodeSystem.CodeSystemContentMode;
 import org.hl7.fhir.r4.model.CodeSystem.ConceptDefinitionComponent;
 import org.hl7.fhir.r4.model.CodeType;
 import org.hl7.fhir.r4.model.DateTimeType;
-import org.hl7.fhir.r4.model.DecimalType;
 import org.hl7.fhir.r4.model.Enumerations;
 import org.hl7.fhir.r4.model.InstantType;
-import org.hl7.fhir.r4.model.IntegerType;
 import org.hl7.fhir.r4.model.Observation;
 import org.hl7.fhir.r4.model.StringType;
 import org.hl7.fhir.r4.model.ValueSet;
@@ -49,36 +56,51 @@ import org.hl7.fhir.r4.model.ValueSet.FilterOperator;
 import org.hl7.fhir.r4.model.ValueSet.ValueSetComposeComponent;
 import org.hl7.fhir.r4.model.ValueSet.ValueSetExpansionContainsComponent;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
 
-
-import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 @SuppressWarnings("Duplicates")
 public class FhirResourceDaoR4TerminologyTest extends BaseJpaR4Test {
 
 	private static final org.slf4j.Logger ourLog = org.slf4j.LoggerFactory.getLogger(FhirResourceDaoR4TerminologyTest.class);
+	private static final String LARGE_VALUE_SET_CODE_SYSTEM_URL = "http://example.com/CodeSystem/larger-than-limit";
+	private static final int LARGE_VALUE_SET_CODE_COUNT = 5;
+	private static final int LARGE_VALUE_SET_MAXIMUM_EXPANSION_SIZE = 3;
 
+	@Autowired
+	private JpaValidationSupportChain myJpaValidationSupportChain;
+
+	private IValidationSupport myAddedValidationSupport;
 
 
 	@AfterEach
 	public void after() {
+		if (myAddedValidationSupport != null) {
+			myJpaValidationSupportChain.removeValidationSupport(myAddedValidationSupport);
+			myAddedValidationSupport = null;
+		}
 		setUseCurrentVersionForUnknownCodeSystemVersion(new JpaStorageSettings().isUseCurrentVersionForUnknownCodeSystemVersion());
+		myStorageSettings.setMaximumExpansionSize(new JpaStorageSettings().getMaximumExpansionSize());
+		myStorageSettings.setPreExpandValueSets(new JpaStorageSettings().isPreExpandValueSets());
 
 		TermReindexingSvcImpl.setForceSaveDeferredAlwaysForUnitTest(false);
 	}
@@ -1898,6 +1920,476 @@ public class FhirResourceDaoR4TerminologyTest extends BaseJpaR4Test {
 
 	}
 
+	/**
+	 * A {@code :in} or {@code :not-in} search over a ValueSet with more codes than the maximum expansion size fails,
+	 * rather than searching with only the codes up to the limit: {@code :in} would miss resources whose code is past
+	 * it, and {@code :not-in} would return resources whose code is in the ValueSet past it.
+	 */
+	// Created by Claude Opus 5.5
+	@ParameterizedTest(name = "modifier={0}, preExpanded={1}")
+	@CsvSource({"IN, true", "IN, false", "NOT_IN, true", "NOT_IN, false"})
+	void search_tokenInOrNotInOverAValueSetLargerThanTheMaximumExpansionSize_fails(
+			TokenParamModifier theModifier, boolean thePreExpanded) {
+		// Setup
+		LargeValueSetFixture fixture = createValueSetWithAnObservationPerCode(thePreExpanded, LARGE_VALUE_SET_CODE_COUNT);
+
+		SearchParameterMap params = SearchParameterMap.newSynchronous();
+		params.add(Observation.SP_CODE, new TokenParam(null, fixture.valueSetUrl()).setModifier(theModifier));
+
+		// Test & Verify
+		assertThatThrownBy(() -> toUnqualifiedVersionlessIdValues(myObservationDao.search(params, mySrd)))
+				.isInstanceOf(NotImplementedOperationException.class)
+				.hasMessageContaining(fixture.valueSetUrl())
+				.hasMessageContaining("maximum expansion size")
+				.hasMessageContaining("Unable to perform");
+	}
+
+	/**
+	 * With the maximum expansion size set to {@link Integer#MAX_VALUE}, {@code :in} and {@code :not-in} searches
+	 * still run and match on every code of the ValueSet.
+	 */
+	// Created by Claude Opus 5.5
+	@ParameterizedTest(name = "preExpanded={0}")
+	@ValueSource(booleans = {true, false})
+	void search_tokenInAndNotInWithTheLargestMaximumExpansionSize_matchOnEveryCodeOfTheValueSet(boolean thePreExpanded) {
+		// Setup
+		LargeValueSetFixture fixture = createValueSetWithAnObservationPerCode(thePreExpanded, LARGE_VALUE_SET_CODE_COUNT);
+		myStorageSettings.setMaximumExpansionSize(Integer.MAX_VALUE);
+		myValidationSupport.invalidateCaches();
+
+		SearchParameterMap inParams = SearchParameterMap.newSynchronous();
+		inParams.add(Observation.SP_CODE, new TokenParam(null, fixture.valueSetUrl()).setModifier(TokenParamModifier.IN));
+		SearchParameterMap notInParams = SearchParameterMap.newSynchronous();
+		notInParams.add(
+				Observation.SP_CODE, new TokenParam(null, fixture.valueSetUrl()).setModifier(TokenParamModifier.NOT_IN));
+
+		// Test
+		List<String> foundIn = toUnqualifiedVersionlessIdValues(myObservationDao.search(inParams, mySrd));
+		List<String> foundNotIn = toUnqualifiedVersionlessIdValues(myObservationDao.search(notInParams, mySrd));
+
+		// Verify
+		assertThat(foundIn).containsExactlyInAnyOrderElementsOf(fixture.idsInValueSet());
+		assertThat(foundNotIn).containsExactly(fixture.idOutsideValueSet());
+	}
+
+	/**
+	 * A ValueSet with exactly as many codes as the maximum expansion size is not over the limit, so {@code :in} and
+	 * {@code :not-in} searches over it still run and match on every code.
+	 */
+	// Created by Claude Opus 5.5
+	@ParameterizedTest(name = "preExpanded={0}")
+	@ValueSource(booleans = {true, false})
+	void search_tokenInAndNotInOverAValueSetAtTheMaximumExpansionSize_matchOnEveryCodeOfTheValueSet(boolean thePreExpanded) {
+		// Setup
+		LargeValueSetFixture fixture =
+				createValueSetWithAnObservationPerCode(thePreExpanded, LARGE_VALUE_SET_MAXIMUM_EXPANSION_SIZE);
+
+		SearchParameterMap inParams = SearchParameterMap.newSynchronous();
+		inParams.add(Observation.SP_CODE, new TokenParam(null, fixture.valueSetUrl()).setModifier(TokenParamModifier.IN));
+		SearchParameterMap notInParams = SearchParameterMap.newSynchronous();
+		notInParams.add(
+				Observation.SP_CODE, new TokenParam(null, fixture.valueSetUrl()).setModifier(TokenParamModifier.NOT_IN));
+
+		// Test
+		List<String> foundIn = toUnqualifiedVersionlessIdValues(myObservationDao.search(inParams, mySrd));
+		List<String> foundNotIn = toUnqualifiedVersionlessIdValues(myObservationDao.search(notInParams, mySrd));
+
+		// Verify
+		assertThat(foundIn).containsExactlyInAnyOrderElementsOf(fixture.idsInValueSet());
+		assertThat(foundNotIn).containsExactly(fixture.idOutsideValueSet());
+	}
+
+	/**
+	 * A paged {@code :in} search runs in a background search task, which records the failure's HTTP status and
+	 * rethrows it on the request thread. An over-limit ValueSet must still fail with the 501 the synchronous search
+	 * gives, not a 500.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void search_pagedTokenInOverAValueSetLargerThanTheMaximumExpansionSize_failsWithNotImplemented() {
+		// Setup
+		LargeValueSetFixture fixture = createValueSetWithAnObservationPerCode(false, LARGE_VALUE_SET_CODE_COUNT);
+
+		SearchParameterMap params = new SearchParameterMap();
+		params.add(Observation.SP_CODE, new TokenParam(null, fixture.valueSetUrl()).setModifier(TokenParamModifier.IN));
+
+		// Test & Verify
+		assertThatThrownBy(() -> toUnqualifiedVersionlessIdValues(myObservationDao.search(params, mySrd)))
+				.isInstanceOf(NotImplementedOperationException.class)
+				.hasMessageContaining(fixture.valueSetUrl());
+	}
+
+	/**
+	 * When the ValueSet expansion comes back with an error and no ValueSet, the {@code :in} search fails with that
+	 * error, not with a {@link NullPointerException} reported as an internal error.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void search_tokenInWhenTheExpansionReturnsAnErrorAndNoValueSet_failsWithTheExpansionError() {
+		// Setup
+		String vsUrl = "http://example.com/ValueSet/expansion-error";
+		String expansionError = "Stubbed expansion failure for " + vsUrl;
+		IValidationSupport failingExpansion = new IValidationSupport() {
+			@Override
+			public FhirContext getFhirContext() {
+				return myFhirContext;
+			}
+
+			@Override
+			public boolean isValueSetSupported(ValidationSupportContext theContext, String theValueSetUrl) {
+				return vsUrl.equals(theValueSetUrl);
+			}
+
+			@Override
+			public ValueSetExpansionOutcome expandValueSet(
+					ValidationSupportContext theContext, ValueSetExpansionOptions theOptions, String theValueSetUrl) {
+				return new ValueSetExpansionOutcome(expansionError, false);
+			}
+		};
+
+		SearchParameterMap params = SearchParameterMap.newSynchronous();
+		params.add(Observation.SP_CODE, new TokenParam(null, vsUrl).setModifier(TokenParamModifier.IN));
+
+		myAddedValidationSupport = failingExpansion;
+		myJpaValidationSupportChain.addValidationSupport(0, failingExpansion);
+
+		// Test & Verify
+		assertThatThrownBy(() -> toUnqualifiedVersionlessIdValues(myObservationDao.search(params, mySrd)))
+				.isInstanceOf(InvalidRequestException.class)
+				.hasMessageContaining("HAPI-3101")
+				.hasMessageContaining(expansionError);
+	}
+
+	/**
+	 * Codes past the limit are dropped before the excludes are applied, so the codes left can be fewer than the limit
+	 * and still be incomplete. The search must fail then too.
+	 */
+	// Created by Claude Fable 5.2
+	@ParameterizedTest(name = "modifier={0}")
+	@CsvSource({"IN", "NOT_IN"})
+	void search_tokenInOrNotInWhenExcludesBringATruncatedExpansionUnderTheLimit_fails(TokenParamModifier theModifier) {
+		// Setup
+		createValueSetWithAnObservationPerCode(false, LARGE_VALUE_SET_CODE_COUNT);
+		String vsUrl = createValueSetExcludingCodes("code0", "code1");
+
+		SearchParameterMap params = SearchParameterMap.newSynchronous();
+		params.add(Observation.SP_CODE, new TokenParam(null, vsUrl).setModifier(theModifier));
+
+		// Test & Verify
+		assertThatThrownBy(() -> toUnqualifiedVersionlessIdValues(myObservationDao.search(params, mySrd)))
+				.isInstanceOf(NotImplementedOperationException.class)
+				.hasMessageContaining("HAPI-3102")
+				.hasMessageContaining(vsUrl)
+				.hasCauseInstanceOf(ExpansionTooCostlyException.class);
+	}
+
+	/**
+	 * Excludes alone don't fail the search: with no more included codes than the limit, nothing was dropped.
+	 */
+	// Created by Claude Fable 5.2
+	@Test
+	void search_tokenInOverAValueSetWithExcludesAtTheMaximumExpansionSize_matchesOnTheCodesLeft() {
+		// Setup
+		LargeValueSetFixture fixture =
+				createValueSetWithAnObservationPerCode(false, LARGE_VALUE_SET_MAXIMUM_EXPANSION_SIZE);
+		String vsUrl = createValueSetExcludingCodes("code0");
+
+		SearchParameterMap params = SearchParameterMap.newSynchronous();
+		params.add(Observation.SP_CODE, new TokenParam(null, vsUrl).setModifier(TokenParamModifier.IN));
+
+		// Test
+		List<String> found = toUnqualifiedVersionlessIdValues(myObservationDao.search(params, mySrd));
+
+		// Verify
+		List<String> expected = fixture.idsInValueSet().subList(1, LARGE_VALUE_SET_MAXIMUM_EXPANSION_SIZE);
+		assertThat(found).containsExactlyInAnyOrderElementsOf(expected);
+	}
+
+	/**
+	 * A ValueSet that is not stored in the repository is expanded by {@link InMemoryTerminologyServerValidationSupport},
+	 * which returns every code whatever the limit. The set is complete, so the searches run.
+	 */
+	// Created by Claude Fable 5.2
+	@Test
+	void search_tokenInAndNotInOverALargeValueSetExpandedInMemory_matchOnEveryCodeOfTheValueSet() {
+		// Setup
+		LargeValueSetFixture fixture = createValueSetWithAnObservationPerCode(false, LARGE_VALUE_SET_CODE_COUNT);
+		ValueSet vs = new ValueSet();
+		vs.setUrl("http://example.com/ValueSet/not-in-repository");
+		vs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		vs.getCompose().addInclude().setSystem(LARGE_VALUE_SET_CODE_SYSTEM_URL);
+		PrePopulatedValidationSupport valueSetSource = new PrePopulatedValidationSupport(myFhirContext);
+		valueSetSource.addValueSet(vs);
+		myAddedValidationSupport = valueSetSource;
+		myJpaValidationSupportChain.addValidationSupport(valueSetSource);
+		myValidationSupport.invalidateCaches();
+
+		SearchParameterMap inParams = SearchParameterMap.newSynchronous();
+		inParams.add(Observation.SP_CODE, new TokenParam(null, vs.getUrl()).setModifier(TokenParamModifier.IN));
+		SearchParameterMap notInParams = SearchParameterMap.newSynchronous();
+		notInParams.add(Observation.SP_CODE, new TokenParam(null, vs.getUrl()).setModifier(TokenParamModifier.NOT_IN));
+
+		// Test
+		List<String> foundIn = toUnqualifiedVersionlessIdValues(myObservationDao.search(inParams, mySrd));
+		List<String> foundNotIn = toUnqualifiedVersionlessIdValues(myObservationDao.search(notInParams, mySrd));
+
+		// Verify
+		assertThat(foundIn).containsExactlyInAnyOrderElementsOf(fixture.idsInValueSet());
+		assertThat(foundNotIn).containsExactly(fixture.idOutsideValueSet());
+	}
+
+	/**
+	 * A ValueSet lists {@code code0} and {@code code1} and also includes a pre-expanded ValueSet with more codes than the
+	 * limit, {@code code0} and {@code code1} among them. The search fails: the two codes found twice must not stop it
+	 * from reading the rest of the pre-expanded ValueSet.
+	 */
+	// Created by Claude Opus 5.5
+	@ParameterizedTest(name = "modifier={0}")
+	@CsvSource({"IN", "NOT_IN"})
+	void search_tokenInOrNotInOverAValueSetListingCodesOfAnIncludedPreExpandedValueSet_fails(
+			TokenParamModifier theModifier) {
+		// Setup
+		LargeValueSetFixture fixture = createValueSetWithAnObservationPerCode(true, LARGE_VALUE_SET_CODE_COUNT);
+		ValueSet vs = newValueSetIncludingCodes(
+				"http://example.com/ValueSet/listing-codes-of-an-included-value-set", "code0", "code1");
+		vs.getCompose().addInclude().addValueSet(fixture.valueSetUrl());
+		String vsUrl = createValueSet(vs, false);
+
+		SearchParameterMap params = SearchParameterMap.newSynchronous();
+		params.add(Observation.SP_CODE, new TokenParam(null, vsUrl).setModifier(theModifier));
+
+		// Test & Verify
+		assertThatThrownBy(() -> toUnqualifiedVersionlessIdValues(myObservationDao.search(params, mySrd)))
+				.isInstanceOf(NotImplementedOperationException.class)
+				.hasMessageContaining("HAPI-3102")
+				.hasMessageContaining(vsUrl);
+	}
+
+	/**
+	 * Excluding a pre-expanded ValueSet removes all of its codes, even when the expansion has room for only one more
+	 * code.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void search_tokenInAndNotInOverAValueSetExcludingAPreExpandedValueSet_matchOnTheCodesLeft() {
+		// Setup
+		LargeValueSetFixture fixture = createValueSetWithAnObservationPerCode(false, LARGE_VALUE_SET_CODE_COUNT);
+		ValueSet vs = createValueSetExcludingAPreExpandedValueSet();
+		String vsUrl = vs.getUrl();
+
+		SearchParameterMap inParams = SearchParameterMap.newSynchronous();
+		inParams.add(Observation.SP_CODE, new TokenParam(null, vsUrl).setModifier(TokenParamModifier.IN));
+		SearchParameterMap notInParams = SearchParameterMap.newSynchronous();
+		notInParams.add(Observation.SP_CODE, new TokenParam(null, vsUrl).setModifier(TokenParamModifier.NOT_IN));
+
+		// Test
+		List<String> foundIn = toUnqualifiedVersionlessIdValues(myObservationDao.search(inParams, mySrd));
+		List<String> foundNotIn = toUnqualifiedVersionlessIdValues(myObservationDao.search(notInParams, mySrd));
+
+		// Verify
+		List<String> ids = fixture.idsInValueSet();
+		assertThat(foundIn).containsExactlyInAnyOrder(ids.get(2), ids.get(3));
+		assertThat(foundNotIn)
+				.containsExactlyInAnyOrder(ids.get(0), ids.get(1), ids.get(4), fixture.idOutsideValueSet());
+	}
+
+	/**
+	 * {@code $expand} with a count removes all the codes of an excluded pre-expanded ValueSet, even when the count
+	 * leaves room for only one more code.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void expand_withACountOverAValueSetExcludingAPreExpandedValueSet_removesEveryExcludedCode() {
+		// Setup
+		createValueSetWithAnObservationPerCode(false, LARGE_VALUE_SET_CODE_COUNT);
+		ValueSet vs = createValueSetExcludingAPreExpandedValueSet();
+		// Three included codes leave room for one more
+		ValueSetExpansionOptions options = new ValueSetExpansionOptions().setCount(4);
+
+		// Test
+		ValueSet expanded = myValueSetDao.expand(vs, options);
+
+		// Verify
+		assertThat(toCodesContains(expanded.getExpansion().getContains())).containsExactlyInAnyOrder("code2", "code3");
+	}
+
+	/**
+	 * {@code $expand} with a count, inside the caller's transaction, does not leave the rows of an excluded
+	 * pre-expanded ValueSet in the caller's persistence context.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void expand_withACountOverAValueSetExcludingAPreExpandedValueSet_keepsNoExcludedRowsInThePersistenceContext() {
+		// Setup
+		createValueSetWithAnObservationPerCode(false, LARGE_VALUE_SET_CODE_COUNT);
+		ValueSet vs = createValueSetExcludingAPreExpandedValueSet();
+		ValueSetExpansionOptions options = new ValueSetExpansionOptions().setCount(4);
+
+		// Test
+		List<String> managedEntityNames = runInTransaction(() -> {
+			myValueSetDao.expand(vs, options);
+			return myEntityManager.unwrap(Session.class).getStatistics().getEntityKeys().stream()
+					.map(key -> ((EntityKey) key).getEntityName())
+					.toList();
+		});
+
+		// Verify
+		assertThat(managedEntityNames).doesNotContain(TermValueSetConceptView.class.getName());
+	}
+
+	/**
+	 * {@code $expand} with a count reads an included pre-expanded ValueSet in one query when the codes listed before it
+	 * are its first codes and leave room for only one more code.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void expand_withACountLeavingRoomForOneCodeBeforeAnIncludedPreExpandedValueSet_readsItInOneQuery() {
+		// Setup
+		LargeValueSetFixture fixture = createValueSetWithAnObservationPerCode(true, LARGE_VALUE_SET_CODE_COUNT);
+		ValueSet vs = newValueSetIncludingCodes(
+				"http://example.com/ValueSet/listing-the-first-codes-of-an-included-value-set", "code0", "code1");
+		vs.getCompose().addInclude().addValueSet(fixture.valueSetUrl());
+		createValueSet(vs, false);
+		ValueSetExpansionOptions options = new ValueSetExpansionOptions().setCount(LARGE_VALUE_SET_MAXIMUM_EXPANSION_SIZE);
+
+		// Test
+		myCaptureQueriesListener.clear();
+		ValueSet expanded = myValueSetDao.expand(vs, options);
+
+		// Verify
+		assertThat(toCodesContains(expanded.getExpansion().getContains()))
+				.containsExactlyInAnyOrder("code0", "code1", "code2");
+		List<String> preExpandedValueSetReads = myCaptureQueriesListener.getSelectQueriesForCurrentThread().stream()
+				.map(query -> query.getSql(false, false))
+				.filter(sql -> sql.contains("CONCEPT_VALUESET_ORDER"))
+				.toList();
+		assertThat(preExpandedValueSetReads).hasSize(1);
+	}
+
+	/**
+	 * Stores a pre-expanded ValueSet with {@code code0}, {@code code1} and {@code code4} of the CodeSystem that
+	 * {@link #createValueSetWithAnObservationPerCode} stored. Then stores and returns a ValueSet, not pre-expanded, that
+	 * includes {@code code2}, {@code code3} and {@code code4} and excludes the first ValueSet.
+	 */
+	private ValueSet createValueSetExcludingAPreExpandedValueSet() {
+		String excludedUrl =
+				createValueSet(newValueSetIncludingCodes("http://example.com/ValueSet/excluded", "code0", "code1", "code4"), true);
+
+		ValueSet vs = newValueSetIncludingCodes(
+				"http://example.com/ValueSet/excluding-a-pre-expanded-value-set", "code2", "code3", "code4");
+		vs.getCompose().addExclude().addValueSet(excludedUrl);
+		createValueSet(vs, false);
+		return vs;
+	}
+
+	/**
+	 * Returns a ValueSet, not stored, that lists the given codes of the CodeSystem that
+	 * {@link #createValueSetWithAnObservationPerCode} stored.
+	 */
+	private ValueSet newValueSetIncludingCodes(String theUrl, String... theCodes) {
+		ValueSet vs = new ValueSet();
+		vs.setUrl(theUrl);
+		vs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		ValueSet.ConceptSetComponent include =
+				vs.getCompose().addInclude().setSystem(LARGE_VALUE_SET_CODE_SYSTEM_URL);
+		for (String code : theCodes) {
+			include.addConcept().setCode(code);
+		}
+		return vs;
+	}
+
+	/**
+	 * Stores the ValueSet and, if {@code thePreExpanded}, waits for its pre-expansion.
+	 */
+	private String createValueSet(ValueSet theValueSet, boolean thePreExpanded) {
+		myStorageSettings.setPreExpandValueSets(thePreExpanded);
+		myValueSetDao.create(theValueSet, mySrd);
+		myBatch2JobHelper.awaitNoJobsRunning();
+		if (thePreExpanded) {
+			runInTransaction(() -> assertThat(myTermValueSetDao
+							.findTermValueSetByUrlAndNullVersion(theValueSet.getUrl())
+							.map(TermValueSet::getExpansionStatus))
+					.contains(TermValueSetPreExpansionStatusEnum.EXPANDED));
+		}
+		myValidationSupport.invalidateCaches();
+		return theValueSet.getUrl();
+	}
+
+	/**
+	 * Stores a ValueSet including the whole CodeSystem that {@link #createValueSetWithAnObservationPerCode} stored,
+	 * except for the given codes.
+	 */
+	private String createValueSetExcludingCodes(String... theCodes) {
+		ValueSet vs = new ValueSet();
+		vs.setUrl("http://example.com/ValueSet/with-excludes");
+		vs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		vs.getCompose().addInclude().setSystem(LARGE_VALUE_SET_CODE_SYSTEM_URL);
+		ValueSet.ConceptSetComponent exclude =
+				vs.getCompose().addExclude().setSystem(LARGE_VALUE_SET_CODE_SYSTEM_URL);
+		for (String code : theCodes) {
+			exclude.addConcept().setCode(code);
+		}
+		myValueSetDao.create(vs, mySrd);
+		myValidationSupport.invalidateCaches();
+		return vs.getUrl();
+	}
+
+	/**
+	 * Stores a ValueSet including a whole CodeSystem of {@code theCodeCount} codes, one Observation per code and one
+	 * Observation with a code from another system, then lowers the maximum expansion size to
+	 * {@link #LARGE_VALUE_SET_MAXIMUM_EXPANSION_SIZE}. The limit is lowered last, so pre-expansion stores every code.
+	 */
+	private LargeValueSetFixture createValueSetWithAnObservationPerCode(boolean thePreExpanded, int theCodeCount) {
+		myStorageSettings.setPreExpandValueSets(thePreExpanded);
+		String csUrl = LARGE_VALUE_SET_CODE_SYSTEM_URL;
+		String vsUrl = "http://example.com/ValueSet/larger-than-limit";
+
+		CodeSystem cs = new CodeSystem();
+		cs.setUrl(csUrl);
+		cs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		cs.setContent(CodeSystemContentMode.COMPLETE);
+		for (int i = 0; i < theCodeCount; i++) {
+			cs.addConcept().setCode("code" + i);
+		}
+		myCodeSystemDao.create(cs, mySrd);
+		myTerminologyDeferredStorageSvc.saveDeferred();
+
+		ValueSet vs = new ValueSet();
+		vs.setUrl(vsUrl);
+		vs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		vs.getCompose().addInclude().setSystem(csUrl);
+		myValueSetDao.create(vs, mySrd);
+		myBatch2JobHelper.awaitNoJobsRunning();
+
+		runInTransaction(() -> {
+			Optional<TermValueSet> termValueSet = myTermValueSetDao.findTermValueSetByUrlAndNullVersion(vsUrl);
+			if (thePreExpanded) {
+				assertThat(termValueSet).isPresent();
+				assertThat(termValueSet.get().getExpansionStatus()).isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED);
+				assertThat(termValueSet.get().getTotalConcepts()).isEqualTo((long) theCodeCount);
+			} else {
+				// With pre-expansion off, no TermValueSet is stored
+				assertThat(termValueSet).isEmpty();
+			}
+		});
+
+		List<String> idsInValueSet = new ArrayList<>();
+		for (int i = 0; i < theCodeCount; i++) {
+			Observation obs = new Observation();
+			obs.getCode().addCoding().setSystem(csUrl).setCode("code" + i);
+			idsInValueSet.add(myObservationDao.create(obs, mySrd).getId().toUnqualifiedVersionless().getValue());
+		}
+		Observation outside = new Observation();
+		outside.getCode().addCoding().setSystem("http://example.com/CodeSystem/other").setCode("code0");
+		String idOutsideValueSet =
+				myObservationDao.create(outside, mySrd).getId().toUnqualifiedVersionless().getValue();
+
+		myStorageSettings.setMaximumExpansionSize(LARGE_VALUE_SET_MAXIMUM_EXPANSION_SIZE);
+		myValidationSupport.invalidateCaches();
+
+		return new LargeValueSetFixture(vsUrl, idsInValueSet, idOutsideValueSet);
+	}
+
 	@Test
 	public void testSearchCodeInUnknownCodeSystem() {
 		SearchParameterMap params = new SearchParameterMap();
@@ -2052,5 +2544,5 @@ public class FhirResourceDaoR4TerminologyTest extends BaseJpaR4Test {
 		return retVal;
 	}
 
-
+	private record LargeValueSetFixture(String valueSetUrl, List<String> idsInValueSet, String idOutsideValueSet) {}
 }

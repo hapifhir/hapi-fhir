@@ -354,6 +354,9 @@ public class AuthorizationInterceptors {
 		RestfulServer restfulServer = new RestfulServer();
 
 		// START SNIPPET: rsnarrowing
+		IValidationSupport validationSupport = null; // This needs to be populated
+		FhirContext searchParamRegistry = null; // This needs to be populated
+
 		SearchNarrowingInterceptor narrowingInterceptor = new SearchNarrowingInterceptor() {
 			@Override
 			protected AuthorizedList buildAuthorizedList(RequestDetails theRequestDetails) {
@@ -363,11 +366,10 @@ public class AuthorizationInterceptors {
 								"Observation", "code", "http://hl7.org/fhir/ValueSet/observation-vitalsignresult");
 			}
 		};
+		narrowingInterceptor.setValidationSupport(validationSupport);
 		restfulServer.registerInterceptor(narrowingInterceptor);
 
 		// Create a consent service for search narrowing
-		IValidationSupport validationSupport = null; // This needs to be populated
-		FhirContext searchParamRegistry = null; // This needs to be populated
 		SearchNarrowingConsentService consentService =
 				new SearchNarrowingConsentService(validationSupport, searchParamRegistry);
 

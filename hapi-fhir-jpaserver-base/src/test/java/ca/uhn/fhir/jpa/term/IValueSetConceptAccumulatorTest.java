@@ -64,6 +64,63 @@ class IValueSetConceptAccumulatorTest {
 				.containsExactly("A");
 	}
 
+	@Test
+	void getCapacityRemaining_implementationWithoutLimit_isNoCapacityLimit() {
+		assertThat(new LegacyAccumulator().getCapacityRemaining())
+				.isEqualTo(IValueSetConceptAccumulator.NO_CAPACITY_LIMIT);
+	}
+
+	@Test
+	void getSkipCountRemaining_implementationWithoutOffset_isZero() {
+		assertThat(new LegacyAccumulator().getSkipCountRemaining()).isZero();
+	}
+
+	@Test
+	void getSkipCountRemaining_inMemoryAccumulator_countsDownToZero() {
+		ValueSetExpansionComponentWithConceptAccumulator accumulator =
+				new ValueSetExpansionComponentWithConceptAccumulator(FhirContext.forR4Cached(), 100, false);
+		accumulator.setSkipCountRemaining(1);
+		int beforeAnyCode = accumulator.getSkipCountRemaining();
+		accumulator.includeConceptWithDesignations(CS_URL, "A", null, null, null, null, null);
+		accumulator.includeConceptWithDesignations(CS_URL, "B", null, null, null, null, null);
+
+		assertThat(beforeAnyCode).isEqualTo(1);
+		assertThat(accumulator.getSkipCountRemaining()).isZero();
+		assertThat(accumulator.getContains())
+				.extracting(ValueSet.ValueSetExpansionContainsComponent::getCode)
+				.containsExactly("B");
+	}
+
+	@Test
+	void getCapacityRemaining_inMemoryAccumulator_countsDownToZero() {
+		ValueSetExpansionComponentWithConceptAccumulator accumulator =
+				new ValueSetExpansionComponentWithConceptAccumulator(FhirContext.forR4Cached(), 2, false);
+		accumulator.includeConceptWithDesignations(CS_URL, "A", null, null, null, null, null);
+		int afterOneCode = accumulator.getCapacityRemaining();
+		accumulator.includeConceptWithDesignations(CS_URL, "B", null, null, null, null, null);
+		accumulator.includeConceptWithDesignations(CS_URL, "C", null, null, null, null, null);
+
+		assertThat(afterOneCode).isEqualTo(1);
+		assertThat(accumulator.getCapacityRemaining()).isZero();
+		assertThat(accumulator.getContains())
+				.extracting(ValueSet.ValueSetExpansionContainsComponent::getCode)
+				.containsExactly("A", "B");
+	}
+
+	/**
+	 * {@link IValueSetConceptAccumulator#NO_CAPACITY_LIMIT} is for pre-expansions, which clear the persistence context
+	 * as they read, so an expansion with the largest possible limit must not return it.
+	 */
+	// Created by Claude Fable 5.2
+	@Test
+	void getCapacityRemaining_inMemoryAccumulatorWithTheLargestCapacity_isNotNoCapacityLimit() {
+		ValueSetExpansionComponentWithConceptAccumulator accumulator =
+				new ValueSetExpansionComponentWithConceptAccumulator(
+						FhirContext.forR4Cached(), Integer.MAX_VALUE, false);
+
+		assertThat(accumulator.getCapacityRemaining()).isEqualTo(IValueSetConceptAccumulator.NO_CAPACITY_LIMIT - 1);
+	}
+
 	/**
 	 * An implementation written before the version-aware {@code excludeConcept} existed.
 	 */
