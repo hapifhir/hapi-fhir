@@ -9,6 +9,7 @@ import ca.uhn.fhir.jpa.api.dao.IFhirResourceDao;
 import ca.uhn.fhir.jpa.api.model.DaoMethodOutcome;
 import ca.uhn.fhir.jpa.api.model.ExpungeOptions;
 import ca.uhn.fhir.jpa.entity.PartitionEntity;
+import ca.uhn.fhir.jpa.interceptor.RequestHeaderPartitionInterceptor;
 import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.config.SubscriptionSettings;
 import ca.uhn.fhir.jpa.subscription.BaseSubscriptionsR4Test;
@@ -19,7 +20,10 @@ import ca.uhn.fhir.jpa.test.util.StoppableSubscriptionDeliveringRestHookListener
 import ca.uhn.fhir.jpa.util.SqlQuery;
 import ca.uhn.fhir.model.primitive.StringDt;
 import ca.uhn.fhir.rest.api.Constants;
+import ca.uhn.fhir.rest.api.PatchTypeEnum;
+import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
+import ca.uhn.fhir.rest.server.RestfulServer;
 import ca.uhn.fhir.rest.server.servlet.ServletRequestDetails;
 import ca.uhn.fhir.util.HapiExtensions;
 import jakarta.servlet.ServletException;
@@ -40,6 +44,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.mock.web.MockHttpServletRequest;
 
 import java.time.LocalDate;
 import java.time.Month;
@@ -67,7 +72,10 @@ public class PartitionedSubscriptionTriggeringR4Test extends BaseSubscriptionsR4
 	public static final RequestPartitionId REQ_PART_2 = RequestPartitionId.fromPartitionNames(PARTITION_2);
 	public static final RequestPartitionId REQ_PART_DEFAULT = RequestPartitionId.fromPartitionId(null);
 
+	private static final String SUBSCRIPTION_PARTITION_HEADER = "X-Subscription-Partition";
+
 	protected MyReadWriteInterceptor myPartitionInterceptor;
+	private RequestHeaderPartitionInterceptor myRequestHeaderPartitionInterceptor;
 	protected LocalDate myPartitionDate;
 	protected LocalDate myPartitionDate2;
 	protected int myPartitionId;
@@ -101,6 +109,11 @@ public class PartitionedSubscriptionTriggeringR4Test extends BaseSubscriptionsR4
 	@AfterEach
 	@Override
 	public void afterUnregisterRestHookListener() {
+		if (myRequestHeaderPartitionInterceptor != null) {
+			unregisterInterceptor(myRequestHeaderPartitionInterceptor);
+			myRequestHeaderPartitionInterceptor = null;
+			registerInterceptor(myPartitionInterceptor);
+		}
 		myStoppableSubscriptionDeliveringRestHookListener.setCountDownLatch(null);
 		myStoppableSubscriptionDeliveringRestHookListener.resume();
 		mySubscriptionSettings.setTriggerSubscriptionsForNonVersioningChanges(new SubscriptionSettings().isTriggerSubscriptionsForNonVersioningChanges());
@@ -367,6 +380,146 @@ public class PartitionedSubscriptionTriggeringR4Test extends BaseSubscriptionsR4
 		assertEquals(1, BaseSubscriptionsR4Test.ourObservationProvider.getCountUpdate());
 		String responseValue = resultParameters.getParameter().get(0).getValue().primitiveValue();
 		assertThat(responseValue).contains("Subscription triggering job submitted as JOB ID");
+	}
+
+	@Test
+	void testCreateWithMultiPartitionHeader_deliversOnlyToSubscriptionInStoragePartition() throws Exception {
+		// Given: RequestHeaderPartitionInterceptor is registered, and partitions 1 and 2 each have a Patient subscription
+		useRequestHeaderPartitioning();
+		createPatientSubscriptionInPartition(1, false);
+		createPatientSubscriptionInPartition(2, false);
+		waitForActivatedSubscriptionCount(2);
+
+		// When: a Patient is created with X-Request-Partition-IDs "1,2", which stores it in partition 1 only
+		myPatientDao.create(new Patient().setActive(true), createRequestDetailsWithPartitionHeader("1,2"));
+
+		// Then: only the partition 1 subscription receives it
+		awaitDeliveriesAndDrain();
+		assertThat(getDeliveringSubscriptionPartitions()).containsExactly("1");
+	}
+
+	@Test
+	void testPatchWithMultiPartitionHeader_ofResourceInSecondPartition_deliversOnlyToSubscriptionInStoragePartition() throws Exception {
+		// Given: RequestHeaderPartitionInterceptor is registered, and partitions 1 and 2 each have a Patient subscription
+		useRequestHeaderPartitioning();
+		createPatientSubscriptionInPartition(1, false);
+		createPatientSubscriptionInPartition(2, false);
+		waitForActivatedSubscriptionCount(2);
+
+		// Given: a Patient stored in partition 2
+		IIdType patientId = createPatientInPartitionAndAwaitDelivery("2");
+
+		// When: the Patient is patched with X-Request-Partition-IDs "1,2"
+		String patchBody = "[{\"op\":\"replace\",\"path\":\"/active\",\"value\":false}]";
+		myPatientDao.patch(patientId, null, PatchTypeEnum.JSON_PATCH, patchBody, null,
+			createRequestDetailsWithPartitionHeader("1,2"));
+
+		// Then: only the partition 2 subscription receives it
+		awaitDeliveriesAndDrain();
+		assertThat(getDeliveringSubscriptionPartitions()).containsExactly("2");
+	}
+
+	@Test
+	void testUpdateWithMultiPartitionHeader_deliversOnlyToSubscriptionInStoragePartition() throws Exception {
+		// Given: RequestHeaderPartitionInterceptor is registered, and partitions 1 and 2 each have a Patient subscription
+		useRequestHeaderPartitioning();
+		createPatientSubscriptionInPartition(1, false);
+		createPatientSubscriptionInPartition(2, false);
+		waitForActivatedSubscriptionCount(2);
+
+		// Given: a Patient stored in partition 1. Update looks up the existing resource in the first partition of
+		// the header only, so this is the only partition "1,2" can update.
+		IIdType patientId = createPatientInPartitionAndAwaitDelivery("1");
+
+		// When: the Patient is updated with X-Request-Partition-IDs "1,2"
+		Patient updatedPatient = new Patient().setActive(false);
+		updatedPatient.setId(patientId.toUnqualifiedVersionless());
+		myPatientDao.update(updatedPatient, createRequestDetailsWithPartitionHeader("1,2"));
+
+		// Then: only the partition 1 subscription receives it
+		awaitDeliveriesAndDrain();
+		assertThat(getDeliveringSubscriptionPartitions()).containsExactly("1");
+	}
+
+	@Test
+	void testDeleteWithMultiPartitionHeader_ofResourceInSecondPartition_deliversOnlyToSubscriptionInStoragePartition() throws Exception {
+		// Given: RequestHeaderPartitionInterceptor is registered, and partitions 1 and 2 each have a Patient
+		// subscription that sends delete messages
+		useRequestHeaderPartitioning();
+		createPatientSubscriptionInPartition(1, true);
+		createPatientSubscriptionInPartition(2, true);
+		waitForActivatedSubscriptionCount(2);
+
+		// Given: a Patient stored in partition 2
+		IIdType patientId = createPatientInPartitionAndAwaitDelivery("2");
+
+		// When: the Patient is deleted with X-Request-Partition-IDs "1,2"
+		myPatientDao.delete(patientId, createRequestDetailsWithPartitionHeader("1,2"));
+
+		// Then: only the partition 2 subscription receives the delete
+		awaitDeliveriesAndDrain();
+		assertThat(getDeliveringSubscriptionPartitions()).containsExactly("2");
+	}
+
+	/**
+	 * Replaces this class's fixed-partition interceptor with {@link RequestHeaderPartitionInterceptor}, which stores
+	 * a resource in the first partition of the {@code X-Request-Partition-IDs} header but reads from all of them.
+	 */
+	private void useRequestHeaderPartitioning() {
+		unregisterInterceptor(myPartitionInterceptor);
+		myRequestHeaderPartitionInterceptor = new RequestHeaderPartitionInterceptor(myPartitionSettings);
+		registerInterceptor(myRequestHeaderPartitionInterceptor);
+	}
+
+	private void createPatientSubscriptionInPartition(int thePartitionId, boolean theSendDeleteMessages) {
+		Subscription subscription = newSubscription("Patient?", "application/fhir+json");
+		subscription.getChannel().addHeader(SUBSCRIPTION_PARTITION_HEADER + ": " + thePartitionId);
+		if (theSendDeleteMessages) {
+			subscription.getChannel().addExtension(HapiExtensions.EX_SEND_DELETE_MESSAGES, new BooleanType(true));
+		}
+		mySubscriptionDao.create(subscription, createRequestDetailsWithPartitionHeader(Integer.toString(thePartitionId)));
+	}
+
+	private IIdType createPatientInPartitionAndAwaitDelivery(String thePartitionHeader) throws InterruptedException {
+		IIdType patientId = myPatientDao
+			.create(new Patient().setActive(true), createRequestDetailsWithPartitionHeader(thePartitionHeader))
+			.getId()
+			.toUnqualifiedVersionless();
+		BaseSubscriptionsR4Test.ourPatientProvider.waitForUpdateCount(1);
+		waitForQueueToDrain();
+		BaseSubscriptionsR4Test.ourPatientProvider.clearCounts();
+		BaseSubscriptionsR4Test.ourRestfulServer.getRequestHeaders().clear();
+		return patientId;
+	}
+
+	/**
+	 * Waits until at least one subscription has delivered, then lets the queues drain so that a delivery from a
+	 * second subscription, if any, is also captured.
+	 */
+	private void awaitDeliveriesAndDrain() throws InterruptedException {
+		await().until(() -> !getDeliveringSubscriptionPartitions().isEmpty());
+		waitForQueueToDrain();
+	}
+
+	/**
+	 * @return the partition of each subscription that delivered a request, read from the channel header that
+	 * {@link #createPatientSubscriptionInPartition(int, boolean)} puts on each subscription
+	 */
+	private List<String> getDeliveringSubscriptionPartitions() {
+		String prefix = SUBSCRIPTION_PARTITION_HEADER + ": ";
+		return BaseSubscriptionsR4Test.ourRestfulServer.getRequestHeaders().stream()
+			.flatMap(List::stream)
+			.filter(header -> header.startsWith(prefix))
+			.map(header -> header.substring(prefix.length()))
+			.toList();
+	}
+
+	private RequestDetails createRequestDetailsWithPartitionHeader(String theCommaSeparatedPartitionIds) {
+		ServletRequestDetails requestDetails = new ServletRequestDetails(mySrdInterceptorService);
+		requestDetails.setServletRequest(new MockHttpServletRequest());
+		requestDetails.setServer(new RestfulServer(myFhirContext));
+		requestDetails.addHeader(Constants.HEADER_X_REQUEST_PARTITION_IDS, theCommaSeparatedPartitionIds);
+		return requestDetails;
 	}
 
 	@Interceptor

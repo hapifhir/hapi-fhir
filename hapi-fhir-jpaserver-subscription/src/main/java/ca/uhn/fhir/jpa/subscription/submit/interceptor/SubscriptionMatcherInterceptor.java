@@ -165,10 +165,10 @@ public class SubscriptionMatcherInterceptor {
 			IBaseResource theNewResource,
 			BaseResourceMessage.OperationTypeEnum theOperationType,
 			RequestDetails theRequest) {
-		// Even though the resource is being written, the subscription will be interacting with it by effectively
-		// "reading" it so we set the RequestPartitionId as a read request
-		RequestPartitionId requestPartitionId = myRequestPartitionHelperSvc.determineReadPartitionForRequestForRead(
-				theRequest, theNewResource.getIdElement());
+		// Subscriptions only receive messages whose partition ID includes their own partition, so this must be
+		// the partition the resource is stored in. For existing resources this is the partition they were loaded from.
+		RequestPartitionId requestPartitionId = myRequestPartitionHelperSvc.determineCreatePartitionForRequest(
+				theRequest, theNewResource, myFhirContext.getResourceType(theNewResource));
 		return new ResourceModifiedMessage(
 				myFhirContext, theNewResource, theOperationType, theRequest, requestPartitionId);
 	}
