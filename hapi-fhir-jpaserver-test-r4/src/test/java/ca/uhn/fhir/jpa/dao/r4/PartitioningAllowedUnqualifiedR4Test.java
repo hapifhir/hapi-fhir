@@ -1,6 +1,9 @@
 package ca.uhn.fhir.jpa.dao.r4;
 
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
+import ca.uhn.fhir.jpa.bulk.export.api.IBulkExportProcessor;
+import ca.uhn.fhir.jpa.bulk.export.model.ExportPIDIteratorParameters;
+import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.entity.ResourceTable;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
@@ -10,6 +13,8 @@ import ca.uhn.fhir.rest.param.HasParam;
 import ca.uhn.fhir.rest.param.ReferenceParam;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceVersionConflictException;
+import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
+import ca.uhn.fhir.rest.api.server.bulk.BulkExportJobParameters;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.AuditEvent;
 import org.hl7.fhir.r4.model.Observation;
@@ -19,7 +24,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.beans.factory.annotation.Autowired;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import static ca.uhn.fhir.jpa.model.config.PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED;
@@ -29,6 +36,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class PartitioningAllowedUnqualifiedR4Test extends BasePartitioningR4Test {
+	@Autowired
+	private IBulkExportProcessor<JpaPid> myBulkExportProcessor;
+
 	@BeforeEach
 	public void beforeEach() {
 		myPartitionSettings.setAllowReferencesAcrossPartitions(ALLOWED_UNQUALIFIED);
@@ -251,6 +261,42 @@ public class PartitioningAllowedUnqualifiedR4Test extends BasePartitioningR4Test
 		} finally {
 			myPartitionSettings.setDatabasePartitionMode(new PartitionSettings().isDatabasePartitionMode());
 		}
+	}
+
+	/**
+	 * A Group export finds the Organizations its member Patients reference in the partition
+	 * of the Patients' work package. The Organization can be in another partition and must
+	 * still be exported.
+	 */
+	@Test
+	void testGroupBulkExport_ForwardReferenceTargetInOtherPartition() {
+		// Setup
+		myPartitionInterceptor.addTypeToPartitionId("Patient", RequestPartitionId.fromPartitionId(1));
+		myPartitionInterceptor.addTypeToPartitionId("Organization", RequestPartitionId.fromPartitionId(2));
+		IIdType orgId = createOrganization(withId("O1"));
+		createPatient(withId("P1"), withReference("managingOrganization", "Organization/O1"));
+		Long orgPid = runInTransaction(() -> myResourceTableDao.findByTypeAndFhirId("Organization", "O1")
+			.orElseThrow()
+			.getResourceId()
+			.getId());
+
+		ExportPIDIteratorParameters parameters = new ExportPIDIteratorParameters();
+		parameters.setRequestDetails(new SystemRequestDetails(mySrdInterceptorService));
+		parameters.setExportStyle(BulkExportJobParameters.ExportStyle.GROUP);
+		parameters.setGroupId("Group/G1");
+		parameters.setPatientIds(List.of("Patient/P1"));
+		parameters.setPartitionId(RequestPartitionId.fromPartitionId(1));
+		parameters.setResourceType("Organization");
+		parameters.setRequestedResourceTypes(List.of("Patient", "Organization"));
+		parameters.setFilters(List.of());
+
+		// Test
+		List<JpaPid> pids = new ArrayList<>();
+		myBulkExportProcessor.getResourcePidIterator(parameters).forEachRemaining(pids::add);
+
+		// Verify
+		assertThat(orgId.getIdPart()).isEqualTo("O1");
+		assertThat(pids).extracting(JpaPid::getId).containsExactly(orgPid);
 	}
 
 	/**

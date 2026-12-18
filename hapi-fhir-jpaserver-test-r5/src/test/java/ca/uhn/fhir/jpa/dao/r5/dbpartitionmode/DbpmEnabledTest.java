@@ -21,6 +21,8 @@ import ca.uhn.fhir.jpa.api.model.DaoMethodOutcome;
 import ca.uhn.fhir.jpa.api.svc.IIdHelperService;
 import ca.uhn.fhir.jpa.api.svc.ResolveIdentityMode;
 import ca.uhn.fhir.jpa.batch.models.Batch2JobStartResponse;
+import ca.uhn.fhir.jpa.bulk.export.api.IBulkExportProcessor;
+import ca.uhn.fhir.jpa.bulk.export.model.ExportPIDIteratorParameters;
 import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.model.util.JpaConstants;
@@ -55,6 +57,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.test.context.TestPropertySource;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
@@ -90,6 +93,8 @@ public class DbpmEnabledTest extends BaseDbpmResourceProviderR5Test {
 	@Autowired
 	private ExpandResourceAndWriteBinaryV2Step myExpandResourceAndWriteBinaryV2Step;
 	@Autowired
+	private IBulkExportProcessor<JpaPid> myBulkExportProcessor;
+	@Autowired
 	@Qualifier("bulkExportV3ExpandResourceAndWriteBinaryStep")
 	private ExpandResourceAndWriteBinaryStep myExpandResourceAndWriteBinaryV3Step;
 
@@ -111,6 +116,46 @@ public class DbpmEnabledTest extends BaseDbpmResourceProviderR5Test {
 	public void after() throws Exception {
 		super.after();
 		DialectSvc.setForceMsSqlMode(false);
+	}
+
+
+
+	/**
+	 * A Group export finds the Organizations its member Patients reference with
+	 * <code>Organization?_has:Patient:organization:_id=...</code>, run in the partition of the
+	 * Patients' work package. With cross-partition references allowed, the Organization can be
+	 * in another partition and must still be exported.
+	 */
+	@Test
+	void testGroupBulkExport_ForwardReferenceTargetInOtherPartition() {
+		// Setup
+		myPartitionSettings.setAllowReferencesAcrossPartitions(PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
+		try {
+			myPartitionSelectorInterceptor.setPartitionIdForResourceType("Patient", PARTITION_1);
+			myPartitionSelectorInterceptor.setPartitionIdForResourceType("Organization", PARTITION_2);
+			createOrganization(withId("O1"));
+			createPatient(withId("P1"), withReference("managingOrganization", "Organization/O1"));
+			long o1 = resourcePid(PARTITION_2, "Organization", "O1");
+
+			ExportPIDIteratorParameters parameters = new ExportPIDIteratorParameters();
+			parameters.setRequestDetails(new SystemRequestDetails());
+			parameters.setExportStyle(BulkExportJobParameters.ExportStyle.GROUP);
+			parameters.setGroupId("Group/G1");
+			parameters.setPatientIds(List.of("Patient/P1"));
+			parameters.setPartitionId(RequestPartitionId.fromPartitionId(PARTITION_1));
+			parameters.setResourceType("Organization");
+			parameters.setRequestedResourceTypes(List.of("Patient", "Organization"));
+			parameters.setFilters(List.of());
+
+			// Test
+			List<JpaPid> pids = new ArrayList<>();
+			myBulkExportProcessor.getResourcePidIterator(parameters).forEachRemaining(pids::add);
+
+			// Verify
+			assertThat(pids).extracting(t -> t.getId()).containsExactly(o1);
+		} finally {
+			myPartitionSettings.setAllowReferencesAcrossPartitions(new PartitionSettings().getAllowReferencesAcrossPartitions());
+		}
 	}
 
 	@Test
