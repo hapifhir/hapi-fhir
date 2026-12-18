@@ -42,7 +42,6 @@ import java.util.Map;
 import static ca.uhn.fhir.okhttp.utils.UrlStringUtils.deleteLastCharacter;
 import static ca.uhn.fhir.okhttp.utils.UrlStringUtils.endsWith;
 import static ca.uhn.fhir.okhttp.utils.UrlStringUtils.everythingAfterFirstQuestionMark;
-import static ca.uhn.fhir.okhttp.utils.UrlStringUtils.hasQuestionMark;
 import static ca.uhn.fhir.okhttp.utils.UrlStringUtils.withTrailingQuestionMarkRemoved;
 
 /**
@@ -153,17 +152,12 @@ public class OkHttpRestfulClient implements IHttpClient {
 	}
 
 	private void addIfNoneExistHeaderFromString(IHttpRequest result, String ifNoneExistString) {
-		StringBuilder sb = newHeaderBuilder(myUrl);
-		boolean shouldAddQuestionMark = !hasQuestionMark(sb);
-		sb.append(shouldAddQuestionMark ? '?' : '&');
-		sb.append(everythingAfterFirstQuestionMark(ifNoneExistString));
-		result.addHeader(Constants.HEADER_IF_NONE_EXIST, sb.toString());
+		result.addHeader(Constants.HEADER_IF_NONE_EXIST, everythingAfterFirstQuestionMark(ifNoneExistString));
 	}
 
 	private void addIfNoneExistHeaderFromParams(IHttpRequest result, Map<String, List<String>> ifNoneExistParams) {
-		StringBuilder sb = newHeaderBuilder(myUrl);
-		boolean shouldAddInitialQuestionMark = !hasQuestionMark(sb);
-		BaseHttpClientInvocation.appendExtraParamsWithQuestionMark(ifNoneExistParams, sb, shouldAddInitialQuestionMark);
+		StringBuilder sb = new StringBuilder();
+		BaseHttpClientInvocation.appendExtraParamsWithQuestionMark(ifNoneExistParams, sb, false);
 		result.addHeader(Constants.HEADER_IF_NONE_EXIST, sb.toString());
 	}
 
