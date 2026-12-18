@@ -88,3 +88,14 @@ After the upgrade it also pre-expands the ValueSets already `NOT_EXPANDED`, such
 `CodeSystem` changes reset since HAPI FHIR 8.12.0, so a server with many of them runs pre-expansion jobs for a while.
 The task runs every 10 seconds. It waits while a terminology upload or asynchronous package install job is queued
 or running.
+
+## Transactions Reject Unsupported Resource Types
+
+If your server limits which resource types it supports, transaction and batch Bundles can no longer create, update,
+delete or patch resources of other types. Those entries now fail with HAPI-0544. HAPI FHIR 8.12.0 and later releases
+accepted them.
+
+A server limits its resource types with `DaoRegistry#setSupportedResourceTypes`, or in the JPA server starter with the
+`hapi.fhir.supported_resource_types` setting. By default, a server supports all resource types and is not affected.
+
+Resources of unsupported types that were stored before the upgrade stay in the database.
