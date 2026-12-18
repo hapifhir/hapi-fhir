@@ -4,11 +4,14 @@ import ca.uhn.fhir.context.support.ConceptValidationOptions;
 import ca.uhn.fhir.context.support.IValidationSupport;
 import ca.uhn.fhir.context.support.ValidationSupportContext;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
+import ca.uhn.fhir.jpa.packages.PackageInstallationSpec;
 import ca.uhn.fhir.jpa.test.BaseJpaR4Test;
 import ca.uhn.fhir.rest.api.MethodOutcome;
 import ca.uhn.fhir.rest.api.PatchTypeEnum;
 import ca.uhn.fhir.rest.api.ValidationModeEnum;
 import ca.uhn.fhir.rest.server.exceptions.PreconditionFailedException;
+import ca.uhn.fhir.util.ClasspathUtil;
+import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.r4.model.Bundle;
 import org.hl7.fhir.r4.model.CodeSystem;
 import org.hl7.fhir.r4.model.ElementDefinition;
@@ -16,18 +19,25 @@ import org.hl7.fhir.r4.model.Enumerations;
 import org.hl7.fhir.r4.model.IdType;
 import org.hl7.fhir.r4.model.Observation;
 import org.hl7.fhir.r4.model.OperationOutcome;
+import org.hl7.fhir.r4.model.Practitioner;
 import org.hl7.fhir.r4.model.StructureDefinition;
 import org.hl7.fhir.r4.model.ValueSet;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
+import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetJobAppCtx.JOB_ID_PRE_EXPAND_VALUESET;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Each test caches a validation answer, writes a {@literal ValueSet} or {@literal CodeSystem}, then asks again.
- * Tests here turn pre-expansion off, because the pre-expansion job clears the cache when it finishes and could
- * hide a stale cached answer.
+ * The {@code keepsTheCached...} tests check that such a write leaves the cached profiles and SearchParameters in
+ * place, by asserting the validation support chain still returns the same instance. Tests here turn pre-expansion
+ * off, because the pre-expansion job clears the cache when it finishes and could hide a stale cached answer. The
+ * {@code ...WithPreExpansion...} tests turn it on, to check that the job and the reset of a stored expansion also
+ * keep the cached profiles.
  */
 // Created by Claude Opus 5.5
 public class ValidateAfterConformanceResourceWriteR4Test extends BaseJpaR4Test {
@@ -37,6 +47,7 @@ public class ValidateAfterConformanceResourceWriteR4Test extends BaseJpaR4Test {
 	private static final String PROFILE_URL = "http://example.org/fhir/StructureDefinition/ColourObservation";
 	private static final String CS_ID = "colour-cs";
 	private static final String VS_ID = "colour-vs";
+	private static final String PACKAGE_PROFILE_URL = "http://example/StructureDefinition/EndoPractitioner";
 
 	@BeforeEach
 	void beforeDisablePreExpansion() {
@@ -195,6 +206,126 @@ public class ValidateAfterConformanceResourceWriteR4Test extends BaseJpaR4Test {
 		assertHasNoErrors(validateObservationWithCode("b"));
 	}
 
+	@Test
+	void validate_codeSystemUpdated_keepsTheCachedProfile() {
+		// Setup
+		storeCodeSystem("a", "b");
+		storeValueSetIncluding("a");
+		createProfileBoundTo(VS_URL);
+		assertHasNoErrors(validateObservationWithCode("a"));
+		IBaseResource cachedProfile = myValidationSupport.fetchStructureDefinition(PROFILE_URL);
+		assertThat(cachedProfile).isNotNull();
+
+		// Test
+		storeCodeSystem("a", "b", "c");
+		validateObservationWithCode("a");
+
+		// Verify
+		assertThat(myValidationSupport.fetchStructureDefinition(PROFILE_URL)).isSameAs(cachedProfile);
+	}
+
+	@Test
+	void validate_valueSetUpdated_keepsTheCachedProfile() {
+		// Setup
+		storeCodeSystem("a", "b");
+		storeValueSetIncluding("a");
+		createProfileBoundTo(VS_URL);
+		assertHasNoErrors(validateObservationWithCode("a"));
+		IBaseResource cachedProfile = myValidationSupport.fetchStructureDefinition(PROFILE_URL);
+		assertThat(cachedProfile).isNotNull();
+
+		// Test
+		storeValueSetIncluding("b");
+		validateObservationWithCode("b");
+
+		// Verify
+		assertThat(myValidationSupport.fetchStructureDefinition(PROFILE_URL)).isSameAs(cachedProfile);
+	}
+
+	@Test
+	void validate_codeSystemUpdated_keepsTheCachedPackageProfile() {
+		// Setup: the profile is only in the package cache, not stored as a resource
+		PackageInstallationSpec spec = new PackageInstallationSpec()
+				.setName("test-profile")
+				.setVersion("1.0.0")
+				.setInstallMode(PackageInstallationSpec.InstallModeEnum.STORE_ONLY)
+				.setPackageContents(ClasspathUtil.loadResourceAsByteArray("/packages/simple_ig_v1.tgz"));
+		myPackageInstallerSvc.install(spec);
+		storeCodeSystem("a", "b");
+		validatePractitionerAgainst(PACKAGE_PROFILE_URL);
+		IBaseResource cachedProfile = myValidationSupport.fetchStructureDefinition(PACKAGE_PROFILE_URL);
+		assertThat(cachedProfile).isNotNull();
+
+		// Test
+		storeCodeSystem("a", "b", "c");
+		validatePractitionerAgainst(PACKAGE_PROFILE_URL);
+
+		// Verify
+		assertThat(myValidationSupport.fetchStructureDefinition(PACKAGE_PROFILE_URL))
+				.isSameAs(cachedProfile);
+	}
+
+	@Test
+	void validate_codeSystemUpdated_keepsTheCachedSearchParameters() {
+		// Setup
+		storeCodeSystem("a", "b");
+		storeValueSetIncluding("a");
+		createProfileBoundTo(VS_URL);
+		assertHasNoErrors(validateObservationWithCode("a"));
+		List<IBaseResource> cachedSearchParameters = myValidationSupport.fetchAllSearchParameters();
+		assertThat(cachedSearchParameters).isNotEmpty();
+
+		// Test
+		storeCodeSystem("a", "b", "c");
+		validateObservationWithCode("a");
+
+		// Verify
+		assertThat(myValidationSupport.<IBaseResource>fetchAllSearchParameters())
+				.isSameAs(cachedSearchParameters);
+	}
+
+	@Test
+	void validate_valueSetUpdatedWithPreExpansion_keepsTheCachedProfile() {
+		// Setup
+		myStorageSettings.setPreExpandValueSets(true);
+		storeCodeSystem("a", "b");
+		storeValueSetIncluding("a");
+		myBatch2JobHelper.awaitAllJobsOfJobDefinitionIdToComplete(JOB_ID_PRE_EXPAND_VALUESET);
+		createProfileBoundTo(VS_URL);
+		assertHasNoErrors(validateObservationWithCode("a"));
+		IBaseResource cachedProfile = myValidationSupport.fetchStructureDefinition(PROFILE_URL);
+		assertThat(cachedProfile).isNotNull();
+
+		// Test: the pre-expansion job the update starts clears the cache when it finishes
+		storeValueSetIncluding("b");
+		myBatch2JobHelper.awaitAllJobsOfJobDefinitionIdToComplete(JOB_ID_PRE_EXPAND_VALUESET);
+
+		// Verify
+		assertHasNoErrors(validateObservationWithCode("b"));
+		assertThat(myValidationSupport.fetchStructureDefinition(PROFILE_URL)).isSameAs(cachedProfile);
+	}
+
+	@Test
+	void validate_codeSystemUpdatedWithPreExpansion_keepsTheCachedProfile() {
+		// Setup
+		myStorageSettings.setPreExpandValueSets(true);
+		storeCodeSystem("a", "b");
+		storeValueSetIncludingTheWholeCodeSystem();
+		myBatch2JobHelper.awaitAllJobsOfJobDefinitionIdToComplete(JOB_ID_PRE_EXPAND_VALUESET);
+		createProfileBoundTo(VS_URL);
+		assertHasNoErrors(validateObservationWithCode("a"));
+		IBaseResource cachedProfile = myValidationSupport.fetchStructureDefinition(PROFILE_URL);
+		assertThat(cachedProfile).isNotNull();
+
+		// Test: the update resets the stored expansion of the ValueSet, which clears the cache
+		storeCodeSystem("a", "b", "c");
+		myBatch2JobHelper.awaitAllJobsOfJobDefinitionIdToComplete(JOB_ID_PRE_EXPAND_VALUESET);
+
+		// Verify
+		assertHasNoErrors(validateObservationWithCode("c"));
+		assertThat(myValidationSupport.fetchStructureDefinition(PROFILE_URL)).isSameAs(cachedProfile);
+	}
+
 	private void storeCodeSystem(String... theCodes) {
 		CodeSystem codeSystem = new CodeSystem();
 		codeSystem.setId(CS_ID);
@@ -280,6 +411,17 @@ public class ValidateAfterConformanceResourceWriteR4Test extends BaseJpaR4Test {
 			return (OperationOutcome) outcome.getOperationOutcome();
 		} catch (PreconditionFailedException e) {
 			return (OperationOutcome) e.getOperationOutcome();
+		}
+	}
+
+	private void validatePractitionerAgainst(String theProfileUrl) {
+		Practitioner practitioner = new Practitioner();
+		practitioner.getMeta().addProfile(theProfileUrl);
+		practitioner.addName().setFamily("Smith");
+		try {
+			myPractitionerDao.validate(practitioner, null, null, null, ValidationModeEnum.CREATE, null, mySrd);
+		} catch (PreconditionFailedException e) {
+			// Only the caching matters here, not whether this Practitioner conforms
 		}
 	}
 }

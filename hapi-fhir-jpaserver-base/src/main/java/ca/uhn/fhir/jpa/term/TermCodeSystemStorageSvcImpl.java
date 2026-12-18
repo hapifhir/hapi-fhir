@@ -1241,7 +1241,7 @@ public class TermCodeSystemStorageSvcImpl implements ITermCodeSystemStorageSvc {
 	public void invalidateExpansionsAndCachesForCodeSystem(@Nonnull String theCodeSystemUrl) {
 		myTermValueSetStorageSvc.invalidatePreCalculatedExpansionOfValueSetsContainingCodeSystem(theCodeSystemUrl);
 		HapiTransactionService.executeAfterCommitOrExecuteNowIfNoTransactionIsActive(
-				myValidationSupport::invalidateCaches);
+				myValidationSupport::invalidateTerminologyCachesOnly);
 	}
 
 	@Override

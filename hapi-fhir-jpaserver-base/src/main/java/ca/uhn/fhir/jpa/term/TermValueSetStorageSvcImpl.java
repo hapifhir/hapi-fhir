@@ -1089,12 +1089,12 @@ public class TermValueSetStorageSvcImpl implements ITermValueSetStorageSvc {
 	}
 
 	/*
-	 * If a ValueSet has just finished pre-expanding, let's flush the caches. This is
-	 * kind of a blunt tool, but it should ensure that users don't get unpredictable
-	 * results while they test changes, which is probably a worthwhile sacrifice
+	 * When a CodeSystem update resets stored expansions, we'll flush the terminology
+	 * caches. This should ensure that users don't get unpredictable
+	 * results while they test changes.
 	 */
 	private void afterValueSetExpansionStatusChange() {
-		provideValidationSupport().invalidateCaches();
+		provideValidationSupport().invalidateTerminologyCachesOnly();
 	}
 
 	private void deletePreCalculatedValueSetContents(TermValueSet theValueSet) {
