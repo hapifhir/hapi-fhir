@@ -43,9 +43,9 @@ runs:
           -Dartifact=org.junit.platform:junit-platform-launcher:$JUNIT_VERSION \
           -Dmaven.repo.local=$MAVEN_CACHE_FOLDER
         # dependency:get resolves the provider as the root, so the JUnit BOM in its dependencyManagement sets the
-        # versions of its transitive dependencies (junit-platform-commons 1.10.3 for Surefire 3.5.2). Surefire resolves
-        # it as a dependency, where that management does not apply: the junit-platform-engine version it declares
-        # brings its own junit-platform-commons (1.9.3). Fetch that engine on its own too.
+        # versions of its transitive dependencies. Surefire resolves it as a dependency, where that management does not
+        # apply: the junit-platform-engine version it declares brings its own junit-platform-commons. The two can differ
+        # (1.10.3 and 1.9.3 for Surefire 3.5.2; both are 1.12.2 for 3.5.6), so fetch that engine on its own too.
         PROVIDER_POM="$MAVEN_CACHE_FOLDER/org/apache/maven/surefire/surefire-junit-platform/$SUREFIRE_VERSION/surefire-junit-platform-$SUREFIRE_VERSION.pom"
         mvn help:effective-pom -q -B -f "$PROVIDER_POM" -Doutput="$RUNNER_TEMP/surefire-junit-platform.pom" \
           -Dmaven.repo.local=$MAVEN_CACHE_FOLDER
