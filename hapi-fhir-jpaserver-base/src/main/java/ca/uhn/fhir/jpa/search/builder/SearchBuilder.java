@@ -1071,6 +1071,13 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 					theSearchQueryProperties.isDoCountOnlyFlag(),
 					false);
 
+			Condition partitionIdPredicate = fetchPidsSqlBuilder
+					.getOrCreateResourceTablePredicateBuilder()
+					.createPartitionIdPredicate(myRequestPartitionId);
+			if (partitionIdPredicate != null) {
+				fetchPidsSqlBuilder.addPredicate(partitionIdPredicate);
+			}
+
 			GeneratedSql allTargetsSql = fetchPidsSqlBuilder.generate(
 					theSearchQueryProperties.getOffset(), theSearchQueryProperties.getMaxResultsRequested());
 			String sql = allTargetsSql.getSql();
