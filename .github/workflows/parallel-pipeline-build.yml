@@ -45,7 +45,8 @@ jobs:
     name: Generate List of Modules to Build
     runs-on: ubuntu-latest
     needs: checkstyle
-    if: always()
+    # Not always(): in a cancelled run this job would still wait for a runner and delay the run that replaced it.
+    if: ${{ !cancelled() }}
     outputs:
       modules_list: ${{ steps.format-modules.outputs.modules_list }}
     steps:

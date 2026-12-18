@@ -111,6 +111,7 @@ public class TypedPidToTypedPidAndVersionStep<PT extends BaseBulkModifyJobParame
 							if (versionedPids.size() >= chunkSize || !iter.hasNext() || breakEarly) {
 								theDataSink.accept(new TypedPidAndVersionListWorkChunkJson(
 										data.getRequestPartitionId(), versionedPids));
+								versionedPids = new ArrayList<>();
 							}
 
 							if (breakEarly) {

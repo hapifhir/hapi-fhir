@@ -11,6 +11,12 @@ on:
   schedule:
     - cron: '0 8 * * 1'
 
+# A new commit on a pull request cancels the analysis of the previous one. Other runs each get their own group, so
+# master, release branch and scheduled analyses always finish.
+concurrency:
+  group: codeql-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   CodeQL-Build:
 

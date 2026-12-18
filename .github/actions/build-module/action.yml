@@ -20,7 +20,7 @@ runs:
         fetch-depth: 1
 
     - name: Set up Java 21
-      uses: actions/setup-java@v3
+      uses: actions/setup-java@v4
       with:
         distribution: 'temurin'
         java-version: '21'
@@ -61,7 +61,7 @@ runs:
           -Dstyle.color=always -Djansi.force=true
 
     - name: Upload Target Artifacts
-      uses: actions/upload-artifact@v3
+      uses: actions/upload-artifact@v4
       if: always()
       with:
         name: ${{ inputs.module }}_build
