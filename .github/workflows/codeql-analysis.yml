@@ -35,11 +35,13 @@ jobs:
       - run: git checkout HEAD^2
         if: ${{ github.event_name == 'pull_request' }}
 
+      # Use the JDK the Maven Cache workflow builds with. Spotless picks its palantir-java-format version by JDK, so on
+      # another JDK the build downloads a version the shared cache does not hold.
       - name: Setup java
         uses: actions/setup-java@v4
         with:
-          distribution: zulu
-          java-version: 17
+          distribution: temurin
+          java-version: '21'
 
       # Restore only: the build below installs this commit's HAPI artifacts, which must not go into the shared cache.
       - name: Restore Maven Cache
