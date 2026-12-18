@@ -1268,6 +1268,8 @@
 		<zjsonpatch_version>0.6.2</zjsonpatch_version>
 		<!-- only required for third party libraries when generating JavaDoc. Not to be used internally. -->
 		<spotbugs_annotations_version>4.9.8</spotbugs_annotations_version>
+		<!-- JavaDoc only. Must match the org.codelibs:xpp3 version managed by org.hl7.fhir.core -->
+		<xpp3_javadoc_version>1.1.4c.0</xpp3_javadoc_version>
 
 		<!-- Site properties -->
 		<fontawesomeVersion>5.4.1</fontawesomeVersion>
