@@ -669,7 +669,7 @@ public class JpaBulkExportProcessor implements IBulkExportProcessor<JpaPid> {
 			}
 
 			// Execute query and all found pids to our local iterator.
-			RequestPartitionId partitionId = getPartitionIdForReferencesToPatients(theParams);
+			RequestPartitionId partitionId = getPartitionIdForResourcesPatientRefersTo(theParams);
 			try (IResultIterator<JpaPid> resultIterator = searchBuilder.createQuery(
 					expandedSpMap,
 					new SearchRuntimeDetails(theParams.getInstanceId()),
@@ -714,7 +714,7 @@ public class JpaBulkExportProcessor implements IBulkExportProcessor<JpaPid> {
 	 * The work package partition holds the Patients. Organizations and Practitioners they reference
 	 * can be in other partitions when cross-partition references are allowed.
 	 */
-	private RequestPartitionId getPartitionIdForReferencesToPatients(ExportPIDIteratorParameters theParams) {
+	private RequestPartitionId getPartitionIdForResourcesPatientRefersTo(ExportPIDIteratorParameters theParams) {
 		RequestPartitionId partitionId = theParams.getPartitionIdOrAllPartitions();
 		if (!PATIENT_BULK_EXPORT_FORWARD_REFERENCE_RESOURCE_TYPES.contains(theParams.getResourceType())
 				|| myPartitionSettings == null
