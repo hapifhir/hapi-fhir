@@ -14,6 +14,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import ca.uhn.fhir.util.VersionUtil;
+import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -45,6 +48,20 @@ class HapiMigrationStorageSvcTest extends BaseMigrationTest {
 
 		assertEquals(RELEASE_VERSION_PREFIX + FAILED_VERSION, notAppliedTasks.get(0).getMigrationVersion());
 		assertEquals(RELEASE_VERSION_PREFIX + version, notAppliedTasks.get(1).getMigrationVersion());
+	}
+
+	@Test
+	void saveTask_recordsRunningReleaseAsInstalledBy() {
+		try (MockedStatic<VersionUtil> versionUtil = Mockito.mockStatic(VersionUtil.class)) {
+			versionUtil.when(VersionUtil::getVersion).thenReturn("8.10.1");
+
+			ourHapiMigrationStorageSvc.saveTask(new DropTableTask(RELEASE, "20210722.9"), 0, true);
+		}
+
+		assertThat(ourHapiMigrationDao.findAll())
+				.filteredOn(t -> (RELEASE_VERSION_PREFIX + "20210722.9").equals(t.getVersion()))
+				.extracting(HapiMigrationEntity::getInstalledBy)
+				.containsExactly("V8_10_1");
 	}
 
 	@Test

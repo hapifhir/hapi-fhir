@@ -23,7 +23,6 @@ import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.jpa.migrate.DriverTypeEnum;
 import ca.uhn.fhir.jpa.migrate.entity.HapiMigrationEntity;
 import ca.uhn.fhir.rest.server.exceptions.InternalErrorException;
-import ca.uhn.fhir.util.VersionEnum;
 import org.apache.commons.lang3.Validate;
 import org.flywaydb.core.api.MigrationVersion;
 import org.slf4j.Logger;
@@ -92,7 +91,7 @@ public class HapiMigrationDao {
 		}
 		theEntity.setType("JDBC");
 		theEntity.setScript("HAPI FHIR");
-		theEntity.setInstalledBy(VersionEnum.latestVersion().name());
+		theEntity.setInstalledBy(HapiMigrationEntity.getInstalledByOfThisVersion());
 		theEntity.setInstalledOn(new Date());
 		String insertRecordStatement = myMigrationQueryBuilder.insertPreparedStatement();
 		int changedRecordCount = myJdbcTemplate.update(insertRecordStatement, theEntity.asPreparedStatementSetter());
