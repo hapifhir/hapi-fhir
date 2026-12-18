@@ -36,7 +36,9 @@ import ca.uhn.fhir.rest.server.exceptions.InternalErrorException;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.method.BaseResourceReturningMethodBinding;
 import ca.uhn.fhir.rest.server.servlet.ServletRestfulResponse;
+import ca.uhn.fhir.rest.server.util.SqlExceptionUtil;
 import ca.uhn.fhir.util.OperationOutcomeUtil;
+import jakarta.annotation.Nonnull;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -45,6 +47,8 @@ import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.hl7.fhir.instance.model.api.IBaseOperationOutcome;
 
 import java.io.IOException;
+import java.sql.SQLException;
+import java.sql.SQLTimeoutException;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
@@ -63,6 +67,7 @@ public class ExceptionHandlingInterceptor {
 			org.slf4j.LoggerFactory.getLogger(ExceptionHandlingInterceptor.class);
 	public static final Set<SummaryEnum> SUMMARY_MODE = Collections.singleton(SummaryEnum.FALSE);
 	private Class<?>[] myReturnStackTracesForExceptionTypes;
+	private boolean mySuppressSqlExceptionDetails = true;
 
 	@Hook(Pointcut.SERVER_HANDLE_EXCEPTION)
 	public boolean handleException(
@@ -182,7 +187,12 @@ public class ExceptionHandlingInterceptor {
 			try {
 				oo = OperationOutcomeUtil.newInstance(ctx);
 
-				if (theException instanceof InternalErrorException) {
+				if (isSqlExceptionDetailsSuppressed(theException)) {
+					String message =
+							SqlExceptionUtil.logAndCreateClientMessage("Failure during REST processing", theException);
+					OperationOutcomeUtil.addIssue(
+							ctx, oo, "error", message, null, SqlExceptionUtil.getIssueCode(theException));
+				} else if (theException instanceof InternalErrorException) {
 					ourLog.error("Failure during REST processing", theException);
 					populateDetails(ctx, theException, oo);
 				} else if (theException instanceof BaseServerResponseException) {
@@ -219,18 +229,39 @@ public class ExceptionHandlingInterceptor {
 	}
 
 	private void populateDetails(FhirContext theCtx, Throwable theException, IBaseOperationOutcome theOo) {
-		if (myReturnStackTracesForExceptionTypes != null) {
-			for (Class<?> next : myReturnStackTracesForExceptionTypes) {
-				if (next.isAssignableFrom(theException.getClass())) {
-					String detailsValue =
-							theException.getMessage() + "\n\n" + ExceptionUtils.getStackTrace(theException);
-					OperationOutcomeUtil.addIssue(theCtx, theOo, "error", detailsValue, null, PROCESSING);
-					return;
-				}
-			}
+		if (isStackTraceReturned(theException)) {
+			String detailsValue = theException.getMessage() + "\n\n" + ExceptionUtils.getStackTrace(theException);
+			OperationOutcomeUtil.addIssue(theCtx, theOo, "error", detailsValue, null, PROCESSING);
+			return;
 		}
 
 		OperationOutcomeUtil.addIssue(theCtx, theOo, "error", theException.getMessage(), null, PROCESSING);
+	}
+
+	private boolean isStackTraceReturned(Throwable theException) {
+		if (myReturnStackTracesForExceptionTypes != null) {
+			for (Class<?> next : myReturnStackTracesForExceptionTypes) {
+				if (next.isAssignableFrom(theException.getClass())) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private boolean isSqlExceptionDetailsSuppressed(Throwable theException) {
+		return mySuppressSqlExceptionDetails
+				&& isServerError(theException)
+				&& !isStackTraceReturned(theException)
+				&& SqlExceptionUtil.isCausedBySqlException(theException);
+	}
+
+	private static boolean isServerError(Throwable theException) {
+		if (theException instanceof BaseServerResponseException) {
+			return ((BaseServerResponseException) theException).getStatusCode() >= 500;
+		}
+		// preProcessOutgoingException() turns a DataFormatException into a 400 and everything else into a 500
+		return !(theException instanceof DataFormatException);
 	}
 
 	/**
@@ -243,6 +274,39 @@ public class ExceptionHandlingInterceptor {
 	 */
 	public ExceptionHandlingInterceptor setReturnStackTracesForExceptionTypes(Class<?>... theExceptionTypes) {
 		myReturnStackTracesForExceptionTypes = theExceptionTypes;
+		return this;
+	}
+
+	/**
+	 * Returns whether details of database errors are withheld from the client. Defaults to <code>true</code>.
+	 *
+	 * @see #setSuppressSqlExceptionDetails(boolean)
+	 * @since 9.2.0
+	 */
+	public boolean isSuppressSqlExceptionDetails() {
+		return mySuppressSqlExceptionDetails;
+	}
+
+	/**
+	 * The message of a server error caused by a {@link SQLException} usually contains the SQL statement and other
+	 * details about the database. If this setting is enabled (the default), the client receives a generic message
+	 * with a tracking ID and the HAPI error code of the exception instead, and the full exception is logged together
+	 * with that tracking ID (CWE-209). Query timeouts ({@link SQLTimeoutException} or SQL state <code>57014</code>)
+	 * are reported with the issue code <code>timeout</code>, an unavailable database with the issue code
+	 * <code>transient</code>, see {@link SqlExceptionUtil#getIssueCode(Throwable)}.
+	 * <p>
+	 * Client errors (4xx), exceptions that already carry an OperationOutcome, and exception types for which
+	 * {@link #setReturnStackTracesForExceptionTypes(Class[])} returns the stack trace are not affected.
+	 * </p>
+	 *
+	 * @param theSuppressSqlExceptionDetails Whether details of database errors are withheld from the client
+	 * @return Returns an instance of this interceptor, to allow for easy method chaining.
+	 * @see SqlExceptionUtil
+	 * @since 9.2.0
+	 */
+	@Nonnull
+	public ExceptionHandlingInterceptor setSuppressSqlExceptionDetails(boolean theSuppressSqlExceptionDetails) {
+		mySuppressSqlExceptionDetails = theSuppressSqlExceptionDetails;
 		return this;
 	}
 }
