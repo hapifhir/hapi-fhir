@@ -1234,7 +1234,7 @@ abstract class TestDefinitions implements ITestDataBuilder {
 		assertThat(getSelectSql(searchQueryIndex)).contains(" FROM HFJ_RESOURCE t1 ");
 		if (myIncludePartitionIdsInPks) {
 			assertThat(getSelectSql(searchQueryIndex)).contains(" INNER JOIN HFJ_RES_LINK t0 ON ((t1.PARTITION_ID = t0.TARGET_RES_PARTITION_ID) AND (t1.RES_ID = t0.TARGET_RESOURCE_ID)) ");
-			assertThat(getSelectSql(searchQueryIndex)).endsWith(" WHERE ((t0.TARGET_RES_PARTITION_ID IN ('1','2') ) AND (t0.SRC_PATH = 'List.entry.item') AND (t0.TARGET_RESOURCE_TYPE = 'Patient') AND ((t0.PARTITION_ID = '2') AND (t0.SRC_RESOURCE_ID = '" + listIdLong + "'))) fetch first '10000' rows only");
+			assertThat(getSelectSql(searchQueryIndex)).endsWith(" WHERE ((t0.SRC_PATH = 'List.entry.item') AND (t0.TARGET_RESOURCE_TYPE = 'Patient') AND ((t0.PARTITION_ID = '2') AND (t0.SRC_RESOURCE_ID = '" + listIdLong + "'))) fetch first '10000' rows only");
 		} else {
 			assertThat(getSelectSql(searchQueryIndex)).contains(" INNER JOIN HFJ_RES_LINK t0 ON (t1.RES_ID = t0.TARGET_RESOURCE_ID) ");
 			if (myIncludePartitionIdsInSql) {
