@@ -14,10 +14,10 @@ import org.apache.commons.lang3.Validate;
 import org.hl7.fhir.common.hapi.validation.validator.ProfileKnowledgeWorkerR5;
 import org.hl7.fhir.common.hapi.validation.validator.WorkerContextValidationSupportAdapter;
 import org.hl7.fhir.instance.model.api.IBaseResource;
-import org.hl7.fhir.r5.conformance.profile.ProfileKnowledgeProvider;
-import org.hl7.fhir.r5.conformance.profile.ProfileUtilities;
-import org.hl7.fhir.r5.context.IWorkerContext;
-import org.hl7.fhir.r5.model.StructureDefinition;
+import org.hl7.fhir.model.core.StructureDefinition;
+import org.hl7.fhir.services.conformance.profile.ProfileKnowledgeProvider;
+import org.hl7.fhir.services.conformance.profile.ProfileUtilities;
+import org.hl7.fhir.services.context.IWorkerContext;
 import org.hl7.fhir.utilities.validation.ValidationMessage;
 import org.slf4j.Logger;
 
@@ -111,8 +111,8 @@ public class SnapshotGeneratingValidationSupport implements IValidationSupport {
 				 * snapshot (if there is one) at the time we do this.
 				 */
 				IBaseResource inputClone = myCtx.newTerser().clone(theInput);
-				org.hl7.fhir.r5.model.StructureDefinition inputCanonical =
-						myVersionCanonicalizer.structureDefinitionToCanonical(inputClone);
+				StructureDefinition inputCanonical =
+						(StructureDefinition) myVersionCanonicalizer.resourceToValidatorModel(inputClone);
 
 				String baseDefinition = inputCanonical.getBaseDefinition();
 				if (isBlank(baseDefinition)) {
@@ -140,7 +140,7 @@ public class SnapshotGeneratingValidationSupport implements IValidationSupport {
 				ourLog.info(GENERATING_SNAPSHOT_LOG_MSG, inputCanonical.getUrl());
 				profileUtilities.generateSnapshot(base, inputCanonical, theUrl, theWebUrl, theProfileName);
 
-				return myVersionCanonicalizer.structureDefinitionFromCanonical(inputCanonical);
+				return myVersionCanonicalizer.resourceFromValidatorModel(inputCanonical);
 
 			} catch (BaseServerResponseException e) {
 				throw e;
