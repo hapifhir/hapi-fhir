@@ -514,6 +514,13 @@ public class Search implements ICachedSearchDetails, Serializable {
 		mySearchQueryStringHash = null;
 	}
 
+	/**
+	 * @return {@code false} if {@link #setCannotBeReused()} was called, so other searches must not reuse these results
+	 */
+	public boolean isReusable() {
+		return mySearchQueryStringHash != null;
+	}
+
 	public Integer getOffset() {
 		return myOffset;
 	}
