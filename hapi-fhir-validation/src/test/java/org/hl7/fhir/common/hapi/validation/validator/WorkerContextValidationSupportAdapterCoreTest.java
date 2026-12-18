@@ -16,6 +16,7 @@ import org.hl7.fhir.convertors.factory.VersionConvertorFactory_10_50;
 import org.hl7.fhir.convertors.factory.VersionConvertorFactory_14_50;
 import org.hl7.fhir.convertors.factory.VersionConvertorFactory_30_50;
 import org.hl7.fhir.convertors.factory.VersionConvertorFactory_40_50;
+import org.hl7.fhir.convertors.factory.VersionConvertorFactory_50_N;
 import org.hl7.fhir.exceptions.DefinitionException;
 import org.hl7.fhir.exceptions.FHIRException;
 import org.hl7.fhir.exceptions.FHIRFormatError;
@@ -24,7 +25,7 @@ import org.hl7.fhir.r5.formats.JsonParser;
 import org.hl7.fhir.r5.formats.XmlParser;
 import org.hl7.fhir.r5.model.CodeSystem;
 import org.hl7.fhir.r5.model.Constants;
-import org.hl7.fhir.r5.model.Parameters;
+import org.hl7.fhir.model.core.Parameters;
 import org.hl7.fhir.r5.model.Resource;
 import org.hl7.fhir.r5.model.ValueSet;
 import org.hl7.fhir.r5.test.utils.TestingUtilities;
@@ -193,7 +194,7 @@ public class WorkerContextValidationSupportAdapterCoreTest {
 				ourLog.info("Can't load setup resource: " + s);
 			}
 		}
-		Resource req = loadResource(setup.getTest().asString("request"));
+		org.hl7.fhir.model.core.Resource req = VersionConvertorFactory_50_N.convertResource(loadResource(setup.getTest().asString("request")));
 		String fn = setup.getTest().has("response:tx.fhir.org") ? setup.getTest().asString("response:tx.fhir.org") : setup.getTest().asString("response");
 		String resp = TestingUtilities.loadTestResource("tx", fn);
 		String fp = Utilities.path("[tmp]", "tx", fn);

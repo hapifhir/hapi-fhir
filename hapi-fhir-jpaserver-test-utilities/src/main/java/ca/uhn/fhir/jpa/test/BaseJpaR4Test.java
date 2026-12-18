@@ -195,15 +195,15 @@ import org.hl7.fhir.r4.model.Substance;
 import org.hl7.fhir.r4.model.Task;
 import org.hl7.fhir.r4.model.UriType;
 import org.hl7.fhir.r4.model.ValueSet;
-import org.hl7.fhir.r5.elementmodel.Element;
-import org.hl7.fhir.r5.model.ElementDefinition;
-import org.hl7.fhir.r5.utils.validation.IMessagingServices;
-import org.hl7.fhir.r5.utils.validation.IResourceValidator;
-import org.hl7.fhir.r5.utils.validation.IValidationPolicyAdvisor;
-import org.hl7.fhir.r5.utils.validation.constants.BestPracticeWarningLevel;
-import org.hl7.fhir.r5.utils.validation.constants.BindingKind;
-import org.hl7.fhir.r5.utils.validation.constants.ContainedReferenceValidationPolicy;
-import org.hl7.fhir.r5.utils.validation.constants.ReferenceValidationPolicy;
+import org.hl7.fhir.services.elementmodel.Element;
+import org.hl7.fhir.model.core.ElementDefinition;
+import org.hl7.fhir.services.validation.IMessagingServices;
+import org.hl7.fhir.services.validation.IResourceValidator;
+import org.hl7.fhir.services.validation.IValidationPolicyAdvisor;
+import org.hl7.fhir.services.validation.constants.BestPracticeWarningLevel;
+import org.hl7.fhir.services.validation.constants.BindingKind;
+import org.hl7.fhir.services.validation.constants.ContainedReferenceValidationPolicy;
+import org.hl7.fhir.services.validation.constants.ReferenceValidationPolicy;
 import org.hl7.fhir.utilities.validation.ValidationMessage;
 import org.hl7.fhir.validation.instance.advisor.BasePolicyAdvisorForFullValidation;
 import org.junit.jupiter.api.AfterEach;
@@ -1057,13 +1057,13 @@ public abstract class BaseJpaR4Test extends BaseJpaTest implements ITestDataBuil
 	public class ValidationPolicyAdvisor implements IValidationPolicyAdvisor {
 		@Override
 		public EnumSet<ResourceValidationAction> policyForResource(IResourceValidator validator, Object appContext,
-																   org.hl7.fhir.r5.model.StructureDefinition type, String path) {
+																   org.hl7.fhir.model.core.StructureDefinition type, String path) {
 			return EnumSet.allOf(ResourceValidationAction.class);
 		}
 
 		@Override
 		public EnumSet<ElementValidationAction> policyForElement(IResourceValidator validator, Object appContext,
-																 org.hl7.fhir.r5.model.StructureDefinition structure, ElementDefinition element, String path) {
+																 org.hl7.fhir.model.core.StructureDefinition structure, ElementDefinition element, String path) {
 			return EnumSet.allOf(ElementValidationAction.class);
 		}
 		@Override
@@ -1071,10 +1071,10 @@ public abstract class BaseJpaR4Test extends BaseJpaTest implements ITestDataBuil
 																		   Object appContext,
 																		   String stackPath,
 																		   ElementDefinition definition,
-																		   org.hl7.fhir.r5.model.StructureDefinition structure,
+																		   org.hl7.fhir.model.core.StructureDefinition structure,
 																		   BindingKind kind,
 																		   AdditionalBindingPurpose purpose,
-																		   org.hl7.fhir.r5.model.ValueSet valueSet,
+																		   org.hl7.fhir.model.core.ValueSet valueSet,
 																		   List<String> systems) {
 			return EnumSet.allOf(CodedContentValidationAction.class);
 		}
@@ -1085,7 +1085,7 @@ public abstract class BaseJpaR4Test extends BaseJpaTest implements ITestDataBuil
 		}
 
 		@Override
-		public List<org.hl7.fhir.r5.model.StructureDefinition> getImpliedProfilesForResource(IResourceValidator validator, Object appContext, String stackPath, ElementDefinition definition, org.hl7.fhir.r5.model.StructureDefinition structure, Element resource, boolean valid, IMessagingServices msgServices, List<ValidationMessage> messages) {
+		public List<org.hl7.fhir.model.core.StructureDefinition> getImpliedProfilesForResource(IResourceValidator validator, Object appContext, String stackPath, ElementDefinition definition, org.hl7.fhir.model.core.StructureDefinition structure, Element resource, boolean valid, IMessagingServices msgServices, List<ValidationMessage> messages) {
 			return List.of();
 		}
 
@@ -1097,7 +1097,7 @@ public abstract class BaseJpaR4Test extends BaseJpaTest implements ITestDataBuil
 		@Override
 		public ContainedReferenceValidationPolicy policyForContained(IResourceValidator validator,
 																	 Object appContext,
-																	 org.hl7.fhir.r5.model.StructureDefinition structure,
+																	 org.hl7.fhir.model.core.StructureDefinition structure,
 																	 ElementDefinition element,
 																	 String containerType,
 																	 String containerId,

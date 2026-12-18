@@ -59,11 +59,6 @@
 			<optional>true</optional>
 		</dependency>
 		<dependency>
-			<groupId>org.ogce</groupId>
-			<artifactId>xpp3</artifactId>
-			<optional>true</optional>
-		</dependency>
-		<dependency>
 			<groupId>com.google.guava</groupId>
 			<artifactId>guava</artifactId>
 			<optional>true</optional>
@@ -128,7 +123,7 @@
 		</dependency>
 		<dependency>
 			<groupId>org.apache.poi</groupId>
-			<artifactId>poi-ooxml-schemas</artifactId>
+			<artifactId>poi-ooxml-full</artifactId>
 			<optional>true</optional>
 		</dependency>
 
@@ -235,6 +230,11 @@
 							<artifactId>org.eclipse.jgit</artifactId>
 							<version>${jgit_version}</version>
 						</dependency>
+						<dependency>
+							<groupId>org.codelibs</groupId>
+							<artifactId>xpp3</artifactId>
+							<version>${xpp3_javadoc_version}</version>
+						</dependency>
 					</additionalDependencies>
 				</configuration>
 			</plugin>
@@ -299,6 +299,11 @@
 							<groupId>org.eclipse.jgit</groupId>
 							<artifactId>org.eclipse.jgit</artifactId>
 							<version>${jgit_version}</version>
+						</dependency>
+						<dependency>
+							<groupId>org.codelibs</groupId>
+							<artifactId>xpp3</artifactId>
+							<version>${xpp3_javadoc_version}</version>
 						</dependency>
 					</additionalDependencies>
 				</configuration>
