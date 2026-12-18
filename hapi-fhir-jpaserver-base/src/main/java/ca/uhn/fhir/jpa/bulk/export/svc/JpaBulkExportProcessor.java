@@ -35,9 +35,11 @@ import ca.uhn.fhir.jpa.dao.IResultIterator;
 import ca.uhn.fhir.jpa.dao.ISearchBuilder;
 import ca.uhn.fhir.jpa.dao.SearchBuilderFactory;
 import ca.uhn.fhir.jpa.dao.tx.IHapiTransactionService;
+import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.model.search.SearchBuilderLoadIncludesParameters;
 import ca.uhn.fhir.jpa.model.search.SearchRuntimeDetails;
+import ca.uhn.fhir.jpa.partition.IRequestPartitionHelperSvc;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import ca.uhn.fhir.jpa.util.QueryChunker;
 import ca.uhn.fhir.mdm.svc.MdmExpandersHolder;
@@ -96,6 +98,8 @@ public class JpaBulkExportProcessor implements IBulkExportProcessor<JpaPid> {
 	private IHapiTransactionService myHapiTransactionService;
 	private ISearchParamRegistry mySearchParamRegistry;
 	private MdmExpandersHolder myMdmExpandersHolder;
+	private PartitionSettings myPartitionSettings;
+	private IRequestPartitionHelperSvc myRequestPartitionHelperSvc;
 
 	@Autowired
 	public JpaBulkExportProcessor(
@@ -108,7 +112,9 @@ public class JpaBulkExportProcessor implements IBulkExportProcessor<JpaPid> {
 			EntityManager theEntityManager,
 			IHapiTransactionService theHapiTransactionService,
 			ISearchParamRegistry theSearchParamRegistry,
-			MdmExpandersHolder theMdmExpandersHolder) {
+			MdmExpandersHolder theMdmExpandersHolder,
+			PartitionSettings thePartitionSettings,
+			IRequestPartitionHelperSvc theRequestPartitionHelperSvc) {
 		myContext = theContext;
 		myBulkExportHelperSvc = theBulkExportHelperSvc;
 		myStorageSettings = theStorageSettings;
@@ -119,6 +125,8 @@ public class JpaBulkExportProcessor implements IBulkExportProcessor<JpaPid> {
 		myHapiTransactionService = theHapiTransactionService;
 		mySearchParamRegistry = theSearchParamRegistry;
 		myMdmExpandersHolder = theMdmExpandersHolder;
+		myPartitionSettings = thePartitionSettings;
+		myRequestPartitionHelperSvc = theRequestPartitionHelperSvc;
 	}
 
 	@Override
@@ -622,14 +630,15 @@ public class JpaBulkExportProcessor implements IBulkExportProcessor<JpaPid> {
 
 			// Now, further filter the query with patient references defined by the chunk of IDs we have.
 			// filter by PatientIds
+			RequestPartitionId partitionId = theParams.getPartitionIdOrAllPartitions();
 			if (PATIENT_BULK_EXPORT_FORWARD_REFERENCE_RESOURCE_TYPES.contains(theParams.getResourceType())) {
 				filterSearchByHasParam(patientIds, expandedSpMap, theParams);
+				partitionId = calculatePartitionForForwardReferenceTargets(theParams, partitionId);
 			} else {
 				filterSearchByResourceIds(patientIds, expandedSpMap, theParams);
 			}
 
 			// Execute query and all found pids to our local iterator.
-			RequestPartitionId partitionId = theParams.getPartitionIdOrAllPartitions();
 			try (IResultIterator<JpaPid> resultIterator = searchBuilder.createQuery(
 					expandedSpMap,
 					new SearchRuntimeDetails(theParams.getInstanceId()),
@@ -668,6 +677,28 @@ public class JpaBulkExportProcessor implements IBulkExportProcessor<JpaPid> {
 					.filter(id -> !id.getResourceType().equals("Patient"))
 					.collect(Collectors.toSet()));
 		}
+	}
+
+	/**
+	 * Calculates the partitions to search for the resources the exported Patients reference, e.g. their
+	 * managing Organization. When cross-partition references are allowed, those resources are not necessarily
+	 * in the partition of the Patients, so the partitions the partition interceptor assigns to their type are
+	 * searched too.
+	 *
+	 * @param theParams The export parameters; their resource type is the referenced type
+	 * @param thePatientPartitionId The partition of the exported Patients
+	 * @return The partitions to search for the referenced resources
+	 */
+	private RequestPartitionId calculatePartitionForForwardReferenceTargets(
+			ExportPIDIteratorParameters theParams, RequestPartitionId thePatientPartitionId) {
+		if (!myPartitionSettings.isAllowUnqualifiedCrossPartitionReference()
+				|| thePatientPartitionId.isAllPartitions()) {
+			return thePatientPartitionId;
+		}
+		RequestPartitionId targetPartitionId =
+				myRequestPartitionHelperSvc.determineReadPartitionForRequestForSearchType(
+						theParams.getRequestDetails(), theParams.getResourceType());
+		return thePatientPartitionId.mergeIds(targetPartitionId);
 	}
 
 	private RuntimeSearchParam getActivePatientSearchParamForCurrentResourceType(String theResourceType) {
