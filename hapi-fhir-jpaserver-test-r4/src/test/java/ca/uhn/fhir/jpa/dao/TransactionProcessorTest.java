@@ -63,6 +63,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Answers;
 import org.mockito.ArgumentCaptor;
@@ -87,6 +88,7 @@ import java.util.List;
 
 import static ca.uhn.fhir.jpa.test.BaseJpaTest.newSrd;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
@@ -221,6 +223,37 @@ public class TransactionProcessorTest {
 			fail();
 		} catch (InvalidRequestException e) {
 			assertEquals(Msg.code(544) + "Resource MedicationKnowledge is not supported on this server. Supported resource types: [Patient, Practitioner]", e.getMessage());
+		}
+	}
+
+	@ParameterizedTest
+	@EnumSource(value = Bundle.HTTPVerb.class, names = {"POST", "PUT", "DELETE", "PATCH"})
+	void testTransactionWithRegisteredButUnsupportedResourceType(Bundle.HTTPVerb theVerb) {
+		DaoRegistry daoRegistry = new DaoRegistry(myFhirContext);
+		daoRegistry.register(myPractitionerDao);
+		daoRegistry.register(myPatientDao);
+		daoRegistry.register(mySystemDao);
+		daoRegistry.setSupportedResourceTypes("Practitioner");
+
+		Patient patient = new Patient();
+		patient.setId("Patient/123");
+		BundleBuilder bundleBuilder = new BundleBuilder(myFhirContext);
+		switch (theVerb) {
+			case POST -> bundleBuilder.addTransactionCreateEntry(patient);
+			case PUT -> bundleBuilder.addTransactionUpdateEntry(patient);
+			case DELETE -> bundleBuilder.addTransactionDeleteEntry("Patient", "123");
+			case PATCH -> bundleBuilder.addTransactionFhirPatchEntry(new IdType("Patient/123"), new Parameters());
+			default -> throw new IllegalArgumentException("Unexpected verb: " + theVerb);
+		}
+		Bundle input = bundleBuilder.getBundleTyped();
+
+		myTransactionProcessor.setDaoRegistry(daoRegistry);
+		try {
+			assertThatThrownBy(() -> myTransactionProcessor.transaction(null, input, false))
+				.isInstanceOf(InvalidRequestException.class)
+				.hasMessage(Msg.code(544) + "Resource Patient is not supported on this server. Supported resource types: [Practitioner]");
+		} finally {
+			myTransactionProcessor.setDaoRegistry(myDaoRegistry);
 		}
 	}
 
