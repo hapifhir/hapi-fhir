@@ -8,6 +8,7 @@ import ca.uhn.fhir.context.support.IValidationSupport;
 import ca.uhn.fhir.context.support.ValidateCodeRequest;
 import ca.uhn.fhir.context.support.ValidationSupportContext;
 import ca.uhn.fhir.i18n.Msg;
+import ca.uhn.fhir.model.api.annotation.ResourceDef;
 import ca.uhn.fhir.rest.server.exceptions.BaseServerResponseException;
 import ca.uhn.fhir.rest.server.exceptions.InternalErrorException;
 import ca.uhn.fhir.util.Logs;
@@ -300,7 +301,7 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 			 * store that list instead. If the canonicalization fails with an
 			 * unexpected exception, we wipe the stored list. This is probably an
 			 * unrecoverable failure since this method will probably always
-			 * fail if it fails once. But at least this way we're likley to
+			 * fail if it fails once. But at least this way we're likely to
 			 * generate useful error messages for the user.
 			 */
 			retVal = allStructureDefinitions.stream()
@@ -1043,19 +1044,20 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 		}
 		if (theClass.equals(ConceptMap.class)) {
 			// Used by the validator to check translations between the codings of a CodeableConcept
-			return (List<T>) allConformanceResourcesOfType(getResourceType(theClass));
+			return (List<T>) allConceptMaps();
 		}
 		throw new UnsupportedOperationException(Msg.code(650) + "Unable to fetch resources of type: " + theClass);
 	}
 
-	private List<Resource> allConformanceResourcesOfType(String theResourceType) {
+	private List<ConceptMap> allConceptMaps() {
 		List<IBaseResource> allConformanceResources = myValidationSupport.fetchAllConformanceResources();
 		if (allConformanceResources == null) {
 			return List.of();
 		}
+		String conceptMapType = getResourceType(ConceptMap.class);
 		return allConformanceResources.stream()
-				.filter(t -> theResourceType.equals(myFhirContext.getResourceType(t)))
-				.map(t -> convertToCanonicalVersionAndGenerateSnapshot(t, false))
+				.filter(t -> conceptMapType.equals(myFhirContext.getResourceType(t)))
+				.map(t -> (ConceptMap) myVersionCanonicalizer.resourceToValidatorModel(t))
 				.collect(Collectors.toList());
 	}
 
@@ -1199,8 +1201,12 @@ public class WorkerContextValidationSupportAdapter extends I18nBase implements I
 		return retVal;
 	}
 
-	private static <T extends Resource> String getResourceType(Class<T> theClass) {
-		// org.hl7.fhir.model.core resource classes are named after their resource type
+	static <T extends Resource> String getResourceType(Class<T> theClass) {
+		// Class names don't always match the resource type (ListResource is "List"), so prefer @ResourceDef
+		ResourceDef resourceDef = theClass.getAnnotation(ResourceDef.class);
+		if (resourceDef != null) {
+			return resourceDef.name();
+		}
 		return theClass.getSimpleName();
 	}
 

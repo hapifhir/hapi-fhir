@@ -15,6 +15,7 @@ import org.hl7.fhir.r4.model.CodeSystem;
 import org.hl7.fhir.r4.model.Enumerations;
 import org.hl7.fhir.r4.model.StructureDefinition;
 import org.hl7.fhir.model.core.Coding;
+import org.hl7.fhir.model.core.ListResource;
 import org.hl7.fhir.model.core.OperationOutcome;
 import org.hl7.fhir.model.core.PackageInformation;
 import org.hl7.fhir.model.core.Resource;
@@ -87,6 +88,17 @@ public class WorkerContextValidationSupportAdapterTest extends BaseValidationTes
 
 		// verify
 		assertThat(conceptMaps).isEmpty();
+	}
+
+	@Test
+	void getResourceType_listResource_returnsList() {
+		assertThat(WorkerContextValidationSupportAdapter.getResourceType(ListResource.class)).isEqualTo("List");
+	}
+
+	@Test
+	void getResourceType_conceptMap_returnsConceptMap() {
+		assertThat(WorkerContextValidationSupportAdapter.getResourceType(org.hl7.fhir.model.core.ConceptMap.class))
+				.isEqualTo("ConceptMap");
 	}
 
 	public void setupValidationForBinary() {
