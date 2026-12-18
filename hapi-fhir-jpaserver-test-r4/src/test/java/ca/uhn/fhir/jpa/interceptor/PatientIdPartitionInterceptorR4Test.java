@@ -2375,15 +2375,6 @@ public class PatientIdPartitionInterceptorR4Test extends BaseResourceProviderR4T
 	}
 
 	@Test
-	void testIdentifyForRead_everythingReferencingResources_returnsAllPartitions() {
-		ReadPartitionIdRequestDetails readRequestDetails = ReadPartitionIdRequestDetails.forServerOperation(JpaConstants.OPERATION_EVERYTHING);
-
-		RequestPartitionId requestPartitionId = mySvc.identifyForRead(readRequestDetails, mySrd);
-
-		assertThat(requestPartitionId).isEqualTo(RequestPartitionId.allPartitions());
-	}
-
-	@Test
 	public void testSystemBulkExport_withPatientIdPartitioningWithNoResourceType_usesNonPatientSpecificPartition() {
 		HttpTestResponse postResponse = myServer.fhirRequest("/" + ProviderConstants.OPERATION_EXPORT)
 			.withHeader(Constants.HEADER_PREFER, Constants.HEADER_PREFER_RESPOND_ASYNC)

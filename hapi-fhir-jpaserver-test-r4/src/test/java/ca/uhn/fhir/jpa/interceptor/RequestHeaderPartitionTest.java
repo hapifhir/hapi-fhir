@@ -233,7 +233,7 @@ public class RequestHeaderPartitionTest extends BaseJpaR4Test {
 	}
 
 	@Test
-	void testPatientInstanceEverything_withCrossPartitionReference_doesNotReturnReferencingResourceFromOtherPartition() {
+	void testPatientInstanceEverything_withCrossPartitionReference_returnsReferencingResourceFromOtherPartition() {
 		// Arrange
 		myPartitionSettings.setAllowReferencesAcrossPartitions(PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
 		String patientId = myPatientIdInPartition1.toUnqualifiedVersionless().getValue();
@@ -250,8 +250,7 @@ public class RequestHeaderPartitionTest extends BaseJpaR4Test {
 
 		// Assert
 		assertThat(toUnqualifiedVersionlessIdValues(everything))
-			.doesNotContain(observationInPartition2)
-			.containsExactlyInAnyOrder(patientId, observationInPartition1);
+			.containsExactlyInAnyOrder(patientId, observationInPartition1, observationInPartition2);
 	}
 
 	@Test

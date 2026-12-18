@@ -1,7 +1,0 @@
----
-type: security
-issue: 9035
-title: "Previously, with cross-partition references allowed, the instance-level `Patient/$everything` and
-  `Encounter/$everything` operations returned resources from other partitions that reference the Patient or Encounter.
-  They now only return those stored in the request partition, or in a partition the partition interceptor returns
-  for a server-level `$everything` read. With Patient ID partitioning, that is every partition."

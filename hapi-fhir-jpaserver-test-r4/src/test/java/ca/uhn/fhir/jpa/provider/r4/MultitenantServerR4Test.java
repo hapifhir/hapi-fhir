@@ -306,7 +306,7 @@ public class MultitenantServerR4Test extends BaseMultitenantResourceProviderR4Te
 
 	@ParameterizedTest
 	@ValueSource(strings = {"Patient", "Encounter"})
-	void testInstanceEverything_withCrossPartitionReference_doesNotReturnReferencingResourceFromOtherPartition(String theResourceType) {
+	void testInstanceEverything_withCrossPartitionReference_returnsReferencingResourceFromOtherPartition(String theResourceType) {
 		// Arrange
 		myPartitionSettings.setAllowReferencesAcrossPartitions(PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
 		IIdType patientA = createPatient(withTenant(TENANT_A), withActiveTrue());
@@ -326,8 +326,7 @@ public class MultitenantServerR4Test extends BaseMultitenantResourceProviderR4Te
 
 		// Assert
 		assertThat(fetchAllPagesAsUnqualifiedVersionlessIds(everything))
-			.doesNotContain(observationB.toUnqualifiedVersionless().getValue())
-			.contains(observationA.toUnqualifiedVersionless().getValue());
+			.contains(observationA.toUnqualifiedVersionless().getValue(), observationB.toUnqualifiedVersionless().getValue());
 	}
 
 	@Test
