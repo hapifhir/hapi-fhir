@@ -49,6 +49,7 @@ jobs:
     if: ${{ !cancelled() }}
     outputs:
       modules_list: ${{ steps.format-modules.outputs.modules_list }}
+      modules_matrix: ${{ steps.format-modules.outputs.modules_matrix }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -63,6 +64,8 @@ jobs:
         id: format-modules
         run: |
           echo "modules_list=$(jq -R -s -c 'split(",") | map(gsub("[\\n]"; ""))' <<< '${{ steps.generate_list.outputs.modules_list }}')" >> $GITHUB_OUTPUT
+          # Each test job is named after the module's folder without the "hapi-fhir-" prefix, to keep the PR check names short.
+          echo "modules_matrix=$(jq -R -s -c 'split(",") | map(gsub("[\\n]"; "")) | map({path: ., name: (split("/") | last | sub("^hapi-fhir-"; ""))})' <<< '${{ steps.generate_list.outputs.modules_list }}')" >> "$GITHUB_OUTPUT"
 
       - name: Print formatted modules as JSON
         run: |
@@ -70,6 +73,7 @@ jobs:
           echo "${{ steps.format-modules.outputs.modules_list }}"
 
   test-module:
+    name: 'test: ${{ matrix.module.name }}'
     runs-on: ubuntu-latest
     needs:
       - build-cache
@@ -77,7 +81,7 @@ jobs:
 
     strategy:
       matrix:
-        module: ${{ fromJSON(needs.generate-module-list.outputs.modules_list) }}
+        module: ${{ fromJSON(needs.generate-module-list.outputs.modules_matrix) }}
       max-parallel: 256
       fail-fast: false
 
@@ -90,7 +94,7 @@ jobs:
         with:
           java-version: '21'
           maven-cache-folder: $HOME/.m2/repository
-          module-name: ${{ matrix.module }}
+          module-name: ${{ matrix.module.path }}
 
   assemble-test-reports:
     runs-on: ubuntu-latest
