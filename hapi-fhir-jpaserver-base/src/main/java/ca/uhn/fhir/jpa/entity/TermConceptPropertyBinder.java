@@ -19,6 +19,7 @@
  */
 package ca.uhn.fhir.jpa.entity;
 
+import jakarta.annotation.Nonnull;
 import org.hibernate.search.engine.backend.document.DocumentElement;
 import org.hibernate.search.engine.backend.document.model.dsl.IndexSchemaElement;
 import org.hibernate.search.engine.backend.types.dsl.IndexFieldTypeFactory;
@@ -41,6 +42,21 @@ public class TermConceptPropertyBinder implements PropertyBinder {
 	public static final String CONCEPT_PROPERTY_PREFIX_NAME = "P:";
 
 	private static final Logger ourLog = LoggerFactory.getLogger(TermConceptPropertyBinder.class);
+
+	/**
+	 * Returns the name of the index field that holds the values of a concept property, for writing and querying it.
+	 * The name is {@link #CONCEPT_PROPERTY_PREFIX_NAME} followed by the code, with each tab doubled and each dot
+	 * written as a tab followed by {@code _}, since Hibernate Search reads a dot in a field name as a path separator.
+	 * Two different codes never get the same name.
+	 *
+	 * @param thePropertyCode the concept property code, as it appears in the CodeSystem
+	 * @return the index field name
+	 */
+	@Nonnull
+	public static String toIndexFieldName(@Nonnull String thePropertyCode) {
+		return CONCEPT_PROPERTY_PREFIX_NAME
+				+ thePropertyCode.replace("\t", "\t\t").replace(".", "\t_");
+	}
 
 	@Override
 	public void bind(PropertyBindingContext thePropertyBindingContext) {
@@ -73,12 +89,13 @@ public class TermConceptPropertyBinder implements PropertyBinder {
 
 			if (properties != null) {
 				for (TermConceptProperty next : properties) {
-					theDocument.addValue(CONCEPT_PROPERTY_PREFIX_NAME + next.getKey(), next.getValue());
+					String fieldName = toIndexFieldName(next.getKey());
+					theDocument.addValue(fieldName, next.getValue());
 					ourLog.trace(
 							"Adding Prop: {}{} -- {}", CONCEPT_PROPERTY_PREFIX_NAME, next.getKey(), next.getValue());
 					if (next.getType() == org.hl7.fhir.common.hapi.validation.util.TermConceptPropertyTypeEnum.CODING
 							&& isNotBlank(next.getDisplay())) {
-						theDocument.addValue(CONCEPT_PROPERTY_PREFIX_NAME + next.getKey(), next.getDisplay());
+						theDocument.addValue(fieldName, next.getDisplay());
 						ourLog.trace(
 								"Adding multivalue Prop: {}{} -- {}",
 								CONCEPT_PROPERTY_PREFIX_NAME,
