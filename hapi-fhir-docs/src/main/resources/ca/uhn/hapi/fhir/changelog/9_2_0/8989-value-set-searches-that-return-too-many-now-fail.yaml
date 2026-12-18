@@ -4,4 +4,7 @@ issue: 8989
 title: "Previously, `:in` and `:not-in` searches over a ValueSet with more codes than the maximum expansion size
   searched with only some of its codes: `:in` could miss matching resources, and `:not-in` could return resources
   whose code is in the ValueSet. These searches now fail with HTTP 501, including those added by
-  [`SearchNarrowingInterceptor`](/hapi-fhir/docs/security/search_narrowing_interceptor.html)."
+  [`SearchNarrowingInterceptor`](/hapi-fhir/docs/security/search_narrowing_interceptor.html). With
+  `setValidationSupport(...)` set, the interceptor no longer adds such a search when a ValueSet has more codes than its
+  threshold only before excludes are applied: it leaves the rule to `SearchNarrowingConsentService`, as it does for
+  other large ValueSets."

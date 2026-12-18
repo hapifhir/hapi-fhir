@@ -83,8 +83,10 @@ public class ValueSetExpansionOptions {
 
 	/**
 	 * Should the expansion fail, instead of returning only some of the codes, if it includes more codes than
-	 * {@link #getCount()}? Codes are counted before any excludes are applied. An {@link IValidationSupport} that
-	 * ignores the count and always returns every code can ignore this setting too.
+	 * {@link #getCount()}? Codes are counted before any excludes are applied. To fail, an {@link IValidationSupport}
+	 * throws {@code ca.uhn.fhir.jpa.term.ex.ExpansionTooCostlyException}: the JPA server's {@code :in} and
+	 * {@code :not-in} searches handle only that exception. An {@link IValidationSupport} that ignores the count and
+	 * always returns every code can ignore this setting too.
 	 * <p>
 	 * Default is <code>false</code>
 	 * </p>

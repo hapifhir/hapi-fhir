@@ -2,6 +2,8 @@ package ca.uhn.fhir.rest.server.interceptor.auth;
 
 import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.context.support.IValidationSupport;
+import ca.uhn.fhir.context.support.ValueSetExpansionOptions;
+import ca.uhn.fhir.jpa.term.ex.ExpansionTooCostlyException;
 import ca.uhn.fhir.model.api.IQueryParameterOr;
 import ca.uhn.fhir.model.api.IQueryParameterType;
 import ca.uhn.fhir.rest.annotation.ConditionalUrlParam;
@@ -222,6 +224,56 @@ public class SearchNarrowingInterceptorTest {
 		assertNull(ourLastPerformerParam);
 		assertNull(ourLastPatientParam);
 		assertNull(ourLastIdParam);
+	}
+
+	/**
+	 * Codes past the threshold are dropped before the excludes are applied, so the codes left can be fewer than the
+	 * threshold although the ValueSet is large. Its rule must be enforced on each resource then too.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void testNarrowCode_excludesBringALargeValueSetUnderTheThreshold_addsNoCodeParameter() {
+		// Setup
+		myInterceptor.setPostFilterLargeValueSetThreshold(50);
+		myInterceptor.setValidationSupport(myValidationSupport);
+		when(myValidationSupport.getFhirContext()).thenReturn(ourCtx);
+		when(myValidationSupport.expandValueSet(any(), any(), eq("http://large-vs-with-excludes"))).thenAnswer(t -> {
+			if (t.getArgument(1, ValueSetExpansionOptions.class).isFailIfMoreCodesThanCount()) {
+				throw new ExpansionTooCostlyException("more than 50 codes");
+			}
+			return createValueSetWithCodeCount(40);
+		});
+		ourNextAuthorizedList =
+				new AuthorizedList().addCodeInValueSet("Observation", "code", "http://large-vs-with-excludes");
+
+		// Test
+		myClient.search().forResource("Observation").execute();
+
+		// Verify
+		assertThat(ourLastHitMethod).isEqualTo("Observation.search");
+		assertThat(ourLastCodeParam).isNull();
+	}
+
+	/**
+	 * An expansion fails even when asked to cut off at the threshold if the threshold is above the server's maximum
+	 * expansion size.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void testNarrowCode_everyExpansionOfALargeValueSetFails_addsNoCodeParameter() {
+		// Setup
+		myInterceptor.setPostFilterLargeValueSetThreshold(50);
+		myInterceptor.setValidationSupport(myValidationSupport);
+		when(myValidationSupport.expandValueSet(any(), any(), eq("http://large-vs")))
+				.thenThrow(new ExpansionTooCostlyException("too many codes"));
+		ourNextAuthorizedList = new AuthorizedList().addCodeInValueSet("Observation", "code", "http://large-vs");
+
+		// Test
+		myClient.search().forResource("Observation").execute();
+
+		// Verify
+		assertThat(ourLastHitMethod).isEqualTo("Observation.search");
+		assertThat(ourLastCodeParam).isNull();
 	}
 
 	@Test

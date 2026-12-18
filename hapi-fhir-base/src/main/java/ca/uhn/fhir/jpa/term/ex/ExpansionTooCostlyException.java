@@ -1,6 +1,6 @@
 /*-
  * #%L
- * HAPI FHIR JPA Server
+ * HAPI FHIR - Core Library
  * %%
  * Copyright (C) 2014 - 2026 Smile CDR, Inc.
  * %%
@@ -21,6 +21,12 @@ package ca.uhn.fhir.jpa.term.ex;
 
 import ca.uhn.fhir.rest.server.exceptions.InternalErrorException;
 
+/**
+ * Thrown when a ValueSet expansion is aborted because it produces more codes than allowed, for example more than
+ * {@link ca.uhn.fhir.context.support.ValueSetExpansionOptions#getCount()} when
+ * {@link ca.uhn.fhir.context.support.ValueSetExpansionOptions#setFailIfMoreCodesThanCount(boolean)} is enabled.
+ * Results in an <b>HTTP 500 Internal Server Error</b> response if it is not handled.
+ */
 public class ExpansionTooCostlyException extends InternalErrorException {
 
 	public ExpansionTooCostlyException(String theMessage) {
