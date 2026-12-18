@@ -84,8 +84,7 @@ public class WorkChunkHeartbeatService {
 		definition.setGroup(WORKCHUNK_HEARTBEAT_GROUP);
 		definition.addJobData(CHUNK_ID, theChunkId);
 
-		myScheduleSvc.scheduleLocalJob(myHeartbeatInterval.toMillis(), definition);
-		TriggerKey key = definition.toTriggerKey();
+		TriggerKey key = myScheduleSvc.scheduleLocalJob(myHeartbeatInterval.toMillis(), definition);
 		return () -> myScheduleSvc.unscheduleLocalJobs(key);
 	}
 

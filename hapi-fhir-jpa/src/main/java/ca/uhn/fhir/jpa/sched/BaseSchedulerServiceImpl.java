@@ -236,33 +236,37 @@ public abstract class BaseSchedulerServiceImpl implements ISchedulerService {
 	}
 
 	@Override
-	public void scheduleLocalJob(long theIntervalMillis, ScheduledJobDefinition theJobDefinition) {
-		scheduleJob(LOCAL_SCHEDULER, myLocalScheduler, theIntervalMillis, null, theJobDefinition);
+	public TriggerKey scheduleLocalJob(long theIntervalMillis, ScheduledJobDefinition theJobDefinition) {
+		return scheduleJob(LOCAL_SCHEDULER, myLocalScheduler, theIntervalMillis, null, theJobDefinition);
 	}
 
 	@Override
-	public void scheduleClusteredJob(long theIntervalMillis, ScheduledJobDefinition theJobDefinition) {
-		scheduleJob(CLUSTERED_SCHEDULER, myClusteredScheduler, theIntervalMillis, null, theJobDefinition);
+	public TriggerKey scheduleClusteredJob(long theIntervalMillis, ScheduledJobDefinition theJobDefinition) {
+		return scheduleJob(CLUSTERED_SCHEDULER, myClusteredScheduler, theIntervalMillis, null, theJobDefinition);
 	}
 
 	@Override
-	public void scheduleLocalJob(String theCronExpression, ScheduledJobDefinition theJobDefinition) {
-		scheduleJob(LOCAL_SCHEDULER, myLocalScheduler, null, theCronExpression, theJobDefinition);
+	public TriggerKey scheduleLocalJob(String theCronExpression, ScheduledJobDefinition theJobDefinition) {
+		return scheduleJob(LOCAL_SCHEDULER, myLocalScheduler, null, theCronExpression, theJobDefinition);
 	}
 
 	@Override
-	public void scheduleClusteredJob(String theCronExpression, ScheduledJobDefinition theJobDefinition) {
-		scheduleJob(CLUSTERED_SCHEDULER, myClusteredScheduler, null, theCronExpression, theJobDefinition);
+	public TriggerKey scheduleClusteredJob(String theCronExpression, ScheduledJobDefinition theJobDefinition) {
+		return scheduleJob(CLUSTERED_SCHEDULER, myClusteredScheduler, null, theCronExpression, theJobDefinition);
 	}
 
-	private void scheduleJob(
+	private TriggerKey scheduleJob(
 			String theInstanceName,
 			IHapiScheduler theScheduler,
 			Long theIntervalMillis,
 			String theCronExpression,
 			ScheduledJobDefinition theJobDefinition) {
 		if (isSchedulingDisabled()) {
-			return;
+			// we need to set the group
+			// otherwise, whatever we return is not really important
+			// (scheduling is disabled; just don't return null)
+			defaultGroup(theJobDefinition);
+			return theJobDefinition.toTriggerKey();
 		}
 		assert theJobDefinition.getId() != null;
 		assert theJobDefinition.getJobClass() != null;
@@ -275,14 +279,14 @@ public abstract class BaseSchedulerServiceImpl implements ISchedulerService {
 					theInstanceName,
 					theJobDefinition.getId(),
 					StopWatch.formatMillis(theIntervalMillis));
-			theScheduler.scheduleJob(theIntervalMillis, theJobDefinition);
+			return theScheduler.scheduleJob(theIntervalMillis, theJobDefinition);
 		} else {
 			ourLog.info(
 					"Scheduling {} job {} with cron expression {}",
 					theInstanceName,
 					theJobDefinition.getId(),
 					theCronExpression);
-			theScheduler.scheduleCronJob(theCronExpression, theJobDefinition);
+			return theScheduler.scheduleCronJob(theCronExpression, theJobDefinition);
 		}
 	}
 
