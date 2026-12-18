@@ -1,0 +1,6 @@
+---
+type: fix
+issue: 9074
+title: "Previously, with the cross-partition reference mode set to `ALLOWED_UNQUALIFIED`, a Group bulk export did not
+  export Organization and Practitioner resources stored in a different partition from the Patients that referenced them.
+  These resources are now exported."

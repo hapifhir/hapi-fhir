@@ -1295,8 +1295,10 @@ public class QueryStack {
 							.setRequest(theRequest)
 							.setRequestPartitionId(sourcePartitionId));
 
-			// In database partition mode the searched resources are found in any partition the matching links point to
-			if (!myPartitionSettings.isDatabasePartitionMode()) {
+			// Without cross-partition references a link's target shares its source's partition, so in database
+			// partition mode the inner search already keeps the searched resources in the request partition
+			if (!myPartitionSettings.isDatabasePartitionMode()
+					|| myPartitionSettings.isAllowUnqualifiedCrossPartitionReference()) {
 				andPredicates.add(resourceLinkTableJoin.createPartitionIdPredicate(theRequestPartitionId));
 			}
 			andPredicates.add(pathPredicate);

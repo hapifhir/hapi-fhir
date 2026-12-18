@@ -35,9 +35,11 @@ import ca.uhn.fhir.jpa.dao.IResultIterator;
 import ca.uhn.fhir.jpa.dao.ISearchBuilder;
 import ca.uhn.fhir.jpa.dao.SearchBuilderFactory;
 import ca.uhn.fhir.jpa.dao.tx.IHapiTransactionService;
+import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.model.search.SearchBuilderLoadIncludesParameters;
 import ca.uhn.fhir.jpa.model.search.SearchRuntimeDetails;
+import ca.uhn.fhir.jpa.partition.IRequestPartitionHelperSvc;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import ca.uhn.fhir.jpa.util.QueryChunker;
 import ca.uhn.fhir.mdm.svc.MdmExpandersHolder;
@@ -56,6 +58,7 @@ import ca.uhn.fhir.util.Logs;
 import ca.uhn.fhir.util.SearchParameterUtil;
 import ca.uhn.fhir.util.TaskChunker;
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import jakarta.persistence.EntityManager;
 import org.apache.commons.lang3.Validate;
 import org.hl7.fhir.instance.model.api.IAnyResource;
@@ -96,6 +99,39 @@ public class JpaBulkExportProcessor implements IBulkExportProcessor<JpaPid> {
 	private IHapiTransactionService myHapiTransactionService;
 	private ISearchParamRegistry mySearchParamRegistry;
 	private MdmExpandersHolder myMdmExpandersHolder;
+	private final PartitionSettings myPartitionSettings;
+	private final IRequestPartitionHelperSvc myRequestPartitionHelperSvc;
+
+	/**
+	 * @deprecated Use {@link #JpaBulkExportProcessor(FhirContext, BulkExportHelperService, JpaStorageSettings, DaoRegistry, SearchBuilderFactory, IIdHelperService, EntityManager, IHapiTransactionService, ISearchParamRegistry, MdmExpandersHolder, PartitionSettings, IRequestPartitionHelperSvc)},
+	 * without which Organizations and Practitioners referenced across partitions are not exported
+	 */
+	@Deprecated(since = "9.2.0", forRemoval = true)
+	public JpaBulkExportProcessor(
+			FhirContext theContext,
+			BulkExportHelperService theBulkExportHelperSvc,
+			JpaStorageSettings theStorageSettings,
+			DaoRegistry theDaoRegistry,
+			SearchBuilderFactory<JpaPid> theSearchBuilderFactory,
+			IIdHelperService<JpaPid> theIdHelperService,
+			EntityManager theEntityManager,
+			IHapiTransactionService theHapiTransactionService,
+			ISearchParamRegistry theSearchParamRegistry,
+			MdmExpandersHolder theMdmExpandersHolder) {
+		this(
+				theContext,
+				theBulkExportHelperSvc,
+				theStorageSettings,
+				theDaoRegistry,
+				theSearchBuilderFactory,
+				theIdHelperService,
+				theEntityManager,
+				theHapiTransactionService,
+				theSearchParamRegistry,
+				theMdmExpandersHolder,
+				null,
+				null);
+	}
 
 	@Autowired
 	public JpaBulkExportProcessor(
@@ -108,7 +144,11 @@ public class JpaBulkExportProcessor implements IBulkExportProcessor<JpaPid> {
 			EntityManager theEntityManager,
 			IHapiTransactionService theHapiTransactionService,
 			ISearchParamRegistry theSearchParamRegistry,
-			MdmExpandersHolder theMdmExpandersHolder) {
+			MdmExpandersHolder theMdmExpandersHolder,
+			@Nullable PartitionSettings thePartitionSettings,
+			@Nullable IRequestPartitionHelperSvc theRequestPartitionHelperSvc) {
+		myPartitionSettings = thePartitionSettings;
+		myRequestPartitionHelperSvc = theRequestPartitionHelperSvc;
 		myContext = theContext;
 		myBulkExportHelperSvc = theBulkExportHelperSvc;
 		myStorageSettings = theStorageSettings;
@@ -629,7 +669,7 @@ public class JpaBulkExportProcessor implements IBulkExportProcessor<JpaPid> {
 			}
 
 			// Execute query and all found pids to our local iterator.
-			RequestPartitionId partitionId = theParams.getPartitionIdOrAllPartitions();
+			RequestPartitionId partitionId = getPartitionIdForReferencesToPatients(theParams);
 			try (IResultIterator<JpaPid> resultIterator = searchBuilder.createQuery(
 					expandedSpMap,
 					new SearchRuntimeDetails(theParams.getInstanceId()),
@@ -668,6 +708,24 @@ public class JpaBulkExportProcessor implements IBulkExportProcessor<JpaPid> {
 					.filter(id -> !id.getResourceType().equals("Patient"))
 					.collect(Collectors.toSet()));
 		}
+	}
+
+	/**
+	 * The work package partition holds the Patients. Organizations and Practitioners they reference
+	 * can be in other partitions when cross-partition references are allowed.
+	 */
+	private RequestPartitionId getPartitionIdForReferencesToPatients(ExportPIDIteratorParameters theParams) {
+		RequestPartitionId partitionId = theParams.getPartitionIdOrAllPartitions();
+		if (!PATIENT_BULK_EXPORT_FORWARD_REFERENCE_RESOURCE_TYPES.contains(theParams.getResourceType())
+				|| myPartitionSettings == null
+				|| myRequestPartitionHelperSvc == null
+				|| !myPartitionSettings.isAllowUnqualifiedCrossPartitionReference()) {
+			return partitionId;
+		}
+		return myRequestPartitionHelperSvc
+				.determineReadPartitionForRequestForSearchType(
+						theParams.getRequestDetails(), theParams.getResourceType())
+				.mergeIds(partitionId);
 	}
 
 	private RuntimeSearchParam getActivePatientSearchParamForCurrentResourceType(String theResourceType) {
