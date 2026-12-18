@@ -624,13 +624,14 @@ public class TermReadSvcImpl implements ITermReadSvc {
 				theAccumulator.incrementOrDecrementTotalConcepts(
 						true, theTermValueSet.getTotalConcepts().intValue());
 			}
-			int count = theAccumulator.getCapacityRemaining();
-			if (count == IValueSetConceptAccumulator.NO_CAPACITY_LIMIT) {
+			if (theAccumulator.getCapacityRemaining() == IValueSetConceptAccumulator.NO_CAPACITY_LIMIT) {
 				accumulateEveryConceptOnePageAtATime(
 						theExpansionOptions, theAccumulator, theTermValueSet, offset, theAdd, theOracle);
-				return;
+			} else {
+				accumulateConceptsUntilFull(
+						theExpansionOptions, theAccumulator, theTermValueSet, offset, theAdd, theOracle);
 			}
-			conceptViews = findConceptViewsByOrder(theTermValueSet, offset, offset + count, theOracle);
+			return;
 		}
 
 		accumulateConceptViews(
@@ -662,6 +663,34 @@ public class TermReadSvcImpl implements ITermReadSvc {
 					theTermValueSet.getId(), theTermValueSet.getPartitionId().getPartitionId(), theDisplayValue);
 		} else {
 			return myTermValueSetConceptViewDao.findByTermValueSetId(theTermValueSet.getId(), theDisplayValue);
+		}
+	}
+
+	/**
+	 * Includes the concepts of a pre-expanded ValueSet, from {@code theFromOrder} on, until the accumulator is full, or
+	 * excludes all of them if {@code theAdd} is {@code false}. Concepts already in the accumulator don't use up its
+	 * capacity, so reading continues past them.
+	 */
+	// Created by Claude Opus 5.5
+	private void accumulateConceptsUntilFull(
+			ValueSetExpansionOptions theExpansionOptions,
+			IValueSetConceptAccumulator theAccumulator,
+			TermValueSet theTermValueSet,
+			int theFromOrder,
+			boolean theAdd,
+			boolean theOracle) {
+		int totalConcepts = theTermValueSet.getTotalConcepts().intValue();
+		int fromOrder = theFromOrder;
+		while (fromOrder < totalConcepts) {
+			int pageSize = theAdd ? theAccumulator.getCapacityRemaining() : SearchBuilder.getMaximumPageSize();
+			if (pageSize == 0) {
+				return;
+			}
+			int toOrder = (int) Math.min(totalConcepts, (long) fromOrder + pageSize);
+			Collection<? extends ITermValueSetConceptView> page =
+					findConceptViewsByOrder(theTermValueSet, fromOrder, toOrder, theOracle);
+			accumulateConceptViews(theExpansionOptions, theAccumulator, theTermValueSet, page, null, theAdd);
+			fromOrder = toOrder;
 		}
 	}
 

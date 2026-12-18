@@ -2141,6 +2141,130 @@ public class FhirResourceDaoR4TerminologyTest extends BaseJpaR4Test {
 	}
 
 	/**
+	 * A ValueSet lists {@code code0} and {@code code1} and also includes a pre-expanded ValueSet with more codes than the
+	 * limit, {@code code0} and {@code code1} among them. The search fails: the two codes found twice must not stop it
+	 * from reading the rest of the pre-expanded ValueSet.
+	 */
+	// Created by Claude Opus 5.5
+	@ParameterizedTest(name = "modifier={0}")
+	@CsvSource({"IN", "NOT_IN"})
+	void search_tokenInOrNotInOverAValueSetListingCodesOfAnIncludedPreExpandedValueSet_fails(
+			TokenParamModifier theModifier) {
+		// Setup
+		LargeValueSetFixture fixture = createValueSetWithAnObservationPerCode(true, LARGE_VALUE_SET_CODE_COUNT);
+		ValueSet vs = newValueSetIncludingCodes(
+				"http://example.com/ValueSet/listing-codes-of-an-included-value-set", "code0", "code1");
+		vs.getCompose().addInclude().addValueSet(fixture.valueSetUrl());
+		String vsUrl = createValueSet(vs, false);
+
+		SearchParameterMap params = SearchParameterMap.newSynchronous();
+		params.add(Observation.SP_CODE, new TokenParam(null, vsUrl).setModifier(theModifier));
+
+		// Test & Verify
+		assertThatThrownBy(() -> toUnqualifiedVersionlessIdValues(myObservationDao.search(params, mySrd)))
+				.isInstanceOf(NotImplementedOperationException.class)
+				.hasMessageContaining("HAPI-3102")
+				.hasMessageContaining(vsUrl);
+	}
+
+	/**
+	 * Excluding a pre-expanded ValueSet removes all of its codes, even when the expansion has room for only one more
+	 * code.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void search_tokenInAndNotInOverAValueSetExcludingAPreExpandedValueSet_matchOnTheCodesLeft() {
+		// Setup
+		LargeValueSetFixture fixture = createValueSetWithAnObservationPerCode(false, LARGE_VALUE_SET_CODE_COUNT);
+		ValueSet vs = createValueSetExcludingAPreExpandedValueSet();
+		String vsUrl = vs.getUrl();
+
+		SearchParameterMap inParams = SearchParameterMap.newSynchronous();
+		inParams.add(Observation.SP_CODE, new TokenParam(null, vsUrl).setModifier(TokenParamModifier.IN));
+		SearchParameterMap notInParams = SearchParameterMap.newSynchronous();
+		notInParams.add(Observation.SP_CODE, new TokenParam(null, vsUrl).setModifier(TokenParamModifier.NOT_IN));
+
+		// Test
+		List<String> foundIn = toUnqualifiedVersionlessIdValues(myObservationDao.search(inParams, mySrd));
+		List<String> foundNotIn = toUnqualifiedVersionlessIdValues(myObservationDao.search(notInParams, mySrd));
+
+		// Verify
+		List<String> ids = fixture.idsInValueSet();
+		assertThat(foundIn).containsExactlyInAnyOrder(ids.get(2), ids.get(3));
+		assertThat(foundNotIn)
+				.containsExactlyInAnyOrder(ids.get(0), ids.get(1), ids.get(4), fixture.idOutsideValueSet());
+	}
+
+	/**
+	 * {@code $expand} with a count removes all the codes of an excluded pre-expanded ValueSet, even when the count
+	 * leaves room for only one more code.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void expand_withACountOverAValueSetExcludingAPreExpandedValueSet_removesEveryExcludedCode() {
+		// Setup
+		createValueSetWithAnObservationPerCode(false, LARGE_VALUE_SET_CODE_COUNT);
+		ValueSet vs = createValueSetExcludingAPreExpandedValueSet();
+		// Three included codes leave room for one more
+		ValueSetExpansionOptions options = new ValueSetExpansionOptions().setCount(4);
+
+		// Test
+		ValueSet expanded = myValueSetDao.expand(vs, options);
+
+		// Verify
+		assertThat(toCodesContains(expanded.getExpansion().getContains())).containsExactlyInAnyOrder("code2", "code3");
+	}
+
+	/**
+	 * Stores a pre-expanded ValueSet with {@code code0}, {@code code1} and {@code code4} of the CodeSystem that
+	 * {@link #createValueSetWithAnObservationPerCode} stored. Then stores and returns a ValueSet, not pre-expanded, that
+	 * includes {@code code2}, {@code code3} and {@code code4} and excludes the first ValueSet.
+	 */
+	private ValueSet createValueSetExcludingAPreExpandedValueSet() {
+		String excludedUrl =
+				createValueSet(newValueSetIncludingCodes("http://example.com/ValueSet/excluded", "code0", "code1", "code4"), true);
+
+		ValueSet vs = newValueSetIncludingCodes(
+				"http://example.com/ValueSet/excluding-a-pre-expanded-value-set", "code2", "code3", "code4");
+		vs.getCompose().addExclude().addValueSet(excludedUrl);
+		createValueSet(vs, false);
+		return vs;
+	}
+
+	/**
+	 * Returns a ValueSet, not stored, that lists the given codes of the CodeSystem that
+	 * {@link #createValueSetWithAnObservationPerCode} stored.
+	 */
+	private ValueSet newValueSetIncludingCodes(String theUrl, String... theCodes) {
+		ValueSet vs = new ValueSet();
+		vs.setUrl(theUrl);
+		vs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		ValueSet.ConceptSetComponent include =
+				vs.getCompose().addInclude().setSystem(LARGE_VALUE_SET_CODE_SYSTEM_URL);
+		for (String code : theCodes) {
+			include.addConcept().setCode(code);
+		}
+		return vs;
+	}
+
+	/**
+	 * Stores the ValueSet and, if {@code thePreExpanded}, waits for its pre-expansion.
+	 */
+	private String createValueSet(ValueSet theValueSet, boolean thePreExpanded) {
+		myStorageSettings.setPreExpandValueSets(thePreExpanded);
+		myValueSetDao.create(theValueSet, mySrd);
+		myBatch2JobHelper.awaitNoJobsRunning();
+		if (thePreExpanded) {
+			runInTransaction(() -> assertThat(myTermValueSetDao
+							.findTermValueSetByUrlAndNullVersion(theValueSet.getUrl())
+							.map(TermValueSet::getExpansionStatus))
+					.contains(TermValueSetPreExpansionStatusEnum.EXPANDED));
+		}
+		myValidationSupport.invalidateCaches();
+		return theValueSet.getUrl();
+	}
+
+	/**
 	 * Stores a ValueSet including the whole CodeSystem that {@link #createValueSetWithAnObservationPerCode} stored,
 	 * except for the given codes.
 	 */
