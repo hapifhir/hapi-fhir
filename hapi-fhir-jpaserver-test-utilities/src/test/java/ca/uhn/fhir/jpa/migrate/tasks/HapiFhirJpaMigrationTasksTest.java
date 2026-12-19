@@ -85,6 +85,45 @@ public class HapiFhirJpaMigrationTasksTest {
 	}
 
 	/**
+	 * Older migrations can run again on a schema that newer versions extended, e.g. when hibernate.hbm2ddl.auto
+	 * extended the schema after an earlier migration. The migrations that drop and re-add REVTSTMP and WARNING_MSG then keep the
+	 * columns, which already have the new type, and the backfill of HFJ_RES_SEARCH_URL.PARTITION_ID keeps the
+	 * partitions of existing rows, so the data that newer versions wrote is kept.
+	 */
+	@Test
+	void testReplayedMigrations_keepDataOfNewerVersions() {
+		HapiMigrator migrator = new HapiMigrator(MIGRATION_TABLE_NAME, myDataSource, DriverTypeEnum.H2_EMBEDDED);
+		migrator.addAllTasksForUnitTest(new HapiFhirJpaMigrationTasks(Collections.emptySet()).getAllTasks(VersionEnum.values()));
+		migrator.createMigrationTableIfRequired();
+		migrator.migrate();
+		myJdbcTemplate.update("INSERT INTO HFJ_REVINFO (REV, REVTSTMP) VALUES (1, CURRENT_TIMESTAMP)");
+		myJdbcTemplate.update("INSERT INTO BT2_JOB_INSTANCE (ID, CREATE_TIME, DEFINITION_ID, DEFINITION_VER, ERROR_COUNT, "
+			+ "JOB_CANCELLED, PROGRESS_PCT, STAT, WORK_CHUNKS_PURGED, WARNING_MSG) "
+			+ "VALUES ('job', CURRENT_TIMESTAMP, 'def', 1, 0, false, 0, 'COMPLETED', false, 'a warning')");
+		myJdbcTemplate.update("INSERT INTO BT2_WORK_CHUNK (ID, CREATE_TIME, DEFINITION_ID, DEFINITION_VER, ERROR_COUNT, "
+			+ "INSTANCE_ID, SEQ, STAT, TGT_STEP_ID, WARNING_MSG) "
+			+ "VALUES ('chunk', CURRENT_TIMESTAMP, 'def', 1, 0, 'job', 0, 'COMPLETED', 'step', 'a chunk warning')");
+		myJdbcTemplate.update("INSERT INTO HFJ_RES_SEARCH_URL (RES_SEARCH_URL, PARTITION_ID, RES_ID, CREATED_TIME) "
+			+ "VALUES ('Patient?identifier=a', 1, 1, CURRENT_TIMESTAMP)");
+
+		for (String version : List.of("6.6.0.20230316.1", "6.6.0.20230316.2", "6.8.0.20230622.1", "6.8.0.20230622.2",
+			"6.8.0.20230622.3", "6.8.0.20230622.4", "7.4.0.20240618.4")) {
+			assertEquals(1, myJdbcTemplate.update("DELETE FROM " + MIGRATION_TABLE_NAME + " WHERE version = ?", version));
+		}
+		MigrationResult result = migrator.migrate();
+
+		assertThat(result.failedTasks).asList().isEmpty();
+		assertThat(result.succeededTasks).asList().hasSize(7);
+		assertThat(myJdbcTemplate.queryForObject("SELECT COUNT(REVTSTMP) FROM HFJ_REVINFO", Integer.class)).isEqualTo(1);
+		assertThat(myJdbcTemplate.queryForObject("SELECT WARNING_MSG FROM BT2_JOB_INSTANCE", String.class))
+			.isEqualTo("a warning");
+		assertThat(myJdbcTemplate.queryForObject("SELECT WARNING_MSG FROM BT2_WORK_CHUNK", String.class))
+			.isEqualTo("a chunk warning");
+		assertThat(myJdbcTemplate.queryForObject("SELECT PARTITION_ID FROM HFJ_RES_SEARCH_URL", Integer.class))
+			.isEqualTo(1);
+	}
+
+	/**
 	 * Verify migration task 20240617.4 which creates hashes on the unique combo
 	 * search param table if they aren't already present. Hash columns were only
 	 * added in 7.4.0 so this backfills them.
