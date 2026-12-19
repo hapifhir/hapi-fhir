@@ -24,6 +24,7 @@ import ca.uhn.fhir.jpa.migrate.DriverTypeEnum;
 import ca.uhn.fhir.jpa.migrate.entity.HapiMigrationEntity;
 import ca.uhn.fhir.rest.server.exceptions.InternalErrorException;
 import ca.uhn.fhir.util.VersionEnum;
+import jakarta.annotation.Nonnull;
 import org.apache.commons.lang3.Validate;
 import org.flywaydb.core.api.MigrationVersion;
 import org.slf4j.Logger;
@@ -33,6 +34,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.Optional;
@@ -63,6 +65,7 @@ public class HapiMigrationDao {
 		List<HapiMigrationEntity> allEntries = findAll();
 		return allEntries.stream()
 				.filter(HapiMigrationEntity::getSuccess)
+				.filter(t -> t.getVersion() != null)
 				.map(HapiMigrationEntity::getVersion)
 				.map(MigrationVersion::fromVersion)
 				.collect(Collectors.toSet());
@@ -70,6 +73,19 @@ public class HapiMigrationDao {
 
 	public void deleteAll() {
 		myJdbcTemplate.execute(myMigrationQueryBuilder.deleteAll());
+	}
+
+	/**
+	 * Deletes the entries with the given installed ranks
+	 *
+	 * @return the number of deleted entries
+	 */
+	public int deleteByInstalledRanks(@Nonnull List<Integer> theInstalledRanks) {
+		List<Object[]> arguments =
+				theInstalledRanks.stream().map(t -> new Object[] {t}).toList();
+		int[] counts =
+				myJdbcTemplate.batchUpdate(myMigrationQueryBuilder.deleteByInstalledRankPreparedStatement(), arguments);
+		return Arrays.stream(counts).map(t -> Math.max(t, 0)).sum();
 	}
 
 	/**
