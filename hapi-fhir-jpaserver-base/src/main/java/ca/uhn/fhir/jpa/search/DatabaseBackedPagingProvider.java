@@ -62,7 +62,8 @@ public class DatabaseBackedPagingProvider extends BasePagingProvider {
 		// safe cast. Note that mySearchCoordinatorSvc.continueExistingSearch will never return null
 		// since we don't want to actually open a database transaction more than once, so we only actually
 		// check the DB once we try to fetch resources. At that time we'll throw a ResourceGoneException
-		// if the UUID is not known.
+		// if the UUID is not known. The exception is when partitioning is enabled: continueExistingSearch
+		// then also reads the stored search in a transaction of its own, to determine the request partition.
 		BaseCacheAwareJpaSearchBundleProvider retVal = (BaseCacheAwareJpaSearchBundleProvider)
 				mySearchCoordinatorSvc.continueExistingSearch(theId, theRequestDetails);
 		retVal = validateAndReturnBundleProvider(retVal);

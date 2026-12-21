@@ -217,6 +217,11 @@ public class QueryParameterUtils {
 		theSearch.setResourceType(theResourceType);
 		theSearch.setStatus(SearchStatusEnum.LOADING);
 		theSearch.setSearchQueryString(theQueryString, theRequestPartitionId);
+		if (theParams.getEverythingMode() != null) {
+			// The query string doesn't record that this is an $everything search,
+			// so other searches must not reuse its results
+			theSearch.setCannotBeReused();
+		}
 
 		if (theParams.hasIncludes()) {
 			for (Include next : theParams.getIncludes()) {
