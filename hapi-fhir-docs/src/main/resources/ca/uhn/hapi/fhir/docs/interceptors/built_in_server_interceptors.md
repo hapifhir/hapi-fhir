@@ -60,6 +60,8 @@ The following example shows how to register the ExceptionHandlingInterceptor.
 {{snippet:classpath:/ca/uhn/hapi/fhir/docs/ServletExamples.java|exceptionInterceptor}}
 ```
 
+The message of a database exception usually contains the SQL statement and other details about the database. By default, server errors caused by a `java.sql.SQLException` are therefore returned to the client with a generic message, the HAPI error code of the exception and a tracking ID, and the full exception is logged together with that tracking ID. Query timeouts are reported with the issue code `timeout`, and an unavailable database (for example when no pooled connection becomes available in time) with the issue code `transient`. This applies to the built-in exception handling of the plain server and the JAX-RS server as well. To return the details anyway, register an ExceptionHandlingInterceptor with `setSuppressSqlExceptionDetails(false)`, or request stack traces for the exception type with `setReturnStackTracesForExceptionTypes(..)`. The failure message the JPA server stores for a failed search never contains these details, because it is persisted and returned to every client that fetches the search.
+
 # Response Customizing: Evaluate FHIRPath
 
 The FhirPathFilterInterceptor looks for a request URL parameter in the form `_fhirpath=(expression)` in all REST requests. If this parameter is found, the value is treated as a [FHIRPath](http://hl7.org/fhirpath/) expression. The response resource will be replaced with a [Parameters](http://hl7.org/fhir/parameters.html) resource containing the results of the given expression applied against the response resource.   

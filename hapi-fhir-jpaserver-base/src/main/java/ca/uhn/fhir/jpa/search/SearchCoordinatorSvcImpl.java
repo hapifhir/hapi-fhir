@@ -55,6 +55,7 @@ import ca.uhn.fhir.rest.server.exceptions.BaseServerResponseException;
 import ca.uhn.fhir.rest.server.exceptions.InternalErrorException;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.util.ISearchParamRegistry;
+import ca.uhn.fhir.rest.server.util.SqlExceptionUtil;
 import ca.uhn.fhir.system.HapiSystemProperties;
 import ca.uhn.fhir.util.UrlUtil;
 import com.google.common.annotations.VisibleForTesting;
@@ -458,15 +459,15 @@ public class SearchCoordinatorSvcImpl implements ISearchCoordinatorSvc<JpaPid> {
 	 * - BaseServerResponseException -> Use exception's status code
 	 * - Other exceptions -> 500 Internal Server Error
 	 * <p>
-	 * Optionally appends stack trace if unit test capture is enabled.
+	 * The failure message is returned to clients. For a server error caused by a database exception, it
+	 * therefore contains a tracking ID instead of the details of the database error, see {@link SqlExceptionUtil}.
+	 * Otherwise, the stack trace is appended if unit test capture is enabled.
 	 * </p>
 	 * @param theThrowable The exception that caused the search to fail
 	 */
 	public static void markSearchAsFailedWithExceptionDetails(Search theSearch, Throwable theThrowable) {
 		Throwable rootCause = ExceptionUtils.getRootCause(theThrowable);
 		rootCause = getIfNull(rootCause, theThrowable);
-
-		String failureMessage = rootCause.getMessage();
 
 		int failureCode;
 		if (rootCause instanceof DataFormatException || theThrowable instanceof DataFormatException) {
@@ -479,8 +480,14 @@ public class SearchCoordinatorSvcImpl implements ISearchCoordinatorSvc<JpaPid> {
 			failureCode = InternalErrorException.STATUS_CODE;
 		}
 
-		if (HapiSystemProperties.isUnitTestCaptureStackEnabled()) {
-			failureMessage += "\nStack\n" + ExceptionUtils.getStackTrace(rootCause);
+		String failureMessage;
+		if (failureCode >= 500 && SqlExceptionUtil.isCausedBySqlException(theThrowable)) {
+			failureMessage = SqlExceptionUtil.logAndCreateClientMessage("Search failed", theThrowable);
+		} else {
+			failureMessage = rootCause.getMessage();
+			if (HapiSystemProperties.isUnitTestCaptureStackEnabled()) {
+				failureMessage += "\nStack\n" + ExceptionUtils.getStackTrace(rootCause);
+			}
 		}
 
 		theSearch.setFailureMessage(failureMessage);

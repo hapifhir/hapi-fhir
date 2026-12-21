@@ -1,0 +1,9 @@
+---
+type: security
+issue: 7344
+title: "Server errors caused by a database exception returned the exception message to the client, including the SQL
+  statement (CWE-209). The server now returns a generic message with the HAPI error code of the exception and a tracking
+  ID instead, and logs the full exception together with that ID. Query timeouts are reported with the issue code
+  `timeout`, an unavailable database with the issue code `transient`. This also applies to the failure message the JPA
+  server stores for a failed search. To return the details anyway, register an `ExceptionHandlingInterceptor` with
+  `setSuppressSqlExceptionDetails(false)`."
