@@ -251,18 +251,20 @@ public final class ThreadPoolUtil {
 			}
 
 			@Override
-			public boolean offer(@Nonnull Runnable runnable) {
+			public synchronized boolean offer(@Nonnull Runnable runnable) {
 				if (executor == null) {
 					return super.offer(runnable);
 				}
-				// If we haven't hit maxPoolSize and no threads are idle, refuse to queue
-				// so ThreadPoolExecutor creates a new thread instead.
-				if (executor.getPoolSize() < executor.getMaximumPoolSize()
-						&& executor.getActiveCount() >= executor.getPoolSize()) {
+				// If we haven't hit maxPoolSize and there are no idle threads left over
+				// for this task (idle threads minus tasks already waiting), refuse to
+				// queue so ThreadPoolExecutor creates a new thread instead.
+				int poolSize = executor.getPoolSize();
+				if (poolSize < executor.getMaximumPoolSize() && size() >= poolSize - executor.getActiveCount()) {
 					return false;
 				}
 				return super.offer(runnable);
 			}
+
 		}
 
 		private static class EagerRejectionHandler implements RejectedExecutionHandler {

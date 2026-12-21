@@ -5,8 +5,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
 import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.assertj.core.api.AssertionsForClassTypes.assertThat;
 import static org.assertj.core.api.AssertionsForClassTypes.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.equalTo;
@@ -94,6 +96,34 @@ class ThreadPoolUtilTest {
 			.hasMessageContaining("The queue capacity must be >= 0");
 	}
 
+	@Test
+	void testExecute_ZeroCoreThreads_TenMaxThreads_LongQueue_BurstWithIdleWorker_ShouldGrowPool() {
+		ThreadPoolTaskExecutor pool = ThreadPoolUtil.newThreadPool(0, 10, "test-", 1000, new BlockPolicy());
+		CountDownLatch release = new CountDownLatch(1);
+		AtomicInteger started = new AtomicInteger(0);
+		try {
+			// Warm the pool so exactly one idle worker is left behind
+			pool.submit(() -> {});
+			await().atMost(Duration.ofSeconds(3))
+				.until(() -> pool.getPoolSize() == 1 && pool.getActiveCount() == 0);
+
+			for (int i = 0; i < 10; i++) {
+				pool.submit(() -> {
+					started.incrementAndGet();
+					release.await();
+					return null;
+				});
+			}
+
+			await().atMost(Duration.ofSeconds(5)).until(started::get, equalTo(10));
+			assertThat(pool.getPoolSize()).isEqualTo(10);
+			assertThat(pool.getQueueSize()).isZero();
+
+		} finally {
+			release.countDown();
+			pool.shutdown();
+		}
+	}
 
 
 	private class MyTask implements Runnable {
