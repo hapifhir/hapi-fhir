@@ -264,7 +264,6 @@ public final class ThreadPoolUtil {
 				}
 				return super.offer(runnable);
 			}
-
 		}
 
 		private static class EagerRejectionHandler implements RejectedExecutionHandler {
