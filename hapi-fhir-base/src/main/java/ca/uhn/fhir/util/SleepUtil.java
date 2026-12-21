@@ -43,7 +43,7 @@ public class SleepUtil {
 				Thread.sleep(timeToSleep);
 			} catch (InterruptedException e) {
 				Thread.currentThread().interrupt();
-				ourLog.error("Interrupted", e);
+				ourLog.debug("Interrupted", e);
 			}
 		}
 	}
