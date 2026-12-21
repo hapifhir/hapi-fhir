@@ -209,6 +209,66 @@ public class FhirTerserR4Test {
 	}
 
 	@Test
+	void testContainResourcesWithModify_ReferenceToItselfIsNotContained() {
+		Patient patient = new Patient();
+		patient.setActive(true);
+		Reference selfReference = patient.addLink().getOther();
+		selfReference.setReference("Patient/self-ref");
+		selfReference.setResource(patient);
+
+		myCtx.newTerser().containResources(patient, null, true);
+
+		assertThat(patient.getContained()).isEmpty();
+		assertThat(selfReference.getReference()).isEqualTo("Patient/self-ref");
+	}
+
+	@Test
+	void testEncodeResourceWithReferenceToItself() {
+		Patient patient = new Patient();
+		patient.setActive(true);
+		Reference selfReference = patient.addLink().getOther();
+		selfReference.setReference("Patient/self-ref");
+		selfReference.setResource(patient);
+
+		String encoded = myCtx.newJsonParser().encodeResourceToString(patient);
+
+		assertThat(encoded).doesNotContain("contained");
+		assertThat(encoded).contains("\"reference\":\"Patient/self-ref\"");
+	}
+
+	@Test
+	void testContainResourcesWithModify_TwoResourceCycleThroughRoot() {
+		Patient a = new Patient();
+		Patient b = new Patient();
+		a.addLink().getOther().setResource(b);
+		b.addLink().getOther().setResource(a);
+
+		myCtx.newTerser().containResources(a, null, true);
+
+		assertThat(a.getContained()).containsExactly(b);
+		assertThat(b.getContained()).isEmpty();
+		assertThat(a.getLinkFirstRep().getOther().getReference()).isEqualTo("#" + b.getIdElement().getIdPart());
+	}
+
+	@Test
+	void testContainResourcesWithModify_CycleNotThroughRoot() {
+		Patient a = new Patient();
+		Patient b = new Patient();
+		Patient c = new Patient();
+		a.addLink().getOther().setResource(b);
+		b.addLink().getOther().setResource(c);
+		c.addLink().getOther().setResource(b);
+
+		myCtx.newTerser().containResources(a, null, true);
+
+		assertThat(a.getContained()).containsExactly(b, c);
+		assertThat(b.getContained()).isEmpty();
+		assertThat(c.getContained()).isEmpty();
+		assertThat(b.getLinkFirstRep().getOther().getReference()).isEqualTo("#" + c.getIdElement().getIdPart());
+		assertThat(c.getLinkFirstRep().getOther().getResource()).isSameAs(b);
+	}
+
+	@Test
 	public void testContainedResourcesWithModify_DoubleLink() {
 		Substance ingredient = new Substance();
 		ingredient.getCode().addCoding().setSystem("system").setCode("code");
