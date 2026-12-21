@@ -67,17 +67,19 @@ public class HapiNullScheduler implements IHapiScheduler {
 	}
 
 	@Override
-	public void scheduleJob(long theIntervalMillis, ScheduledJobDefinition theJobDefinition) {
-		scheduleJob(theJobDefinition.getId());
+	public TriggerKey scheduleJob(long theIntervalMillis, ScheduledJobDefinition theJobDefinition) {
+		return scheduleJob(theJobDefinition);
 	}
 
 	@Override
-	public void scheduleCronJob(String theCronExpression, ScheduledJobDefinition theJobDefinition) {
-		scheduleJob(theJobDefinition.getId());
+	public TriggerKey scheduleCronJob(String theCronExpression, ScheduledJobDefinition theJobDefinition) {
+		return scheduleJob(theJobDefinition);
 	}
 
-	private void scheduleJob(String theJobId) {
-		ourLog.debug("Skipping scheduling job {} since scheduling is disabled", theJobId);
+	private TriggerKey scheduleJob(ScheduledJobDefinition theJobDefinition) {
+		ourLog.debug("Skipping scheduling job {} since scheduling is disabled", theJobDefinition.getId());
+		// does not matter
+		return theJobDefinition.toTriggerKey();
 	}
 
 	@Override

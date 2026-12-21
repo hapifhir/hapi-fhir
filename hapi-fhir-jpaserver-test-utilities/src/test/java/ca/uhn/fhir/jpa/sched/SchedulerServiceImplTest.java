@@ -17,6 +17,7 @@ import org.quartz.JobExecutionContext;
 import org.quartz.JobExecutionException;
 import org.quartz.JobKey;
 import org.quartz.SchedulerException;
+import org.quartz.TriggerKey;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.BeansException;
@@ -231,6 +232,53 @@ public class SchedulerServiceImplTest {
 		assertFalse(keys.isEmpty());
 		assertTrue(keys.stream()
 			.anyMatch(key -> key.getName().equals(methodName)));
+	}
+
+	@Test
+	public void unscheduleClusteredJobs_withReturnedKey_unschedulesOnlyThatJob() throws SchedulerException {
+		// setup
+		ScheduledJobDefinition keptDef = new ScheduledJobDefinition()
+			.setId("kept-clustered-job")
+			.setJobClass(CountingIntervalJob.class);
+		ScheduledJobDefinition removedDef = new ScheduledJobDefinition()
+			.setId("removed-clustered-job")
+			.setJobClass(CountingIntervalJob.class);
+
+		mySvc.scheduleClusteredJob(60000, keptDef);
+		TriggerKey removedKey = mySvc.scheduleClusteredJob(60000, removedDef);
+
+		assertThat(mySvc.getClusteredJobKeysForUnitTest())
+			.extracting(JobKey::getName)
+			.contains("kept-clustered-job", "removed-clustered-job");
+
+		// execute
+		mySvc.unscheduleClusteredJobs(removedKey);
+
+		// validate
+		assertThat(mySvc.getClusteredJobKeysForUnitTest())
+			.extracting(JobKey::getName)
+			.contains("kept-clustered-job")
+			.doesNotContain("removed-clustered-job");
+	}
+
+	@Test
+	public void scheduleJob_withSchedulingDisabled_returnsDefinitionKeyWithDefaultGroup() {
+		// setup
+		HapiSchedulerServiceImpl svc = new HapiSchedulerServiceImpl();
+		svc.setLocalSchedulingEnabled(false);
+		svc.setDefaultGroup("HAPI");
+
+		// execute
+		TriggerKey localIntervalKey = svc.scheduleLocalJob(100, new ScheduledJobDefinition().setId("local-interval").setJobClass(CountingJob.class));
+		TriggerKey clusteredIntervalKey = svc.scheduleClusteredJob(100, new ScheduledJobDefinition().setId("clustered-interval").setJobClass(CountingJob.class));
+		TriggerKey localCronKey = svc.scheduleLocalJob("0/1 * * * * ?", new ScheduledJobDefinition().setId("local-cron").setJobClass(CountingJob.class));
+		TriggerKey clusteredCronKey = svc.scheduleClusteredJob("0/1 * * * * ?", new ScheduledJobDefinition().setId("clustered-cron").setJobClass(CountingJob.class));
+
+		// validate
+		assertEquals(new TriggerKey("local-interval", "HAPI"), localIntervalKey);
+		assertEquals(new TriggerKey("clustered-interval", "HAPI"), clusteredIntervalKey);
+		assertEquals(new TriggerKey("local-cron", "HAPI"), localCronKey);
+		assertEquals(new TriggerKey("clustered-cron", "HAPI"), clusteredCronKey);
 	}
 
 	@Test
