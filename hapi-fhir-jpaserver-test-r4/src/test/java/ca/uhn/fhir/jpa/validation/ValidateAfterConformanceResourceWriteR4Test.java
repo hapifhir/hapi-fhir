@@ -3,6 +3,8 @@ package ca.uhn.fhir.jpa.validation;
 import ca.uhn.fhir.context.support.ConceptValidationOptions;
 import ca.uhn.fhir.context.support.IValidationSupport;
 import ca.uhn.fhir.context.support.ValidationSupportContext;
+import ca.uhn.fhir.interceptor.api.Hook;
+import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.test.BaseJpaR4Test;
 import ca.uhn.fhir.rest.api.MethodOutcome;
@@ -21,11 +23,20 @@ import org.hl7.fhir.r4.model.ValueSet;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Each test caches a validation answer, writes a {@literal ValueSet} or {@literal CodeSystem}, then asks again.
+ * Each test caches a validation answer, writes a {@literal ValueSet}, {@literal CodeSystem} or
+ * {@literal StructureDefinition}, then asks again.
  * Tests here turn pre-expansion off, because the pre-expansion job clears the cache when it finishes and could
  * hide a stale cached answer.
  */
@@ -35,6 +46,8 @@ public class ValidateAfterConformanceResourceWriteR4Test extends BaseJpaR4Test {
 	private static final String CS_URL = "http://example.org/fhir/CodeSystem/colour";
 	private static final String VS_URL = "http://example.org/fhir/ValueSet/colour";
 	private static final String PROFILE_URL = "http://example.org/fhir/StructureDefinition/ColourObservation";
+	private static final String NOTE_PROFILE_URL = "http://example.org/fhir/StructureDefinition/NoteObservation";
+	private static final String NOTE_PROFILE_ID = "note-observation";
 	private static final String CS_ID = "colour-cs";
 	private static final String VS_ID = "colour-vs";
 
@@ -195,6 +208,93 @@ public class ValidateAfterConformanceResourceWriteR4Test extends BaseJpaR4Test {
 		assertHasNoErrors(validateObservationWithCode("b"));
 	}
 
+	/**
+	 * A {@literal PUT} that makes {@literal Observation.note} required is applied to the next validation.
+	 */
+	@Test
+	void validate_profileUpdated_usesNewProfile() {
+		//set up
+		storeNoteProfile(false);
+		assertHasNoErrors(validateObservationWithoutNote());
+
+		//execute
+		storeNoteProfile(true);
+
+		//validate
+		assertHasMissingNoteError(validateObservationWithoutNote());
+	}
+
+	/**
+	 * A {@literal PATCH} that makes {@literal Observation.note} required is applied to the next validation.
+	 */
+	@Test
+	void validate_profilePatched_usesNewProfile() {
+		//set up
+		storeNoteProfile(false);
+		assertHasNoErrors(validateObservationWithoutNote());
+
+		//execute
+		String patch = "[{\"op\":\"add\",\"path\":\"/differential/element/-\","
+				+ "\"value\":{\"id\":\"Observation.note\",\"path\":\"Observation.note\",\"min\":1}}]";
+		myStructureDefinitionDao.patch(
+				new IdType("StructureDefinition", NOTE_PROFILE_ID), null, PatchTypeEnum.JSON_PATCH, patch, null, mySrd);
+
+		//validate
+		assertHasMissingNoteError(validateObservationWithoutNote());
+	}
+
+	/**
+	 * After a {@literal DELETE}, the next validation reports the profile as unknown instead of using the cached copy.
+	 */
+	@Test
+	void validate_profileDeleted_reportsUnknownProfile() {
+		//set up
+		storeNoteProfile(false);
+		assertHasNoErrors(validateObservationWithoutNote());
+
+		//execute
+		myStructureDefinitionDao.delete(new IdType("StructureDefinition", NOTE_PROFILE_ID), mySrd);
+
+		//validate
+		OperationOutcome outcome = validateObservationWithoutNote();
+		assertThat(outcome.getIssue())
+				.as(() -> myFhirContext.newJsonParser().encodeResourceToString(outcome))
+				.anyMatch(issue -> issue.getDiagnostics()
+						.contains("Profile reference '" + NOTE_PROFILE_URL
+								+ "' has not been checked because it could not be found"));
+	}
+
+	/**
+	 * The cache must be cleared after the write commits, not before. A {@literal PUT} inside a FHIR transaction
+	 * makes {@literal Observation.note} required; just before the transaction commits, another thread validates
+	 * and caches the old profile. The first validation after the commit must still use the new profile.
+	 */
+	@Test
+	void validate_profileLoadedBeforeUpdateCommits_usesNewProfile() {
+		//set up
+		storeNoteProfile(false);
+		assertHasNoErrors(validateObservationWithoutNote());
+		ValidateBeforeCommitInterceptor interceptor = new ValidateBeforeCommitInterceptor();
+		registerInterceptor(interceptor);
+
+		//execute
+		Bundle transaction = new Bundle().setType(Bundle.BundleType.TRANSACTION);
+		transaction
+				.addEntry()
+				.setResource(noteProfile(true))
+				.getRequest()
+				.setMethod(Bundle.HTTPVerb.PUT)
+				.setUrl("StructureDefinition/" + NOTE_PROFILE_ID);
+		mySystemDao.transaction(mySrd, transaction);
+
+		//validate
+		assertThat(interceptor.getOutcomeBeforeCommit())
+				.as("a validation before the commit sees the old profile")
+				.isNotNull();
+		assertHasNoErrors(interceptor.getOutcomeBeforeCommit());
+		assertHasMissingNoteError(validateObservationWithoutNote());
+	}
+
 	private void storeCodeSystem(String... theCodes) {
 		CodeSystem codeSystem = new CodeSystem();
 		codeSystem.setId(CS_ID);
@@ -274,12 +374,97 @@ public class ValidateAfterConformanceResourceWriteR4Test extends BaseJpaR4Test {
 		observation.getMeta().addProfile(PROFILE_URL);
 		observation.setStatus(Observation.ObservationStatus.FINAL);
 		observation.getCode().addCoding().setSystem(CS_URL).setCode(theCode).setDisplay(theCode);
+		return validate(observation);
+	}
+
+	private void storeNoteProfile(boolean theNoteRequired) {
+		myStructureDefinitionDao.update(noteProfile(theNoteRequired), mySrd);
+	}
+
+	private StructureDefinition noteProfile(boolean theNoteRequired) {
+		StructureDefinition profile = new StructureDefinition();
+		profile.setId(NOTE_PROFILE_ID);
+		profile.setUrl(NOTE_PROFILE_URL);
+		profile.setName("NoteObservation");
+		profile.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		profile.setFhirVersion(Enumerations.FHIRVersion._4_0_1);
+		profile.setKind(StructureDefinition.StructureDefinitionKind.RESOURCE);
+		profile.setAbstract(false);
+		profile.setType("Observation");
+		profile.setBaseDefinition("http://hl7.org/fhir/StructureDefinition/Observation");
+		profile.setDerivation(StructureDefinition.TypeDerivationRule.CONSTRAINT);
+
+		ElementDefinition root = profile.getDifferential().addElement();
+		root.setId("Observation");
+		root.setPath("Observation");
+
+		if (theNoteRequired) {
+			ElementDefinition note = profile.getDifferential().addElement();
+			note.setId("Observation.note");
+			note.setPath("Observation.note");
+			note.setMin(1);
+		}
+		return profile;
+	}
+
+	private OperationOutcome validateObservationWithoutNote() {
+		Observation observation = new Observation();
+		observation.getMeta().addProfile(NOTE_PROFILE_URL);
+		observation.setStatus(Observation.ObservationStatus.FINAL);
+		observation.getCode().setText("colour");
+		return validate(observation);
+	}
+
+	private void assertHasMissingNoteError(OperationOutcome theOutcome) {
+		assertThat(theOutcome.getIssue())
+				.as(() -> myFhirContext.newJsonParser().encodeResourceToString(theOutcome))
+				.anyMatch(issue -> issue.getSeverity() == OperationOutcome.IssueSeverity.ERROR
+						&& issue.getDiagnostics().contains("Observation.note")
+						&& issue.getDiagnostics().contains("minimum required = 1"));
+	}
+
+	private OperationOutcome validate(Observation theObservation) {
 		try {
 			MethodOutcome outcome =
-					myObservationDao.validate(observation, null, null, null, ValidationModeEnum.CREATE, null, mySrd);
+					myObservationDao.validate(theObservation, null, null, null, ValidationModeEnum.CREATE, null, mySrd);
 			return (OperationOutcome) outcome.getOperationOutcome();
 		} catch (PreconditionFailedException e) {
 			return (OperationOutcome) e.getOperationOutcome();
+		}
+	}
+
+	/**
+	 * Validates an {@literal Observation} without a note on another thread just before the write transaction
+	 * commits, so that validation reads the profile as it was before the write.
+	 */
+	private class ValidateBeforeCommitInterceptor {
+
+		private OperationOutcome myOutcomeBeforeCommit;
+
+		@Hook(Pointcut.STORAGE_PRECOMMIT_RESOURCE_UPDATED)
+		public void registerValidationBeforeCommit() {
+			TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+				@Override
+				public void beforeCommit(boolean theReadOnly) {
+					ExecutorService executor = Executors.newSingleThreadExecutor();
+					try {
+						myOutcomeBeforeCommit = executor.submit(ValidateAfterConformanceResourceWriteR4Test.this
+										::validateObservationWithoutNote)
+								.get(30, TimeUnit.SECONDS);
+					} catch (InterruptedException e) {
+						Thread.currentThread().interrupt();
+						throw new IllegalStateException(e);
+					} catch (ExecutionException | TimeoutException e) {
+						throw new IllegalStateException(e);
+					} finally {
+						executor.shutdownNow();
+					}
+				}
+			});
+		}
+
+		OperationOutcome getOutcomeBeforeCommit() {
+			return myOutcomeBeforeCommit;
 		}
 	}
 }
