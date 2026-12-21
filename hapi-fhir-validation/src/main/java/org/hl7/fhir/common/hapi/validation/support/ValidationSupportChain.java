@@ -431,7 +431,7 @@ public class ValidationSupportChain implements IValidationSupport {
 	 * let it do its job. The next fetch will trigger an async reload.
 	 * @param theResourceType the type of resource being evicted
 	 */
-	private void evictCompoundStructures(String theResourceType) {
+	private void evictCompoundStructures(@Nonnull String theResourceType) {
 		if (myExpiringCache != null) {
 			myExpiringCache.invalidate(new FetchAllKey(FetchAllKey.TypeEnum.ALL));
 

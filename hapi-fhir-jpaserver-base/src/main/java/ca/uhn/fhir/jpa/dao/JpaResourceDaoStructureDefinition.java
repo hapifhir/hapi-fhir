@@ -84,6 +84,9 @@ public class JpaResourceDaoStructureDefinition<T extends IBaseResource> extends 
 				} else {
 					// if we don't know which resource was updated (probably in the case of a delete)
 					// fall back to emptying the whole cache
+					// it would be nice if we could selectively evict just the StructureDefinitions in
+					// this case (deleting a StructureDefinition shouldn't affect CodeSystems, for example),
+					// but the underlying cache doesn't provide an efficient way to do that
 					myValidationSupport.invalidateCaches();
 				}
 			});
