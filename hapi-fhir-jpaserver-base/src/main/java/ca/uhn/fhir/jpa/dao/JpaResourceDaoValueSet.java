@@ -362,7 +362,7 @@ public class JpaResourceDaoValueSet<T extends IBaseResource> extends BaseHapiFhi
 		// starts after commit and must find this ValueSet, not a cached "not found".
 		if (!retVal.isUnchangedInCurrentOperation()) {
 			HapiTransactionService.executeAfterCommitOrExecuteNowIfNoTransactionIsActive(
-					myValidationSupport::invalidateCaches);
+					myValidationSupport::invalidateTerminologyCachesOnly);
 		}
 
 		if (thePerformIndexing

@@ -671,6 +671,19 @@ public interface IValidationSupport {
 	}
 
 	/**
+	 * Clears cached terminology: CodeSystems, ValueSets, and the results derived from them (code validation,
+	 * expansion, lookup, translation).
+	 * Cached StructureDefinitions and SearchParameters are kept.
+	 * <p>
+	 * The default implementation calls {@link #invalidateCaches()}.
+	 * </p>
+	 * @since 9.2.0
+	 */
+	default void invalidateTerminologyCachesOnly() {
+		invalidateCaches();
+	}
+
+	/**
 	 * Attempt to translate the given concept from one code system to another
 	 */
 	@Nullable
