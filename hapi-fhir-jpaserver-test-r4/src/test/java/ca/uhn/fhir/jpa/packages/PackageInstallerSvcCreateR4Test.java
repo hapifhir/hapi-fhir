@@ -727,6 +727,33 @@ public class PackageInstallerSvcCreateR4Test extends BaseJpaR4Test {
 		assertThat(outcome.getResourcesInstalled()).containsEntry("CodeSystem", 1);
 	}
 
+	@Test
+	void installPackage_codeSystemWithDotInPropertyCode_installsAndExpands() throws IOException {
+		CodeSystem codeSystem = new CodeSystem();
+		codeSystem.setUrl("http://example.com/cs-dotted-property");
+		codeSystem.setContent(CodeSystem.CodeSystemContentMode.COMPLETE);
+		codeSystem.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		codeSystem.addConcept().setCode("A").addProperty().setCode("my.status").setValue(new CodeType("active"));
+		codeSystem.addConcept().setCode("B").addProperty().setCode("my.status").setValue(new CodeType("retired"));
+		NpmPackage pkg = createPackageWithResources(new ResourceEntry("CodeSystem-dotted.json", codeSystem, "CodeSystem"));
+
+		PackageInstallOutcomeJson outcome = mySvc.install(createInstallationSpec(packageToBytes(pkg)));
+		myTerminologyDeferredStorageSvc.saveAllDeferred();
+
+		assertThat(outcome.getResourcesInstalled()).containsEntry("CodeSystem", 1);
+		ValueSet valueSet = new ValueSet();
+		valueSet.getCompose()
+			.addInclude()
+			.setSystem(codeSystem.getUrl())
+			.addFilter()
+			.setProperty("my.status")
+			.setOp(ValueSet.FilterOperator.EQUAL)
+			.setValue("active");
+		assertThat(myTermSvc.expandValueSet(null, valueSet).getExpansion().getContains())
+			.extracting(ValueSet.ValueSetExpansionContainsComponent::getCode)
+			.containsExactly("A");
+	}
+
 	// Created by Claude Opus 4.6
 	@Test
 	void install_dryRun_newResource_reportsAddedResource() throws IOException {

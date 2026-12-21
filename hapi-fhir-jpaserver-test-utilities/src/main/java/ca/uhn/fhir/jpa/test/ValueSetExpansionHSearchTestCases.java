@@ -35,11 +35,16 @@ import org.apache.lucene.search.BooleanQuery;
 import org.apache.lucene.search.IndexSearcher;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.CodeSystem;
+import org.hl7.fhir.r4.model.Coding;
+import org.hl7.fhir.r4.model.StringType;
+import org.hl7.fhir.r4.model.Type;
 import org.hl7.fhir.r4.model.ValueSet;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -1865,6 +1870,84 @@ public abstract class ValueSetExpansionHSearchTestCases extends BaseJpaR4Test {
 
 		}
 
+	}
+
+	/**
+	 * Filters on concept properties whose code contains characters that are special to the search index
+	 */
+	@Nested
+	class TestPropertyCodeCharacters {
+
+		@ParameterizedTest
+		@ValueSource(strings = {
+			"my.status", ".a", "a.", ".", "a..b", "http://hl7.org/fhir/concept-properties#status",
+			"a%b", "a:b", "a/b", "a#b", "a*b", "a?b", "a\\b", "a\"b", "a'b", "a_b", "a$b", "a[b", "a{b", "a|b", "aéb", "a%2Eb", "a b"
+		})
+		void expandValueSet_propertyFilter_matchesExpectedCodes(String thePropertyCode) {
+			CodeSystem codeSystem = newCodeSystem();
+			addConcept(codeSystem, "A", thePropertyCode, new StringType("one"));
+			addConcept(codeSystem, "B", thePropertyCode, new StringType("two"));
+			codeSystem.addConcept().setCode("C");
+			store(codeSystem);
+
+			assertThat(expand(thePropertyCode, ValueSet.FilterOperator.EQUAL, "one")).containsExactly("A");
+			assertThat(expand(thePropertyCode, ValueSet.FilterOperator.IN, "one,two")).containsExactlyInAnyOrder("A", "B");
+			assertThat(expand(thePropertyCode, ValueSet.FilterOperator.NOTIN, "one")).containsExactlyInAnyOrder("B", "C");
+			assertThat(expand(thePropertyCode, ValueSet.FilterOperator.EXISTS, "true")).containsExactlyInAnyOrder("A", "B");
+			assertThat(expand(thePropertyCode, ValueSet.FilterOperator.REGEX, "^o.*")).containsExactly("A");
+		}
+
+		@Test
+		void expandValueSet_similarPropertyCodes_matchesOnlyTheFilteredProperty() {
+			CodeSystem codeSystem = newCodeSystem();
+			addConcept(codeSystem, "A", "my.status", new StringType("one"));
+			addConcept(codeSystem, "B", "my%2Estatus", new StringType("one"));
+			addConcept(codeSystem, "C", "my_status", new StringType("one"));
+			store(codeSystem);
+
+			assertThat(expand("my.status", ValueSet.FilterOperator.EQUAL, "one")).containsExactly("A");
+			assertThat(expand("my%2Estatus", ValueSet.FilterOperator.EQUAL, "one")).containsExactly("B");
+			assertThat(expand("my_status", ValueSet.FilterOperator.EQUAL, "one")).containsExactly("C");
+		}
+
+		@Test
+		void expandValueSet_codingPropertyCodeWithDot_matchesOnCodeAndDisplay() {
+			CodeSystem codeSystem = newCodeSystem();
+			addConcept(codeSystem, "A", "my.coding", new Coding("http://example.com/other", "one", "Display One"));
+			addConcept(codeSystem, "B", "my.coding", new Coding("http://example.com/other", "two", "Display Two"));
+			store(codeSystem);
+
+			assertThat(expand("my.coding", ValueSet.FilterOperator.EQUAL, "one")).containsExactly("A");
+			assertThat(expand("my.coding", ValueSet.FilterOperator.EQUAL, "Display Two")).containsExactly("B");
+		}
+
+		private CodeSystem newCodeSystem() {
+			CodeSystem codeSystem = new CodeSystem();
+			codeSystem.setUrl(CS_URL);
+			codeSystem.setContent(CodeSystem.CodeSystemContentMode.COMPLETE);
+			return codeSystem;
+		}
+
+		private void addConcept(CodeSystem theCodeSystem, String theCode, String thePropertyCode, Type thePropertyValue) {
+			theCodeSystem.addConcept().setCode(theCode).addProperty().setCode(thePropertyCode).setValue(thePropertyValue);
+		}
+
+		private void store(CodeSystem theCodeSystem) {
+			myCodeSystemDao.create(theCodeSystem, mySrd);
+			myTerminologyDeferredStorageSvc.saveAllDeferred();
+		}
+
+		private List<String> expand(String thePropertyCode, ValueSet.FilterOperator theOperator, String theValue) {
+			ValueSet valueSet = new ValueSet();
+			valueSet.getCompose()
+				.addInclude()
+				.setSystem(CS_URL)
+				.addFilter()
+				.setProperty(thePropertyCode)
+				.setOp(theOperator)
+				.setValue(theValue);
+			return toCodesContains(myTermSvc.expandValueSet(null, valueSet).getExpansion().getContains());
+		}
 	}
 
 	/**

@@ -170,7 +170,7 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import static ca.uhn.fhir.jpa.batch2.jobs.term.base.TerminologyConstants.LOINC_URI;
-import static ca.uhn.fhir.jpa.entity.TermConceptPropertyBinder.CONCEPT_PROPERTY_PREFIX_NAME;
+import static ca.uhn.fhir.jpa.entity.TermConceptPropertyBinder.toIndexFieldName;
 import static ca.uhn.fhir.jpa.term.TermReadSvcUtil.isLoincUnversioned;
 import static java.lang.String.join;
 import static java.util.stream.Collectors.joining;
@@ -1528,10 +1528,10 @@ public class TermReadSvcImpl implements ITermReadSvc {
 		String value = theFilter.getValue();
 		if (theFilter.getOp() == ValueSet.FilterOperator.EXISTS) {
 			// EXISTS has no value and is thus handled differently
-			Term term = new Term(CONCEPT_PROPERTY_PREFIX_NAME + theFilter.getProperty());
+			Term term = new Term(toIndexFieldName(theFilter.getProperty()));
 			theB.must(theF.exists().field(term.field()));
 		} else {
-			Term term = new Term(CONCEPT_PROPERTY_PREFIX_NAME + theFilter.getProperty(), value);
+			Term term = new Term(toIndexFieldName(theFilter.getProperty()), value);
 			switch (theFilter.getOp()) {
 				case EQUAL:
 					theB.must(theF.match().field(term.field()).matching(term.text()));
@@ -1592,9 +1592,7 @@ public class TermReadSvcImpl implements ITermReadSvc {
 			value = value.substring(1);
 		}
 
-		theB.must(theF.regexp()
-				.field(CONCEPT_PROPERTY_PREFIX_NAME + theFilter.getProperty())
-				.matching(value));
+		theB.must(theF.regexp().field(toIndexFieldName(theFilter.getProperty())).matching(value));
 	}
 
 	private void handleFilterLoincCopyright(
@@ -1624,11 +1622,11 @@ public class TermReadSvcImpl implements ITermReadSvc {
 	}
 
 	private void addFilterLoincCopyrightLoinc(SearchPredicateFactory theF, BooleanPredicateClausesStep<?, ?> theB) {
-		theB.mustNot(theF.exists().field(CONCEPT_PROPERTY_PREFIX_NAME + "EXTERNAL_COPYRIGHT_NOTICE"));
+		theB.mustNot(theF.exists().field(toIndexFieldName("EXTERNAL_COPYRIGHT_NOTICE")));
 	}
 
 	private void addFilterLoincCopyright3rdParty(SearchPredicateFactory theF, BooleanPredicateClausesStep<?, ?> theB) {
-		theB.must(theF.exists().field(CONCEPT_PROPERTY_PREFIX_NAME + "EXTERNAL_COPYRIGHT_NOTICE"));
+		theB.must(theF.exists().field(toIndexFieldName("EXTERNAL_COPYRIGHT_NOTICE")));
 	}
 
 	@SuppressWarnings("EnumSwitchStatementWhichMissesCases")
@@ -1764,7 +1762,7 @@ public class TermReadSvcImpl implements ITermReadSvc {
 			BooleanPredicateClausesStep<?, ?> theB,
 			ValueSet.ConceptSetFilterComponent theFilter) {
 		boolean wantExists = parseRequiredBoolean(theFilter);
-		PredicateFinalStep hasProperty = theF.exists().field(CONCEPT_PROPERTY_PREFIX_NAME + theFilter.getProperty());
+		PredicateFinalStep hasProperty = theF.exists().field(toIndexFieldName(theFilter.getProperty()));
 		if (wantExists) {
 			theB.must(hasProperty);
 		} else {
@@ -1783,7 +1781,7 @@ public class TermReadSvcImpl implements ITermReadSvc {
 			BooleanPredicateClausesStep<?, ?> theB,
 			ValueSet.ConceptSetFilterComponent theFilter) {
 		boolean wantFlagged = parseRequiredBoolean(theFilter);
-		Term term = new Term(CONCEPT_PROPERTY_PREFIX_NAME + theFilter.getProperty(), "true");
+		Term term = new Term(toIndexFieldName(theFilter.getProperty()), "true");
 		PredicateFinalStep flaggedTrue = theF.match().field(term.field()).matching(term.text());
 		if (wantFlagged) {
 			theB.must(flaggedTrue);
@@ -1858,7 +1856,7 @@ public class TermReadSvcImpl implements ITermReadSvc {
 	private void addLoincFilterParentChildEqual(
 			SearchPredicateFactory f, BooleanPredicateClausesStep<?, ?> b, String theProperty, String theValue) {
 		logFilteringValueOnProperty(theValue, theProperty);
-		b.must(f.match().field(CONCEPT_PROPERTY_PREFIX_NAME + theProperty).matching(theValue));
+		b.must(f.match().field(toIndexFieldName(theProperty)).matching(theValue));
 	}
 
 	private void handleFilterConceptAndCode(
@@ -1962,7 +1960,7 @@ public class TermReadSvcImpl implements ITermReadSvc {
 	}
 
 	private Term getPropertyTerm(String theProperty, String theValue) {
-		return new Term(CONCEPT_PROPERTY_PREFIX_NAME + theProperty, theValue);
+		return new Term(toIndexFieldName(theProperty), theValue);
 	}
 
 	private List<Term> getAncestorTerms(String theSystem, String theProperty, String theValue) {
