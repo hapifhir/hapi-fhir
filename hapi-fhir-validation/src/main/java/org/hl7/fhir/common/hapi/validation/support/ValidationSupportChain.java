@@ -401,16 +401,10 @@ public class ValidationSupportChain implements IValidationSupport {
 			evictFromCache(theResource, canonicalUrl.url());
 		}
 
-		// evict the compound structures from the expiring cache
-		// do not evict from the non-expiring cache, let it do its job
-		// The next fetch will trigger an async reload
-		if (myExpiringCache != null) {
-			for (FetchAllKey.TypeEnum key : FetchAllKey.TypeEnum.values()) {
-				myExpiringCache.invalidate(new FetchAllKey(key));
-			}
-		}
+		String resourceType = getFhirContext().getResourceType(theResource);
+		evictCompoundStructures(resourceType);
 
-		if (org.apache.commons.lang3.Strings.CS.equals(theResource.fhirType(), "StructureDefinition")) {
+		if (org.apache.commons.lang3.Strings.CS.equals(resourceType, "StructureDefinition")) {
 			myHaveFetchedAllStructureDefinitions = false;
 		}
 	}
@@ -429,6 +423,24 @@ public class ValidationSupportChain implements IValidationSupport {
 		}
 		synchronized (myStructureDefinitionsByUrl) {
 			myStructureDefinitionsByUrl.remove(theCanonicalUrl);
+		}
+	}
+
+	/**
+	 * Evict the compound structures from the expiring cache. Do not evict from the non-expiring cache,
+	 * let it do its job. The next fetch will trigger an async reload.
+	 * @param theResourceType the type of resource being evicted
+	 */
+	private void evictCompoundStructures(String theResourceType) {
+		if (myExpiringCache != null) {
+			myExpiringCache.invalidate(new FetchAllKey(FetchAllKey.TypeEnum.ALL));
+
+			if (org.apache.commons.lang3.Strings.CS.equals("StructureDefinition", theResourceType)) {
+				myExpiringCache.invalidate(new FetchAllKey(FetchAllKey.TypeEnum.ALL_STRUCTUREDEFINITIONS));
+				myExpiringCache.invalidate(new FetchAllKey(FetchAllKey.TypeEnum.ALL_NON_BASE_STRUCTUREDEFINITIONS));
+			} else if (org.apache.commons.lang3.Strings.CS.equals("SearchParameter", theResourceType)) {
+				myExpiringCache.invalidate(new FetchAllKey(FetchAllKey.TypeEnum.ALL_SEARCHPARAMETERS));
+			}
 		}
 	}
 
