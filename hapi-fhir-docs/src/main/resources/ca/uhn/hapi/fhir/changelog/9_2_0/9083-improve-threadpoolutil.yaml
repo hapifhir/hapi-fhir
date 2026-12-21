@@ -1,0 +1,4 @@
+---
+type: perf
+issue: 9083
+title: "ThreadPoolUtil currently requires the core threads count and the max thread count to be equal if the queue size is bigger than 0, because the existing underlying executor prefers to add to the queue over growing the pool, and only grows the pool beyond the core pool size if the queue is full. This change grows the pool immediately if the max threads count has not yet been reached, and only adds tasks to the queue if the max thread count has already been reached."
