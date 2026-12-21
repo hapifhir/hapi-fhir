@@ -2599,10 +2599,15 @@ public abstract class BaseTransactionProcessor {
 	}
 
 	private IFhirResourceDao getDaoOrThrowException(Class<? extends IBaseResource> theClass) {
-		IFhirResourceDao<? extends IBaseResource> dao = myDaoRegistry.getResourceDaoOrNull(theClass);
+		String type = myContext.getResourceType(theClass);
+		IFhirResourceDao<? extends IBaseResource> dao = null;
+		if (myDaoRegistry.isResourceTypeSupported(type)) {
+			dao = myDaoRegistry.getResourceDaoOrNull(theClass);
+		}
 		if (dao == null) {
-			Set<String> types = new TreeSet<>(myDaoRegistry.getRegisteredDaoTypes());
-			String type = myContext.getResourceType(theClass);
+			Set<String> types = myDaoRegistry.getRegisteredDaoTypes().stream()
+					.filter(myDaoRegistry::isResourceTypeSupported)
+					.collect(Collectors.toCollection(TreeSet::new));
 			String msg = myContext
 					.getLocalizer()
 					.getMessage(BaseTransactionProcessor.class, "unsupportedResourceType", type, types.toString());
@@ -2703,7 +2708,7 @@ public abstract class BaseTransactionProcessor {
 		}
 		IFhirResourceDao<? extends IBaseResource> dao = null;
 		if (resType != null) {
-			dao = myDaoRegistry.getResourceDao(resType.getImplementingClass());
+			dao = getDaoOrThrowException(resType.getImplementingClass());
 		}
 		if (dao == null) {
 			String msg =

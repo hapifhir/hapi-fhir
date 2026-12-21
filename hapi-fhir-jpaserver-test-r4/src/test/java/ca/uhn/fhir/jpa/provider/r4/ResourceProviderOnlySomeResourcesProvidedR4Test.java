@@ -1,8 +1,12 @@
 package ca.uhn.fhir.jpa.provider.r4;
 
+import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.provider.BaseResourceProviderR4Test;
+import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
+import ca.uhn.fhir.util.BundleBuilder;
+import org.hl7.fhir.r4.model.Bundle;
 import org.hl7.fhir.r4.model.Patient;
 import org.hl7.fhir.r4.model.Practitioner;
 import org.junit.jupiter.api.Test;
@@ -15,6 +19,7 @@ import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @SuppressWarnings("Duplicates")
 @ContextConfiguration(classes = {ResourceProviderOnlySomeResourcesProvidedR4Test.OnlySomeResourcesProvidedCtxConfig.class})
@@ -44,6 +49,20 @@ public class ResourceProviderOnlySomeResourcesProvidedR4Test extends BaseResourc
 					arg -> assertThat(arg).doesNotContain("OperationDefinition")
 				);
 		}
+	}
+
+	@Test
+	void testTransactionWithUnsupportedResourceType() {
+		Practitioner pract = new Practitioner();
+		pract.setActive(true);
+		BundleBuilder bundleBuilder = new BundleBuilder(myFhirContext);
+		bundleBuilder.addTransactionCreateEntry(pract);
+		Bundle transaction = bundleBuilder.getBundleTyped();
+
+		assertThatThrownBy(() -> myClient.transaction().withBundle(transaction).execute())
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessageContaining(Msg.code(544))
+			.hasMessageContaining("Resource Practitioner is not supported on this server");
 	}
 
 	@org.springframework.context.annotation.Configuration
