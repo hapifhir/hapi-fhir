@@ -35,8 +35,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 
 public final class ThreadPoolUtil {
-	private ThreadPoolUtil() {
-	}
+	private ThreadPoolUtil() {}
 
 	/**
 	 * Creates a fixed-size thread pool with {@literal thePoolSize} threads
@@ -64,7 +63,7 @@ public final class ThreadPoolUtil {
 	 */
 	@Nonnull
 	public static ThreadPoolTaskExecutor newThreadPool(
-		int theCorePoolSize, int theMaxPoolSize, String theThreadNamePrefix) {
+			int theCorePoolSize, int theMaxPoolSize, String theThreadNamePrefix) {
 		return newThreadPool(theCorePoolSize, theMaxPoolSize, theThreadNamePrefix, 0);
 	}
 
@@ -99,9 +98,9 @@ public final class ThreadPoolUtil {
 	 */
 	@Nonnull
 	public static ThreadPoolTaskExecutor newThreadPool(
-		int theCorePoolSize, int theMaxPoolSize, String theThreadNamePrefix, int theQueueCapacity) {
+			int theCorePoolSize, int theMaxPoolSize, String theThreadNamePrefix, int theQueueCapacity) {
 		return newThreadPool(
-			theCorePoolSize, theMaxPoolSize, theThreadNamePrefix, theQueueCapacity, null, new BlockPolicy());
+				theCorePoolSize, theMaxPoolSize, theThreadNamePrefix, theQueueCapacity, null, new BlockPolicy());
 	}
 
 	/**
@@ -136,18 +135,18 @@ public final class ThreadPoolUtil {
 	 */
 	@Nonnull
 	public static ThreadPoolTaskExecutor newThreadPool(
-		int theCorePoolSize,
-		int theMaxPoolSize,
-		String theThreadNamePrefix,
-		int theQueueCapacity,
-		RejectedExecutionHandler theRejectedExecutionHandler) {
+			int theCorePoolSize,
+			int theMaxPoolSize,
+			String theThreadNamePrefix,
+			int theQueueCapacity,
+			RejectedExecutionHandler theRejectedExecutionHandler) {
 		return newThreadPool(
-			theCorePoolSize,
-			theMaxPoolSize,
-			theThreadNamePrefix,
-			theQueueCapacity,
-			null,
-			theRejectedExecutionHandler);
+				theCorePoolSize,
+				theMaxPoolSize,
+				theThreadNamePrefix,
+				theQueueCapacity,
+				null,
+				theRejectedExecutionHandler);
 	}
 
 	/**
@@ -183,24 +182,18 @@ public final class ThreadPoolUtil {
 	 */
 	@Nonnull
 	public static ThreadPoolTaskExecutor newThreadPool(
-		int theCorePoolSize,
-		int theMaxPoolSize,
-		@Nonnull String theThreadNamePrefix,
-		int theQueueCapacity,
-		@Nullable TaskDecorator theTaskDecorator,
-		@Nullable RejectedExecutionHandler theRejectedExecutionHandler) {
+			int theCorePoolSize,
+			int theMaxPoolSize,
+			@Nonnull String theThreadNamePrefix,
+			int theQueueCapacity,
+			@Nullable TaskDecorator theTaskDecorator,
+			@Nullable RejectedExecutionHandler theRejectedExecutionHandler) {
 		Validate.isTrue(
-			theCorePoolSize <= theMaxPoolSize,
-			"The max pool size must be greater than or equal to the core pool size");
-		Validate.isTrue(
-			theCorePoolSize >= 0,
-			"The core pool size must be >= 0");
-		Validate.isTrue(
-			theMaxPoolSize >= 1,
-			"The max pool size must be >= 1");
-		Validate.isTrue(
-			theQueueCapacity >= 0,
-			"The queue capacity must be >= 0");
+				theCorePoolSize <= theMaxPoolSize,
+				"The max pool size must be greater than or equal to the core pool size");
+		Validate.isTrue(theCorePoolSize >= 0, "The core pool size must be >= 0");
+		Validate.isTrue(theMaxPoolSize >= 1, "The max pool size must be >= 1");
+		Validate.isTrue(theQueueCapacity >= 0, "The queue capacity must be >= 0");
 		Validate.notBlank(theThreadNamePrefix, "Thread name prefix must not be blank");
 		String threadNamePrefix = theThreadNamePrefix;
 		if (!threadNamePrefix.endsWith("-")) {
@@ -221,7 +214,6 @@ public final class ThreadPoolUtil {
 		return asyncTaskExecutor;
 	}
 
-
 	private static class EagerThreadPoolTaskExecutor extends ThreadPoolTaskExecutor {
 
 		@Nonnull
@@ -236,10 +228,10 @@ public final class ThreadPoolUtil {
 		@Nonnull
 		@Override
 		protected ExecutorService initializeExecutor(
-			@Nonnull ThreadFactory threadFactory, @Nonnull RejectedExecutionHandler rejectedExecutionHandler) {
+				@Nonnull ThreadFactory threadFactory, @Nonnull RejectedExecutionHandler rejectedExecutionHandler) {
 
-			ThreadPoolExecutor executor = (ThreadPoolExecutor) super.initializeExecutor(
-				threadFactory, new EagerRejectionHandler(rejectedExecutionHandler));
+			ThreadPoolExecutor executor = (ThreadPoolExecutor)
+					super.initializeExecutor(threadFactory, new EagerRejectionHandler(rejectedExecutionHandler));
 
 			if (executor.getQueue() instanceof EagerQueue eagerQueue) {
 				eagerQueue.setExecutor(executor);
@@ -266,7 +258,7 @@ public final class ThreadPoolUtil {
 				// If we haven't hit maxPoolSize and no threads are idle, refuse to queue
 				// so ThreadPoolExecutor creates a new thread instead.
 				if (executor.getPoolSize() < executor.getMaximumPoolSize()
-					&& executor.getActiveCount() >= executor.getPoolSize()) {
+						&& executor.getActiveCount() >= executor.getPoolSize()) {
 					return false;
 				}
 				return super.offer(runnable);
@@ -291,5 +283,4 @@ public final class ThreadPoolUtil {
 			}
 		}
 	}
-
 }
