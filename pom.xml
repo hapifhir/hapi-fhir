@@ -1045,7 +1045,7 @@
 	</licenses>
 
 	<properties>
-		<fhir_core_version>6.10.4</fhir_core_version>
+		<fhir_core_version>7.0.9</fhir_core_version>
 		<spotless_version>2.41.1</spotless_version>
 		<spotless.exclude.pattern>**/test/**/*.java</spotless.exclude.pattern>
 		<surefire_jvm_args>-Dfile.encoding=UTF-8 -Xmx2048m -Dspring.test.extension.context.scope=test_class</surefire_jvm_args>
@@ -1137,8 +1137,9 @@
 		-->
 		<otel_instrumentation.version>2.28.0</otel_instrumentation.version>
 		<otel_agent_for_testing.version>${otel_instrumentation.version}-alpha</otel_agent_for_testing.version>
-		<poi_version>4.1.2</poi_version>
+		<poi_version>5.4.1</poi_version>
 		<poi_ooxml_schemas_version>1.4</poi_ooxml_schemas_version>
+		<xmlbeans_version>5.3.0</xmlbeans_version>
 		<resteasy_version>6.2.10.Final</resteasy_version>
 		<ph_schematron_version>7.1.2</ph_schematron_version>
 		<ph_commons_version>9.5.4</ph_commons_version>
@@ -1298,11 +1299,12 @@
 				<artifactId>org.hl7.fhir.convertors</artifactId>
 				<version>${fhir_core_version}</version>
 				<exclusions>
-					<!-- Excluded because no HAPI FHIR class uses these jars, not because of a CVE -->
+					<!-- Core 7 switched to the org.codelibs xpp3 fork. HAPI keeps org.ogce:xpp3 to avoid duplicate org.xmlpull classes -->
 					<exclusion>
-						<groupId>ca.uhn.hapi.fhir</groupId>
-						<artifactId>org.hl7.fhir.model</artifactId>
+						<groupId>org.codelibs</groupId>
+						<artifactId>xpp3</artifactId>
 					</exclusion>
+					<!-- Excluded because no HAPI FHIR class uses these jars, not because of a CVE -->
 					<exclusion>
 						<groupId>ca.uhn.hapi.fhir</groupId>
 						<artifactId>org.hl7.fhir.support</artifactId>
@@ -1321,32 +1323,72 @@
 				<groupId>ca.uhn.hapi.fhir</groupId>
 				<artifactId>org.hl7.fhir.dstu2</artifactId>
 				<version>${fhir_core_version}</version>
+				<exclusions>
+					<!-- Core 7 switched to the org.codelibs xpp3 fork. HAPI keeps org.ogce:xpp3 to avoid duplicate org.xmlpull classes -->
+					<exclusion>
+						<groupId>org.codelibs</groupId>
+						<artifactId>xpp3</artifactId>
+					</exclusion>
+				</exclusions>
 			</dependency>
 			<dependency>
 				<groupId>ca.uhn.hapi.fhir</groupId>
 				<artifactId>org.hl7.fhir.dstu2016may</artifactId>
 				<version>${fhir_core_version}</version>
+				<exclusions>
+					<!-- Core 7 switched to the org.codelibs xpp3 fork. HAPI keeps org.ogce:xpp3 to avoid duplicate org.xmlpull classes -->
+					<exclusion>
+						<groupId>org.codelibs</groupId>
+						<artifactId>xpp3</artifactId>
+					</exclusion>
+				</exclusions>
 			</dependency>
 			<dependency>
 				<groupId>ca.uhn.hapi.fhir</groupId>
 				<artifactId>org.hl7.fhir.dstu3</artifactId>
 				<version>${fhir_core_version}</version>
+				<exclusions>
+					<!-- Core 7 switched to the org.codelibs xpp3 fork. HAPI keeps org.ogce:xpp3 to avoid duplicate org.xmlpull classes -->
+					<exclusion>
+						<groupId>org.codelibs</groupId>
+						<artifactId>xpp3</artifactId>
+					</exclusion>
+				</exclusions>
 			</dependency>
 			<dependency>
 				<groupId>ca.uhn.hapi.fhir</groupId>
 				<artifactId>org.hl7.fhir.r4</artifactId>
 				<version>${fhir_core_version}</version>
+				<exclusions>
+					<!-- Core 7 switched to the org.codelibs xpp3 fork. HAPI keeps org.ogce:xpp3 to avoid duplicate org.xmlpull classes -->
+					<exclusion>
+						<groupId>org.codelibs</groupId>
+						<artifactId>xpp3</artifactId>
+					</exclusion>
+				</exclusions>
 			</dependency>
 			<dependency>
 				<groupId>ca.uhn.hapi.fhir</groupId>
 				<artifactId>org.hl7.fhir.r4b</artifactId>
 				<version>${fhir_core_version}</version>
+				<exclusions>
+					<!-- Core 7 switched to the org.codelibs xpp3 fork. HAPI keeps org.ogce:xpp3 to avoid duplicate org.xmlpull classes -->
+					<exclusion>
+						<groupId>org.codelibs</groupId>
+						<artifactId>xpp3</artifactId>
+					</exclusion>
+				</exclusions>
 			</dependency>
 			<dependency>
 				<groupId>ca.uhn.hapi.fhir</groupId>
 				<artifactId>org.hl7.fhir.r5</artifactId>
 				<version>${fhir_core_version}</version>
 				<exclusions>
+					<!-- Core 7 switched to the org.codelibs xpp3 fork. HAPI keeps org.ogce:xpp3 to avoid duplicate org.xmlpull classes -->
+					<exclusion>
+						<groupId>org.codelibs</groupId>
+						<artifactId>xpp3</artifactId>
+					</exclusion>
 					<!-- Excluded because no HAPI FHIR class uses these jars, not because of a CVE -->
 					<exclusion>
 						<groupId>org.eclipse.jgit</groupId>
@@ -1363,6 +1405,11 @@
 				<artifactId>org.hl7.fhir.utilities</artifactId>
 				<version>${fhir_core_version}</version>
 				<exclusions>
+					<!-- Core 7 switched to the org.codelibs xpp3 fork. HAPI keeps org.ogce:xpp3 to avoid duplicate org.xmlpull classes -->
+					<exclusion>
+						<groupId>org.codelibs</groupId>
+						<artifactId>xpp3</artifactId>
+					</exclusion>
 					<exclusion>
 						<groupId>commons-net</groupId>
 						<artifactId>commons-net</artifactId>
@@ -1374,11 +1421,12 @@
 				<artifactId>org.hl7.fhir.validation</artifactId>
 				<version>${fhir_core_version}</version>
 				<exclusions>
-					<!-- Excluded because no HAPI FHIR class uses these jars, not because of a CVE -->
+					<!-- Core 7 switched to the org.codelibs xpp3 fork. HAPI keeps org.ogce:xpp3 to avoid duplicate org.xmlpull classes -->
 					<exclusion>
-						<groupId>ca.uhn.hapi.fhir</groupId>
-						<artifactId>org.hl7.fhir.model</artifactId>
+						<groupId>org.codelibs</groupId>
+						<artifactId>xpp3</artifactId>
 					</exclusion>
+					<!-- Excluded because no HAPI FHIR class uses these jars, not because of a CVE -->
 					<exclusion>
 						<groupId>ca.uhn.hapi.fhir</groupId>
 						<artifactId>org.hl7.fhir.support</artifactId>
@@ -2145,11 +2193,23 @@
 				<groupId>org.apache.poi</groupId>
 				<artifactId>poi-ooxml</artifactId>
 				<version>${poi_version}</version>
+				<exclusions>
+					<exclusion>
+						<groupId>org.apache.poi</groupId>
+						<artifactId>poi-ooxml-lite</artifactId>
+					</exclusion>
+				</exclusions>
 			</dependency>
 			<dependency>
 				<groupId>org.apache.poi</groupId>
-				<artifactId>poi-ooxml-schemas</artifactId>
+				<artifactId>poi-ooxml-full</artifactId>
 				<version>${poi_version}</version>
+			</dependency>
+			<dependency>
+				<!-- POI 5.x needs xmlbeans 5.x. Without this, ooxml-schemas 1.4 pulls in xmlbeans 3.0.1. -->
+				<groupId>org.apache.xmlbeans</groupId>
+				<artifactId>xmlbeans</artifactId>
+				<version>${xmlbeans_version}</version>
 			</dependency>
 			<dependency>
 				<groupId>org.apache.velocity</groupId>

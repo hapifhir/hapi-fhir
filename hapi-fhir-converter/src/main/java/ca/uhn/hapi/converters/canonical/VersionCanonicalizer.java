@@ -36,15 +36,24 @@ import org.hl7.fhir.convertors.advisors.impl.BaseAdvisor_14_50;
 import org.hl7.fhir.convertors.advisors.impl.BaseAdvisor_30_40;
 import org.hl7.fhir.convertors.advisors.impl.BaseAdvisor_30_50;
 import org.hl7.fhir.convertors.advisors.impl.BaseAdvisor_40_50;
+import org.hl7.fhir.convertors.advisors.impl.BaseAdvisor_40_N;
 import org.hl7.fhir.convertors.advisors.impl.BaseAdvisor_43_50;
+import org.hl7.fhir.convertors.advisors.impl.BaseAdvisor_43_N;
+import org.hl7.fhir.convertors.advisors.impl.BaseAdvisor_50_N;
 import org.hl7.fhir.convertors.factory.VersionConvertorFactory_10_40;
 import org.hl7.fhir.convertors.factory.VersionConvertorFactory_10_50;
+import org.hl7.fhir.convertors.factory.VersionConvertorFactory_10_N;
 import org.hl7.fhir.convertors.factory.VersionConvertorFactory_14_40;
 import org.hl7.fhir.convertors.factory.VersionConvertorFactory_14_50;
+import org.hl7.fhir.convertors.factory.VersionConvertorFactory_14_N;
 import org.hl7.fhir.convertors.factory.VersionConvertorFactory_30_40;
 import org.hl7.fhir.convertors.factory.VersionConvertorFactory_30_50;
+import org.hl7.fhir.convertors.factory.VersionConvertorFactory_30_N;
 import org.hl7.fhir.convertors.factory.VersionConvertorFactory_40_50;
+import org.hl7.fhir.convertors.factory.VersionConvertorFactory_40_N;
 import org.hl7.fhir.convertors.factory.VersionConvertorFactory_43_50;
+import org.hl7.fhir.convertors.factory.VersionConvertorFactory_43_N;
+import org.hl7.fhir.convertors.factory.VersionConvertorFactory_50_N;
 import org.hl7.fhir.dstu2.model.Resource;
 import org.hl7.fhir.instance.model.api.IBase;
 import org.hl7.fhir.instance.model.api.IBaseCoding;
@@ -95,6 +104,9 @@ public class VersionCanonicalizer {
 	private static final BaseAdvisor_43_50 ADVISOR_43_50 = new BaseAdvisor_43_50(false);
 	private static final BaseAdvisor_14_40 ADVISOR_14_40 = new BaseAdvisor_14_40(false);
 	private static final BaseAdvisor_14_50 ADVISOR_14_50 = new BaseAdvisor_14_50(false);
+	private static final BaseAdvisor_40_N ADVISOR_40_N = new BaseAdvisor_40_N(false);
+	private static final BaseAdvisor_43_N ADVISOR_43_N = new BaseAdvisor_43_N(false);
+	private static final BaseAdvisor_50_N ADVISOR_50_N = new BaseAdvisor_50_N(false);
 
 	private final IStrategy myStrategy;
 	private final FhirContext myContext;
@@ -284,6 +296,28 @@ public class VersionCanonicalizer {
 		return myStrategy.codeSystemToValidatorCanonical(theResource);
 	}
 
+	/**
+	 * Converts a resource from this canonicalizer's FHIR version to the R6-based model
+	 * ({@code org.hl7.fhir.model.core}) used by the org.hl7.fhir.core validator.
+	 *
+	 * @param theResource The resource, in this canonicalizer's FHIR version
+	 * @return The converted resource
+	 */
+	public org.hl7.fhir.model.core.Resource resourceToValidatorModel(IBaseResource theResource) {
+		return myStrategy.resourceToValidatorModel(theResource);
+	}
+
+	/**
+	 * Converts a resource from the R6-based validator model ({@code org.hl7.fhir.model.core})
+	 * back to this canonicalizer's FHIR version.
+	 *
+	 * @param theResource The resource, in the validator model
+	 * @return The converted resource, in this canonicalizer's FHIR version
+	 */
+	public IBaseResource resourceFromValidatorModel(org.hl7.fhir.model.core.Resource theResource) {
+		return myStrategy.resourceFromValidatorModel(theResource);
+	}
+
 	public IBaseResource auditEventFromCanonical(AuditEvent theResource) {
 		return myStrategy.auditEventFromCanonical(theResource);
 	}
@@ -354,6 +388,10 @@ public class VersionCanonicalizer {
 		org.hl7.fhir.r5.model.ValueSet valueSetToValidatorCanonical(IBaseResource theResource);
 
 		org.hl7.fhir.r5.model.CodeSystem codeSystemToValidatorCanonical(IBaseResource theResource);
+
+		org.hl7.fhir.model.core.Resource resourceToValidatorModel(IBaseResource theResource);
+
+		IBaseResource resourceFromValidatorModel(org.hl7.fhir.model.core.Resource theResource);
 
 		IBaseResource searchParameterFromCanonical(SearchParameter theResource);
 
@@ -535,6 +573,16 @@ public class VersionCanonicalizer {
 		}
 
 		@Override
+		public org.hl7.fhir.model.core.Resource resourceToValidatorModel(IBaseResource theResource) {
+			return VersionConvertorFactory_10_N.convertResource(reencodeToHl7Org(theResource), ADVISOR_10_50);
+		}
+
+		@Override
+		public IBaseResource resourceFromValidatorModel(org.hl7.fhir.model.core.Resource theResource) {
+			return reencodeFromHl7Org(VersionConvertorFactory_10_N.convertResource(theResource, ADVISOR_10_50));
+		}
+
+		@Override
 		public IBaseResource auditEventFromCanonical(AuditEvent theResource) {
 			Resource hl7Org = VersionConvertorFactory_10_40.convertResource(theResource, ADVISOR_10_40);
 			return reencodeFromHl7Org(hl7Org);
@@ -689,6 +737,17 @@ public class VersionCanonicalizer {
 		}
 
 		@Override
+		public org.hl7.fhir.model.core.Resource resourceToValidatorModel(IBaseResource theResource) {
+			return VersionConvertorFactory_14_N.convertResource(
+					(org.hl7.fhir.dstu2016may.model.Resource) theResource, ADVISOR_14_50);
+		}
+
+		@Override
+		public IBaseResource resourceFromValidatorModel(org.hl7.fhir.model.core.Resource theResource) {
+			return VersionConvertorFactory_14_N.convertResource(theResource, ADVISOR_14_50);
+		}
+
+		@Override
 		public IBaseResource auditEventFromCanonical(AuditEvent theResource) {
 			return VersionConvertorFactory_14_40.convertResource(theResource, ADVISOR_14_40);
 		}
@@ -803,6 +862,17 @@ public class VersionCanonicalizer {
 		}
 
 		@Override
+		public org.hl7.fhir.model.core.Resource resourceToValidatorModel(IBaseResource theResource) {
+			return VersionConvertorFactory_30_N.convertResource(
+					(org.hl7.fhir.dstu3.model.Resource) theResource, ADVISOR_30_50);
+		}
+
+		@Override
+		public IBaseResource resourceFromValidatorModel(org.hl7.fhir.model.core.Resource theResource) {
+			return VersionConvertorFactory_30_N.convertResource(theResource, ADVISOR_30_50);
+		}
+
+		@Override
 		public IBaseResource auditEventFromCanonical(AuditEvent theResource) {
 			return VersionConvertorFactory_30_40.convertResource(theResource, ADVISOR_30_40);
 		}
@@ -908,6 +978,17 @@ public class VersionCanonicalizer {
 		@Override
 		public IBaseResource searchParameterFromCanonical(SearchParameter theResource) {
 			return VersionConvertorFactory_40_50.convertResource(theResource, ADVISOR_40_50);
+		}
+
+		@Override
+		public org.hl7.fhir.model.core.Resource resourceToValidatorModel(IBaseResource theResource) {
+			return VersionConvertorFactory_40_N.convertResource(
+					(org.hl7.fhir.r4.model.Resource) theResource, ADVISOR_40_N);
+		}
+
+		@Override
+		public IBaseResource resourceFromValidatorModel(org.hl7.fhir.model.core.Resource theResource) {
+			return VersionConvertorFactory_40_N.convertResource(theResource, ADVISOR_40_N);
 		}
 
 		@Override
@@ -1045,6 +1126,17 @@ public class VersionCanonicalizer {
 		}
 
 		@Override
+		public org.hl7.fhir.model.core.Resource resourceToValidatorModel(IBaseResource theResource) {
+			return VersionConvertorFactory_43_N.convertResource(
+					(org.hl7.fhir.r4b.model.Resource) theResource, ADVISOR_43_N);
+		}
+
+		@Override
+		public IBaseResource resourceFromValidatorModel(org.hl7.fhir.model.core.Resource theResource) {
+			return VersionConvertorFactory_43_N.convertResource(theResource, ADVISOR_43_N);
+		}
+
+		@Override
 		public IBaseResource auditEventFromCanonical(AuditEvent theResource) {
 			org.hl7.fhir.r5.model.AuditEvent r5 = (org.hl7.fhir.r5.model.AuditEvent)
 					VersionConvertorFactory_40_50.convertResource(theResource, ADVISOR_40_50);
@@ -1152,6 +1244,17 @@ public class VersionCanonicalizer {
 		@Override
 		public IBaseResource searchParameterFromCanonical(SearchParameter theResource) {
 			return theResource;
+		}
+
+		@Override
+		public org.hl7.fhir.model.core.Resource resourceToValidatorModel(IBaseResource theResource) {
+			return VersionConvertorFactory_50_N.convertResource(
+					(org.hl7.fhir.r5.model.Resource) theResource, ADVISOR_50_N);
+		}
+
+		@Override
+		public IBaseResource resourceFromValidatorModel(org.hl7.fhir.model.core.Resource theResource) {
+			return VersionConvertorFactory_50_N.convertResource(theResource, ADVISOR_50_N);
 		}
 
 		@Override

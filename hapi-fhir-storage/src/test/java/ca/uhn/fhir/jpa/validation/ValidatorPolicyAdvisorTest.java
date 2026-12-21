@@ -1,6 +1,6 @@
 package ca.uhn.fhir.jpa.validation;
 
-import org.hl7.fhir.r5.utils.validation.constants.ReferenceValidationPolicy;
+import org.hl7.fhir.services.validation.constants.ReferenceValidationPolicy;
 import org.hl7.fhir.utilities.i18n.I18nConstants;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
