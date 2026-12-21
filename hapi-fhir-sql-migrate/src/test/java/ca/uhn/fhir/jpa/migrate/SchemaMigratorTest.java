@@ -6,7 +6,9 @@ import ca.uhn.fhir.jpa.migrate.entity.HapiMigrationEntity;
 import ca.uhn.fhir.jpa.migrate.taskdef.AddTableRawSqlTask;
 import ca.uhn.fhir.jpa.migrate.taskdef.BaseTask;
 import ca.uhn.fhir.jpa.migrate.taskdef.BaseTest;
+import ca.uhn.fhir.jpa.migrate.taskdef.InitializeSchemaTask;
 import ca.uhn.fhir.jpa.migrate.taskdef.MigrationTaskExecutionResultEnum;
+import ca.uhn.fhir.jpa.migrate.tasks.api.ISchemaInitializationProvider;
 import ca.uhn.fhir.jpa.migrate.tasks.api.TaskFlagEnum;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Lists;
@@ -24,6 +26,7 @@ import java.util.Set;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -180,6 +183,33 @@ public class SchemaMigratorTest extends BaseTest {
 	@Nonnull
 	private SchemaMigrator createTableMigrator() {
 		return createSchemaMigrator("SOMETABLE", "create table SOMETABLE (PID bigint not null, TEXTCOL varchar(255))", "1");
+	}
+
+	/**
+	 * A server that migrates at startup can set a baseline version through SchemaMigrator.
+	 */
+	@ParameterizedTest(name = "{index}: {0}")
+	@MethodSource("data")
+	void testBaselineVersion_existingSchemaWithoutHistory(Supplier<TestDatabaseDetails> theTestDatabaseDetails) throws SQLException {
+		before(theTestDatabaseDetails);
+		executeSql("create table SOMETABLE (PID bigint not null, TEXTCOL varchar(255))");
+		ISchemaInitializationProvider provider = mock(ISchemaInitializationProvider.class);
+		when(provider.getSchemaExistsIndicatorTable()).thenReturn("SOMETABLE");
+		when(provider.canInitializeSchema()).thenReturn(true);
+		when(provider.isEnabled()).thenReturn(true);
+		when(provider.getSchemaDescription()).thenReturn("TEST");
+		InitializeSchemaTask initializeSchemaTask = new InitializeSchemaTask("1", "1", provider);
+		AddTableRawSqlTask laterTask = createAddTableTask("SOMEOTHERTABLE", "create table SOMEOTHERTABLE (PID bigint not null)", "2");
+
+		SchemaMigrator schemaMigrator = createSchemaMigrator(initializeSchemaTask, laterTask);
+		assertThatThrownBy(schemaMigrator::migrate)
+			.isInstanceOf(HapiMigrationException.class)
+			.hasMessageContaining("--baseline-version");
+
+		schemaMigrator.setBaselineVersion("0.0.0");
+		schemaMigrator.migrate();
+
+		assertThat(JdbcUtils.getTableNames(getConnectionProperties())).contains("SOMEOTHERTABLE");
 	}
 
 	@Nonnull

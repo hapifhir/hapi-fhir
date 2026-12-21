@@ -23,8 +23,11 @@ import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.jpa.migrate.dao.HapiMigrationDao;
 import ca.uhn.fhir.jpa.migrate.entity.HapiMigrationEntity;
 import ca.uhn.fhir.jpa.migrate.taskdef.BaseTask;
+import ca.uhn.fhir.jpa.migrate.taskdef.MigrationTaskExecutionResultEnum;
+import jakarta.annotation.Nonnull;
 import org.flywaydb.core.api.MigrationVersion;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
@@ -57,8 +60,27 @@ public class HapiMigrationStorageSvc {
 	 *
 	 * @return a list of migration versions that have been successfully run against the database
 	 */
-	Set<MigrationVersion> fetchAppliedMigrationVersions() {
+	@Nonnull
+	public Set<MigrationVersion> fetchAppliedMigrationVersions() {
 		return myHapiMigrationDao.fetchSuccessfulMigrationVersions();
+	}
+
+	/**
+	 * @return all entries of the migration table except the record that the table was created
+	 */
+	@Nonnull
+	public List<HapiMigrationEntity> fetchRecordedMigrations() {
+		return myHapiMigrationDao.findAll();
+	}
+
+	/**
+	 * Deletes the given entries of the migration table
+	 *
+	 * @return the number of deleted entries
+	 */
+	public int deleteRecordedMigrations(@Nonnull List<HapiMigrationEntity> theEntries) {
+		return myHapiMigrationDao.deleteByInstalledRanks(
+				theEntries.stream().map(HapiMigrationEntity::getPid).toList());
 	}
 
 	/**
@@ -83,6 +105,17 @@ public class HapiMigrationStorageSvc {
 		if (theBaseTask.getExecutionResult() != null) {
 			entity.setResult(theBaseTask.getExecutionResult().name());
 		}
+		myHapiMigrationDao.save(entity);
+	}
+
+	/**
+	 * Records the task as applied by a baseline version, without executing it.
+	 */
+	public void saveTaskAsBaselined(@Nonnull BaseTask theBaseTask) {
+		HapiMigrationEntity entity = HapiMigrationEntity.fromBaseTask(theBaseTask);
+		entity.setExecutionTime(0);
+		entity.setSuccess(true);
+		entity.setResult(MigrationTaskExecutionResultEnum.BASELINED.name());
 		myHapiMigrationDao.save(entity);
 	}
 

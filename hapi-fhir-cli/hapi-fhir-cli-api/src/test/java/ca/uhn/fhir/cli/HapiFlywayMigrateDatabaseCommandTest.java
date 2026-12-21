@@ -5,6 +5,7 @@ import ca.uhn.fhir.jpa.migrate.JdbcUtils;
 import ca.uhn.fhir.jpa.migrate.SchemaMigrator;
 import ca.uhn.fhir.jpa.migrate.dao.HapiMigrationDao;
 import ca.uhn.fhir.jpa.migrate.entity.HapiMigrationEntity;
+import ca.uhn.fhir.jpa.migrate.taskdef.MigrationTaskExecutionResultEnum;
 import ca.uhn.fhir.jpa.util.RandomTextUtils;
 import ca.uhn.fhir.system.HapiSystemProperties;
 import com.google.common.base.Charsets;
@@ -35,6 +36,7 @@ import java.util.Set;
 
 import static org.apache.commons.lang3.StringUtils.isBlank;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -226,7 +228,7 @@ public class HapiFlywayMigrateDatabaseCommandTest {
 	}
 
 	@Test
-	public void testMigrateFrom340_dryRun_whenNoMigrationTableExists() throws IOException, SQLException {
+	void testMigrateFrom340_whenNoMigrationTableExists_requiresBaseline() throws IOException, SQLException {
 
 		File location = getLocation("migrator_h2_test_340_dryrun");
 
@@ -252,9 +254,85 @@ public class HapiFlywayMigrateDatabaseCommandTest {
 			"-r"
 		};
 
+		assertThatThrownBy(() -> App.main(args))
+			.isInstanceOf(CommandFailureException.class)
+			.hasMessageContaining("--baseline-version");
+	}
+
+	@Test
+	void testMigrateFrom340_whenNoMigrationTableExists_withBaselineVersion_executesMigration()
+			throws IOException, SQLException {
+
+		File location = getLocation("migrator_h2_test_340_with_baseline");
+
+		String url = "jdbc:h2:" + location.getAbsolutePath();
+		DriverTypeEnum.ConnectionProperties connectionProperties =
+				DriverTypeEnum.H2_EMBEDDED.newConnectionProperties(url, "", "");
+
+		executeSqlStatements(connectionProperties, "/persistence_create_h2_340.sql");
+		seedDatabase340(connectionProperties);
+
+		String[] args = new String[]{
+			BaseFlywayMigrateDatabaseCommand.MIGRATE_DATABASE,
+			"-d", "H2_EMBEDDED",
+			"-u", url,
+			"-n", "",
+			"-p", "",
+			"--baseline-version", "3.4.0"
+		};
+
 		App.main(args);
 
-		assertThat(JdbcUtils.getTableNames(connectionProperties)).doesNotContain("FLY_HFJ_MIGRATION");
+		assertThat(JdbcUtils.getTableNames(connectionProperties))
+				.contains("HFJ_RES_REINDEX_JOB")
+				.doesNotContain("HFJ_SEARCH_PARM");
+
+		// The migrations up to 3.4.0 are recorded as baselined, the later ones were executed
+		List<HapiMigrationEntity> migrations = new HapiMigrationDao(
+						connectionProperties.getDataSource(),
+						connectionProperties.getDriverType(),
+						SchemaMigrator.HAPI_FHIR_MIGRATION_TABLENAME)
+				.findAll()
+				.stream()
+				.filter(t -> t.getVersion() != null)
+				.toList();
+		String baselined = MigrationTaskExecutionResultEnum.BASELINED.name();
+		assertThat(migrations)
+				.filteredOn(t -> baselined.equals(t.getResult()))
+				.isNotEmpty()
+				.allSatisfy(t -> assertThat(t.getVersion()).matches("3\\.[34]\\.0\\..*"));
+		assertThat(migrations)
+				.filteredOn(t -> !baselined.equals(t.getResult()))
+				.isNotEmpty()
+				.allSatisfy(t -> assertThat(t.getVersion()).doesNotMatch("3\\.[34]\\.0\\..*"));
+	}
+
+	@Test
+	void testMigrateFrom340_whenMigrationHistoryExists_rejectsBaselineVersion() throws IOException, SQLException {
+
+		File location = getLocation("migrator_h2_test_340_with_history_and_baseline");
+
+		String url = "jdbc:h2:" + location.getAbsolutePath();
+		DriverTypeEnum.ConnectionProperties connectionProperties = DriverTypeEnum.H2_EMBEDDED.newConnectionProperties(url, "", "");
+		HapiMigrationDao hapiMigrationDao = new HapiMigrationDao(connectionProperties.getDataSource(), connectionProperties.getDriverType(), SchemaMigrator.HAPI_FHIR_MIGRATION_TABLENAME);
+
+		String initSql = "/persistence_create_h2_340.sql";
+		executeSqlStatements(connectionProperties, initSql);
+		seedDatabase340(connectionProperties);
+		seedDatabaseMigration340(hapiMigrationDao);
+
+		String[] args = new String[]{
+			BaseFlywayMigrateDatabaseCommand.MIGRATE_DATABASE,
+			"-d", "H2_EMBEDDED",
+			"-u", url,
+			"-n", "",
+			"-p", "",
+			"--baseline-version", "3.4.0"
+		};
+
+		assertThatThrownBy(() -> App.main(args))
+			.isInstanceOf(CommandFailureException.class)
+			.hasMessageContaining("Remove the baseline version");
 	}
 
 	@Nonnull
