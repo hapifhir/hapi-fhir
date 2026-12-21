@@ -77,7 +77,9 @@
 <th:block th:if="${value}" th:fragment="renderValue (value)">
    <th:block th:if="${value} != null" th:object="${value}">
       <th:block th:switch="*{getClass().getSimpleName()}">
-         <th:block th:case="'Quantity'" th:text="*{getValue()}">Result</th:block>
+         <th:block th:case="'Quantity'">
+            <th:block th:replace="~{:: renderQuantity (quantity=${value})}">Result</th:block>
+         </th:block>
          <th:block th:case="'DateTimeType'" th:text="*{getValue()}">Result</th:block>
          <th:block th:case="'CodeableConcept'">
             <th:block th:replace=":: codeableConcept (cc=${value}, attr='display')">Result</th:block>
@@ -90,9 +92,17 @@
 <th:block th:if="${value}" th:fragment="renderValueUnit (value)">
    <th:block th:if="${value} != null" th:object="${value}">
       <th:block th:switch="*{getClass().getSimpleName()}">
-         <th:block th:case="'Quantity'" th:text="*{getUnit()}">Unit</th:block>
+         <th:block th:case="'Quantity'" th:text="*{hasUnit() ? getUnit() : getCode()}">Unit</th:block>
       </th:block>
    </th:block>
+</th:block>
+
+<!--/* Quantity including comparator */-->
+
+<th:block th:if="${quantity}" th:fragment="renderQuantity (quantity)">
+   <th:block th:text="${#strings.concatReplaceNulls('', 
+   quantity.getComparatorElement().getValueAsString(), 
+   quantity.getValueElement().getValueAsString())}">Quantity</th:block>
 </th:block>
 
 <!--/* Dates */-->
@@ -117,7 +127,7 @@
          </th:block>
          <th:block th:case="'Age'" th:text="*{getValue()}">Date</th:block>
          <th:block th:case="'Range'"
-                   th:text="*{#strings.concatReplaceNulls('', getLow().getValueAsString(), ' - ', getHigh().getValueAsString() )}">Date
+                   th:text="*{#strings.concatReplaceNulls('', getLow().getValue(), ' - ', getHigh().getValue() )}">Date
          </th:block>
          <th:block th:case="'StringType'" th:text="*{getValue()}">Date</th:block>
       </th:block>
