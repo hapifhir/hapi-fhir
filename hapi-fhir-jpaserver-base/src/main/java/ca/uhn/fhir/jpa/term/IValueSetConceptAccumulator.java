@@ -28,6 +28,11 @@ import java.util.Collection;
 
 public interface IValueSetConceptAccumulator {
 
+	/**
+	 * The value {@link #getCapacityRemaining()} returns for an accumulator that accepts any number of concepts.
+	 */
+	int NO_CAPACITY_LIMIT = Integer.MAX_VALUE;
+
 	void addMessage(String theMessage);
 
 	/**
@@ -77,18 +82,20 @@ public interface IValueSetConceptAccumulator {
 	void excludeConcept(String theSystem, String theCode);
 
 	/**
-	 * @return how many more concepts this accumulator accepts, or {@code null} for no limit. An accumulator that builds
-	 * an expansion to return, such as an {@code $expand} response, returns its remaining capacity. An accumulator that
-	 * stores a pre-expansion returns {@code null}: the pre-expansion must hold every concept of the ValueSet.
+	 * @return how many more concepts this accumulator accepts, or {@link #NO_CAPACITY_LIMIT} for no limit. An
+	 * accumulator that builds an expansion to return, such as an {@code $expand} response, returns its remaining
+	 * capacity. An accumulator that stores a pre-expansion returns {@link #NO_CAPACITY_LIMIT}: the pre-expansion must
+	 * hold every concept of the ValueSet.
 	 */
-	@Nullable
-	default Integer getCapacityRemaining() {
-		return null;
+	default int getCapacityRemaining() {
+		return NO_CAPACITY_LIMIT;
 	}
 
-	@Nullable
-	default Integer getSkipCountRemaining() {
-		return null;
+	/**
+	 * @return The number of concepts this accumulator still skips before it adds any
+	 */
+	default int getSkipCountRemaining() {
+		return 0;
 	}
 
 	default boolean isTrackingHierarchy() {

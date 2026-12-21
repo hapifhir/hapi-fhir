@@ -1,0 +1,8 @@
+---
+type: fix
+issue: 8989
+title: "Previously, a `ValueSet` that excluded a pre-expanded `ValueSet` could keep some of the excluded codes. This
+  happened in `$expand` and in `:in` and `:not-in` searches, when the first `ValueSet` was not pre-expanded itself.
+  The number of codes removed was capped by the room left in the expansion. For example, with the default count of
+  1,000 and 990 included codes, only the first 10 excluded codes were removed. All excluded codes are now removed.
+  Pre-expansions had the same problem, fixed by issue 9004."
