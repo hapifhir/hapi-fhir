@@ -71,6 +71,11 @@
 							<artifactId>okhttp</artifactId>
 							<version>${okhttp_version}</version>
 						</dependency>
+						<dependency>
+							<groupId>org.codelibs</groupId>
+							<artifactId>xpp3</artifactId>
+							<version>${xpp3_javadoc_version}</version>
+						</dependency>
 					</additionalDependencies>
 				</configuration>
 			</plugin>
@@ -165,11 +170,6 @@
 		<dependency>
 			<groupId>com.google.code.gson</groupId>
 			<artifactId>gson</artifactId>
-			<optional>true</optional>
-		</dependency>
-		<dependency>
-			<groupId>org.ogce</groupId>
-			<artifactId>xpp3</artifactId>
 			<optional>true</optional>
 		</dependency>
 		<dependency>

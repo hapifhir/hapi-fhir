@@ -65,11 +65,6 @@
 			<artifactId>ST4</artifactId>
 			<optional>true</optional>
 		</dependency>
-		<dependency>
-			<groupId>org.ogce</groupId>
-			<artifactId>xpp3</artifactId>
-			<optional>true</optional>
-		</dependency>
 
 
 		<!--
@@ -137,7 +132,7 @@
 		</dependency>
 		<dependency>
 			<groupId>org.apache.poi</groupId>
-			<artifactId>poi-ooxml-schemas</artifactId>
+			<artifactId>poi-ooxml-full</artifactId>
 			<optional>true</optional>
 		</dependency>
 		<dependency>
@@ -296,6 +291,11 @@
 							<groupId>com.github.spotbugs</groupId>
 							<artifactId>spotbugs-annotations</artifactId>
 							<version>${spotbugs_annotations_version}</version>
+						</dependency>
+						<dependency>
+							<groupId>org.codelibs</groupId>
+							<artifactId>xpp3</artifactId>
+							<version>${xpp3_javadoc_version}</version>
 						</dependency>
 					</additionalDependencies>
 				</configuration>

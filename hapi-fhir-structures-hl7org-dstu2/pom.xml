@@ -65,11 +65,6 @@
 		</dependency>
 
 		<dependency>
-			<groupId>org.ogce</groupId>
-			<artifactId>xpp3</artifactId>
-			<optional>true</optional>
-		</dependency>
-		<dependency>
 			<groupId>org.fhir</groupId>
 			<artifactId>ucum</artifactId>
 			<optional>true</optional>
@@ -263,6 +258,11 @@
 							<groupId>com.github.spotbugs</groupId>
 							<artifactId>spotbugs-annotations</artifactId>
 							<version>${spotbugs_annotations_version}</version>
+						</dependency>
+						<dependency>
+							<groupId>org.codelibs</groupId>
+							<artifactId>xpp3</artifactId>
+							<version>${xpp3_javadoc_version}</version>
 						</dependency>
 					</additionalDependencies>
 				</configuration>

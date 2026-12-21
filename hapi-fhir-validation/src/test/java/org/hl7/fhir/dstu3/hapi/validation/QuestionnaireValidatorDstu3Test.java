@@ -101,7 +101,7 @@ public class QuestionnaireValidatorDstu3Test extends BaseValidationTestWithInlin
 
 			ValidationResult errors = myVal.validateWithResult(q);
 			ourLog.info(errors.toString());
-			assertEquals(true, errors.isSuccessful());
+			assertThat(errors.isSuccessful()).isTrue();
 			assertThat(errors.getMessages()).isEmpty();
 		}
 		for (String extensionDomainToTest : extensionDomainsToTest) {
@@ -117,7 +117,7 @@ public class QuestionnaireValidatorDstu3Test extends BaseValidationTestWithInlin
 			ValidationResult errors = myVal.validateWithResult(q);
 			ourLog.info(errors.toString());
 			assertThat(errors.isSuccessful()).isTrue();
-			assertThat(errors.getMessages().get(1).getMessage()).contains("and a coding should come from this value set unless it has no suitable code (note that the validator cannot judge what is suitable) (codes = null#text-box)");
+			assertThat(errors.getMessages().get(1).getMessage()).contains("and a coding SHALL come from this value set unless it has no suitable code (note that the validator cannot judge what is suitable) (codes = null#text-box)");
 		}
 	}
 
