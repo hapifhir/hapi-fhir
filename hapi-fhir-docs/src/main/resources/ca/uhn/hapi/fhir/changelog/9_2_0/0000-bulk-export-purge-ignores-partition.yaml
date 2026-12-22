@@ -1,0 +1,6 @@
+---
+type: fix
+title: "Previously, with partitioning enabled, the scheduled purge of expired bulk export files looked for the files in the
+  default partition only. Files exported from another partition were never deleted, although their job was. The purge now
+  deletes the files from the partition that the export ran in. Also, a job that can't be purged no longer stops the purge
+  of the other expired jobs. Files left behind by earlier purges are not cleaned up by this change."
