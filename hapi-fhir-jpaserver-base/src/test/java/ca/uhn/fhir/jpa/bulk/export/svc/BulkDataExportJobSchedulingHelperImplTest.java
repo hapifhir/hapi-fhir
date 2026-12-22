@@ -1,6 +1,7 @@
 package ca.uhn.fhir.jpa.bulk.export.svc;
 
 import ca.uhn.fhir.batch2.api.IJobPersistence;
+import ca.uhn.fhir.batch2.api.IJobStepExecutionServices;
 import ca.uhn.fhir.batch2.model.JobInstance;
 import ca.uhn.fhir.batch2.model.StatusEnum;
 import ca.uhn.fhir.context.FhirContext;
@@ -9,6 +10,7 @@ import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.api.dao.IFhirResourceDao;
 import ca.uhn.fhir.jpa.api.model.BulkExportJobResults;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
+import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
 import ca.uhn.fhir.util.Batch2JobDefinitionConstants;
 import ca.uhn.fhir.util.JsonUtil;
 import jakarta.annotation.Nonnull;
@@ -44,6 +46,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.same;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -65,6 +71,8 @@ public class BulkDataExportJobSchedulingHelperImplTest {
 	private DaoRegistry myDaoRegistry;
 	@Mock
 	private IFhirResourceDao<IBaseBinary> myBinaryDao;
+	@Mock
+	private IJobStepExecutionServices myJobStepExecutionServices;
 	@Captor
 	private ArgumentCaptor<Date> myCutoffCaptor;
 	private BulkDataExportJobSchedulingHelperImpl myBulkDataExportJobSchedulingHelper;
@@ -275,6 +283,33 @@ public class BulkDataExportJobSchedulingHelperImplTest {
 		assertThat(cutoffDate).isInSameMinuteWindowAs(computeDateFromConfig(expectedRetentionHours));
 	}
 
+	@Test
+	void purgeExpiredFiles_withPartitionedJobs_deletesEachBinaryWithItsJobsRequestDetails() {
+		List<JobInstance> jobInstances = getJobInstances(1, StatusEnum.COMPLETED, StatusEnum.COMPLETED);
+		setupTestEnabled(1, jobInstances);
+		SystemRequestDetails requestDetails0 = new SystemRequestDetails();
+		SystemRequestDetails requestDetails1 = new SystemRequestDetails();
+		doReturn(requestDetails0).when(myJobStepExecutionServices).newRequestDetails(jobInstances.get(0));
+		doReturn(requestDetails1).when(myJobStepExecutionServices).newRequestDetails(jobInstances.get(1));
+
+		myBulkDataExportJobSchedulingHelper.purgeExpiredFiles();
+
+		verify(myBinaryDao).delete(eq(toId("COMPLETED0-binary-0")), same(requestDetails0));
+		verify(myBinaryDao).delete(eq(toId("COMPLETED1-binary-0")), same(requestDetails1));
+	}
+
+	@Test
+	void purgeExpiredFiles_whenOneJobFails_keepsThatJobAndPurgesTheOthers() {
+		List<JobInstance> jobInstances = getJobInstances(1, StatusEnum.COMPLETED, StatusEnum.COMPLETED);
+		setupTestEnabled(1, jobInstances);
+		doThrow(new ResourceNotFoundException("Unknown partition")).when(myBinaryDao).delete(eq(toId("COMPLETED0-binary-0")), any(SystemRequestDetails.class));
+
+		myBulkDataExportJobSchedulingHelper.purgeExpiredFiles();
+
+		verify(myJpaJobPersistence, never()).deleteInstanceAndChunks("COMPLETED0");
+		verify(myJpaJobPersistence).deleteInstanceAndChunks("COMPLETED1");
+	}
+
 	@Nonnull
 	private Date computeDateFromConfig(int theExpectedRetentionHours) {
 		return Date.from(LocalDateTime.now()
@@ -296,7 +331,7 @@ public class BulkDataExportJobSchedulingHelperImplTest {
 	}
 
 	private void setupTest(boolean theIsEnabled, int theRetentionHours, List<JobInstance> theJobInstances, boolean theIsEnableBinaryMocks) {
-		myBulkDataExportJobSchedulingHelper = new BulkDataExportJobSchedulingHelperImpl(myDaoRegistry, myTxManager, myStorageSettings, myBulkExportHelperSvc, myJpaJobPersistence, myTxTemplate);
+		myBulkDataExportJobSchedulingHelper = new BulkDataExportJobSchedulingHelperImpl(myDaoRegistry, myTxManager, myStorageSettings, myBulkExportHelperSvc, myJpaJobPersistence, myTxTemplate, myJobStepExecutionServices);
 
 		when(myStorageSettings.isEnableTaskBulkExportJobExecution()).thenReturn(theIsEnabled);
 
@@ -346,6 +381,8 @@ public class BulkDataExportJobSchedulingHelperImplTest {
 
 		when(myBulkExportHelperSvc.toId(anyString()))
 			.thenAnswer(theInvocationOnMock -> toId(theInvocationOnMock.getArgument(0)));
+
+		lenient().when(myJobStepExecutionServices.newRequestDetails(any())).thenAnswer(t -> new SystemRequestDetails());
 
 		when(myDaoRegistry.getResourceDao(Binary.class.getSimpleName())).thenReturn(myBinaryDao);
 	}

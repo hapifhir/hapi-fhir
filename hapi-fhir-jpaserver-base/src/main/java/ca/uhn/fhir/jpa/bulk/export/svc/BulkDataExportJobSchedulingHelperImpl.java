@@ -20,6 +20,7 @@
 package ca.uhn.fhir.jpa.bulk.export.svc;
 
 import ca.uhn.fhir.batch2.api.IJobPersistence;
+import ca.uhn.fhir.batch2.api.IJobStepExecutionServices;
 import ca.uhn.fhir.batch2.model.JobInstance;
 import ca.uhn.fhir.batch2.model.StatusEnum;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
@@ -35,6 +36,7 @@ import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.util.Batch2JobDefinitionConstants;
 import ca.uhn.fhir.util.JsonUtil;
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import jakarta.annotation.PostConstruct;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.time.DateUtils;
@@ -68,8 +70,14 @@ public class BulkDataExportJobSchedulingHelperImpl implements IBulkDataExportJob
 	private final JpaStorageSettings myDaoConfig;
 	private final BulkExportHelperService myBulkExportHelperSvc;
 	private final IJobPersistence myJpaJobPersistence;
+	private final IJobStepExecutionServices myJobStepExecutionServices;
 	private TransactionTemplate myTxTemplate;
 
+	/**
+	 * @deprecated Use the constructor that takes an {@link IJobStepExecutionServices}. This one purges files from the
+	 * default partition only.
+	 */
+	@Deprecated(since = "9.2.0", forRemoval = true)
 	public BulkDataExportJobSchedulingHelperImpl(
 			DaoRegistry theDaoRegistry,
 			PlatformTransactionManager theTxManager,
@@ -77,12 +85,31 @@ public class BulkDataExportJobSchedulingHelperImpl implements IBulkDataExportJob
 			BulkExportHelperService theBulkExportHelperSvc,
 			IJobPersistence theJpaJobPersistence,
 			TransactionTemplate theTxTemplate) {
+		this(
+				theDaoRegistry,
+				theTxManager,
+				theDaoConfig,
+				theBulkExportHelperSvc,
+				theJpaJobPersistence,
+				theTxTemplate,
+				theJobInstance -> new SystemRequestDetails());
+	}
+
+	public BulkDataExportJobSchedulingHelperImpl(
+			@Nonnull DaoRegistry theDaoRegistry,
+			@Nonnull PlatformTransactionManager theTxManager,
+			@Nonnull JpaStorageSettings theDaoConfig,
+			@Nonnull BulkExportHelperService theBulkExportHelperSvc,
+			@Nonnull IJobPersistence theJpaJobPersistence,
+			@Nullable TransactionTemplate theTxTemplate,
+			@Nonnull IJobStepExecutionServices theJobStepExecutionServices) {
 		myDaoRegistry = theDaoRegistry;
 		myTxManager = theTxManager;
 		myDaoConfig = theDaoConfig;
 		myBulkExportHelperSvc = theBulkExportHelperSvc;
 		myJpaJobPersistence = theJpaJobPersistence;
 		myTxTemplate = theTxTemplate;
+		myJobStepExecutionServices = theJobStepExecutionServices;
 	}
 
 	@PostConstruct
@@ -134,39 +161,45 @@ public class BulkDataExportJobSchedulingHelperImpl implements IBulkDataExportJob
 		for (JobInstance jobInstance : jobInstancesToDelete) {
 			ourLog.info("Deleting batch 2 bulk export job: {}", jobInstance);
 
-			myTxTemplate.execute(t -> {
-				final Optional<JobInstance> optJobInstanceForInstanceId =
-						myJpaJobPersistence.fetchInstance(jobInstance.getInstanceId());
+			try {
+				myTxTemplate.execute(t -> {
+					final Optional<JobInstance> optJobInstanceForInstanceId =
+							myJpaJobPersistence.fetchInstance(jobInstance.getInstanceId());
 
-				if (optJobInstanceForInstanceId.isEmpty()) {
-					ourLog.error(
-							"Can't find job instance for ID: {} despite having retrieved it in the first step",
-							jobInstance.getInstanceId());
+					if (optJobInstanceForInstanceId.isEmpty()) {
+						ourLog.error(
+								"Can't find job instance for ID: {} despite having retrieved it in the first step",
+								jobInstance.getInstanceId());
+						return null;
+					}
+
+					final JobInstance jobInstanceForInstanceId = optJobInstanceForInstanceId.get();
+					ourLog.info("Deleting bulk export job: {}", jobInstanceForInstanceId);
+
+					// We need to keep these for investigation but we also need a process to manually delete these jobs
+					// once we're done investigating
+					if (StatusEnum.FAILED == jobInstanceForInstanceId.getStatus()) {
+						ourLog.info("skipping because the status is FAILED for ID: {}"
+								+ jobInstanceForInstanceId.getInstanceId());
+						return null;
+					}
+
+					purgeBinariesIfNeeded(jobInstanceForInstanceId, jobInstanceForInstanceId.getReport());
+
+					final String batch2BulkExportJobInstanceId = jobInstanceForInstanceId.getInstanceId();
+					ourLog.debug(
+							"*** About to delete batch 2 bulk export job with ID {}", batch2BulkExportJobInstanceId);
+
+					myJpaJobPersistence.deleteInstanceAndChunks(batch2BulkExportJobInstanceId);
+
+					ourLog.info("Finished deleting bulk export job: {}", jobInstance.getInstanceId());
+
 					return null;
-				}
-
-				final JobInstance jobInstanceForInstanceId = optJobInstanceForInstanceId.get();
-				ourLog.info("Deleting bulk export job: {}", jobInstanceForInstanceId);
-
-				// We need to keep these for investigation but we also need a process to manually delete these jobs once
-				// we're done investigating
-				if (StatusEnum.FAILED == jobInstanceForInstanceId.getStatus()) {
-					ourLog.info("skipping because the status is FAILED for ID: {}"
-							+ jobInstanceForInstanceId.getInstanceId());
-					return null;
-				}
-
-				purgeBinariesIfNeeded(jobInstanceForInstanceId, jobInstanceForInstanceId.getReport());
-
-				final String batch2BulkExportJobInstanceId = jobInstanceForInstanceId.getInstanceId();
-				ourLog.debug("*** About to delete batch 2 bulk export job with ID {}", batch2BulkExportJobInstanceId);
-
-				myJpaJobPersistence.deleteInstanceAndChunks(batch2BulkExportJobInstanceId);
-
-				ourLog.info("Finished deleting bulk export job: {}", jobInstance.getInstanceId());
-
-				return null;
-			});
+				});
+			} catch (Exception e) {
+				// One job that can't be purged must not stop the others. It is kept, so the next pass retries it.
+				ourLog.error("Failed to purge bulk export job: {}", jobInstance.getInstanceId(), e);
+			}
 
 			ourLog.info("Finished deleting bulk export jobs");
 		}
@@ -189,7 +222,9 @@ public class BulkDataExportJobSchedulingHelperImpl implements IBulkDataExportJob
 				for (String binaryId : binaryIds) {
 					ourLog.info("Purging batch 2 bulk export binary: {}", binaryId);
 					IIdType id = myBulkExportHelperSvc.toId(binaryId);
-					getBinaryDao().delete(id, new SystemRequestDetails());
+					// The Binary is in the partition the export ran in, so the request has to come from the job
+					getBinaryDao()
+							.delete(id, myJobStepExecutionServices.newRequestDetails(theJobInstanceForInstanceId));
 				}
 			}
 		} // else we can't know what the binary IDs are, so delete this job and move on
