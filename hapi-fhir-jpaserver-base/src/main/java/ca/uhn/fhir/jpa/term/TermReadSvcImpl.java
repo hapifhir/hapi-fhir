@@ -479,8 +479,8 @@ public class TermReadSvcImpl implements ITermReadSvc {
 			accumulator.addParameter().setName("count").setValue(new IntegerType(count));
 		}
 
-		myTxTemplate.executeWithoutResult(tx ->
-				expandValueSetIntoAccumulator(theValueSetToExpand, theExpansionOptions, accumulator, theFilter, true));
+		myTxTemplate.executeWithoutResult(tx -> expandValueSetIntoAccumulator(
+				theValueSetToExpand, theExpansionOptions, accumulator, theFilter, true, false));
 
 		if (accumulator.getTotalConcepts() != null) {
 			accumulator.setTotal(accumulator.getTotalConcepts());
@@ -512,7 +512,8 @@ public class TermReadSvcImpl implements ITermReadSvc {
 			ValueSetExpansionOptions theExpansionOptions,
 			IValueSetConceptAccumulator theAccumulator,
 			ExpansionFilter theFilter,
-			boolean theAdd) {
+			boolean theAdd,
+			boolean theIsIncludedValueSet) {
 		Optional<TermValueSet> optionalTermValueSet;
 		if (theValueSetToExpand.hasUrl()) {
 			if (theValueSetToExpand.hasVersion()) {
@@ -539,7 +540,12 @@ public class TermReadSvcImpl implements ITermReadSvc {
 							"valueSetExpandedUsingInMemoryExpansion",
 							getValueSetInfo(theValueSetToExpand));
 			theAccumulator.addMessage(msg);
-			doExpandValueSet(theExpansionOptions, theValueSetToExpand, theAccumulator, theFilter);
+			if (theIsIncludedValueSet) {
+				expandIncludedValueSetNotPreExpandedIntoAccumulator(
+						theExpansionOptions, theValueSetToExpand, theAccumulator, theFilter, theAdd);
+			} else {
+				doExpandValueSet(theExpansionOptions, theValueSetToExpand, theAccumulator, theFilter);
+			}
 			return;
 		}
 
@@ -557,7 +563,12 @@ public class TermReadSvcImpl implements ITermReadSvc {
 							termValueSet.getExpansionStatus().name(),
 							termValueSet.getExpansionStatus().getDescription());
 			theAccumulator.addMessage(msg);
-			doExpandValueSet(theExpansionOptions, theValueSetToExpand, theAccumulator, theFilter);
+			if (theIsIncludedValueSet) {
+				expandIncludedValueSetNotPreExpandedIntoAccumulator(
+						theExpansionOptions, theValueSetToExpand, theAccumulator, theFilter, theAdd);
+			} else {
+				doExpandValueSet(theExpansionOptions, theValueSetToExpand, theAccumulator, theFilter);
+			}
 			return;
 		}
 
@@ -576,6 +587,45 @@ public class TermReadSvcImpl implements ITermReadSvc {
 				theFilter,
 				theAdd,
 				myHibernatePropertiesProvider.isOracleDialect());
+	}
+
+	/**
+	 * Expands an included (or excluded) ValueSet that is not pre-expanded, in memory, and then adds
+	 * or removes its resulting net member concepts in the target accumulator according to theAdd.
+	 *
+	 * The ValueSet is expanded into a local accumulator first so that its own includes and excludes
+	 * are applied to it. Expanding it directly into the target accumulator would route this
+	 * ValueSet's excludes to the target's include (or exclude) pass, where they are ignored (see
+	 * {@link ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.Step2And3ExpandConceptsStep}), so
+	 * the ValueSet would contribute codes that its own compose excludes.
+	 */
+	private void expandIncludedValueSetNotPreExpandedIntoAccumulator(
+			ValueSetExpansionOptions theExpansionOptions,
+			ValueSet theValueSetToExpand,
+			IValueSetConceptAccumulator theAccumulator,
+			ExpansionFilter theFilter,
+			boolean theAdd) {
+		int maxCapacity = myStorageSettings.getMaximumExpansionSize();
+
+		ValueSetExpansionComponentWithConceptAccumulator localAccumulator =
+				new ValueSetExpansionComponentWithConceptAccumulator(
+						myContext, maxCapacity, theAccumulator.isTrackingHierarchy());
+		localAccumulator.setHardExpansionMaximumSize(maxCapacity);
+
+		doExpandValueSet(theExpansionOptions, theValueSetToExpand, localAccumulator, theFilter);
+
+		for (ValueSet.ValueSetExpansionContainsComponent concept : localAccumulator.getContains()) {
+			addCodeIfNotAlreadyAdded(
+					theAccumulator,
+					null,
+					theAdd,
+					concept.getSystem(),
+					concept.getCode(),
+					concept.getDisplay(),
+					null,
+					"",
+					concept.getVersion());
+		}
 	}
 
 	@Nonnull
@@ -1046,7 +1096,7 @@ public class TermReadSvcImpl implements ITermReadSvc {
 				}
 
 				expandValueSetIntoAccumulator(
-						valueSet, theExpansionOptions, theValueSetCodeAccumulator, subExpansionFilter, theAdd);
+						valueSet, theExpansionOptions, theValueSetCodeAccumulator, subExpansionFilter, theAdd, true);
 			}
 
 		} else {
