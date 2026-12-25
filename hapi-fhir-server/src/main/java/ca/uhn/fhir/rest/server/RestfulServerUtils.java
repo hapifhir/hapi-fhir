@@ -247,7 +247,9 @@ public class RestfulServerUtils {
 
 		StringBuilder b = new StringBuilder();
 		b.append(theServerBase);
-		requestPath = StringUtils.substringAfter(requestPath, tenantId);
+		if (isNotBlank(tenantId) && (requestPath.equals(tenantId) || requestPath.startsWith(tenantId + "/"))) {
+			requestPath = requestPath.substring(tenantId.length());
+		}
 
 		if (isNotBlank(requestPath)) {
 			requestPath = StringUtils.prependIfMissing(requestPath, "/");

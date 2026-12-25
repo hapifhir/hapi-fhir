@@ -1,0 +1,7 @@
+---
+type: fix
+issue: 9093
+title: "Previously, when the tenant ID was not part of the request path, for example with a tenant identification
+  strategy that reads the tenant from a header, the Bundle `self` link dropped the request path. If the tenant ID
+  occurred inside the path, the path was cut at that point. The tenant ID is now only removed from the start of
+  the path."
