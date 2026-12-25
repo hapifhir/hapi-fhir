@@ -1,0 +1,6 @@
+---
+type: fix
+issue: 9092
+title: "Previously, when a `STORAGE_PREACCESS_RESOURCES` hook was registered, a search with an `_offset` greater
+  than zero returned no `next` or `previous` link, and `Bundle.total` was set to the number of resources on the
+  page. The paging links and the total are now the same as without the hook."

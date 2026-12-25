@@ -1,6 +1,7 @@
 package ca.uhn.fhir.jpa.dao.r4;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import ca.uhn.fhir.interceptor.api.HookParams;
 import ca.uhn.fhir.interceptor.api.IAnonymousInterceptor;
 import ca.uhn.fhir.interceptor.api.IPointcut;
@@ -217,6 +218,35 @@ public class ConsentEventsDaoR4Test extends BaseJpaR4SystemTest {
 		runInTransaction(() -> assertEquals(0, mySearchEntityDao.count()));
 
 		assertThat(interceptedResourceIds).isEqualTo(myObservationIds);
+
+		assertEquals(theOffset, map.getOffset());
+		assertEquals(4, map.getCount());
+		assertEquals(theOffset, outcome.getCurrentPageOffset());
+		assertEquals(4, outcome.getCurrentPageSize());
+		assertNull(outcome.size());
+	}
+
+	@Test
+	public void testSearchAndBlockSome_UseOffsetSearch_LastPage() {
+		create50Observations();
+
+		AtomicInteger preAccessInterceptorCallCount = new AtomicInteger(0);
+		List<String> interceptedResourceIds = new ArrayList<>();
+		IAnonymousInterceptor interceptor = new PreAccessInterceptorCountingAndBlockOdd(preAccessInterceptorCallCount, interceptedResourceIds);
+		mySrdInterceptorService.registerAnonymousInterceptor(Pointcut.STORAGE_PREACCESS_RESOURCES, interceptor);
+
+		SearchParameterMap map = new SearchParameterMap();
+		map.setSort(new SortSpec(Observation.SP_IDENTIFIER, SortOrderEnum.ASC));
+		map.setCount(4);
+		map.setOffset(22);
+
+		IBundleProvider outcome = myObservationDao.search(map, mySrd);
+
+		List<String> returnedIdValues = toUnqualifiedVersionlessIdValues(outcome.getResources(0, 4));
+		assertEquals(myObservationIdsEvenOnly.subList(22, 25), returnedIdValues);
+		assertEquals(22, outcome.getCurrentPageOffset());
+		assertEquals(4, outcome.getCurrentPageSize());
+		assertEquals(25, outcome.size());
 	}
 
 	@Test
