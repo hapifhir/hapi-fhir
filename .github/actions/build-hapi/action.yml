@@ -1,0 +1,35 @@
+# Created by Claude Opus 5.5
+name: "Build HAPI"
+description: "Builds and installs every HAPI module without running or compiling tests."
+inputs:
+  cache-path:
+    description: "The path for the Maven cache"
+    required: false
+    default: "$HOME/.m2/repository"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Build with Maven
+      shell: bash
+      env:
+        MAVEN_CACHE_FOLDER: ${{ inputs.cache-path }}
+        MAVEN_OPTS: '-Xmx1024m -Dorg.slf4j.simpleLogger.showDateTime=true -Dorg.slf4j.simpleLogger.dateTimeFormat=HH:mm:ss,SSS -Duser.timezone=America/Toronto'
+      run: |
+        mvn clean install -P CI \
+          -Dmaven.test.skip=true -e -B \
+          -Dmaven.javadoc.skip=true \
+          -Dmaven.wagon.http.pool=false \
+          -Dmaven.repo.local=$MAVEN_CACHE_FOLDER \
+          -Dhttp.keepAlive=false \
+          -Dstyle.color=always -Djansi.force=true
+
+    # The checkstyle job's plugin dependencies are declared in the CHECKSTYLE profile, so the populate steps do not
+    # download them. One of them is hapi-fhir-checkstyle, which exists only once the build above has installed it.
+    - name: Resolve the Checkstyle Plugin
+      shell: bash
+      env:
+        MAVEN_CACHE_FOLDER: ${{ inputs.cache-path }}
+      run: |
+        mvn checkstyle:help -N -B -P CHECKSTYLE \
+          -Dmaven.repo.local=$MAVEN_CACHE_FOLDER

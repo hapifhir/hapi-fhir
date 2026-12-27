@@ -253,6 +253,39 @@ public class AsyncSubscriptionMessageSubmissionIT extends BaseSubscriptionsR4Tes
 	}
 
 	@Test
+	// The purpose of this test is to assert that fetching a batch never counts HFJ_RESOURCE_MODIFIED, which on a large
+	// backlog outlasts the query timeout.
+	void runDeliveryPass_withMoreRowsThanTheBatchSize_neverCountsTheRowsWaitingForSubmission() throws Exception {
+		// given more rows than fit in one batch
+		mySubscriptionSettings.setSubscriptionSubmissionBatchSize(SMALL_SUBMISSION_BATCH_SIZE);
+		myResourceModifiedDao.deleteAll();
+
+		SystemRequestDetails requestDetails = new SystemRequestDetails();
+		for (int i = 0; i < NUMBER_OF_ROWS_TO_SEED; i++) {
+			myPatientDao.create(new Patient(), requestDetails);
+		}
+		assertThat(myResourceModifiedDao.count()).isEqualTo(NUMBER_OF_ROWS_TO_SEED);
+
+		// when
+		myCaptureQueriesListener.clear();
+		myAsyncResourceModifiedSubmitterSvc.runDeliveryPass();
+		List<String> resourceModifiedSelects = myCaptureQueriesListener.getSelectQueries().stream()
+			.map(theQuery -> theQuery.getSql(false, false).toUpperCase(Locale.ROOT))
+			.filter(theSql -> theSql.contains(RESOURCE_MODIFIED_TABLE_NAME))
+			.toList();
+
+		// then - the batches were fetched without counting the table
+		assertThat(resourceModifiedSelects)
+			.isNotEmpty()
+			.noneMatch(theSql -> theSql.contains("COUNT("));
+
+		// then - the pass still drains every row
+		assertThat(myResourceModifiedDao.count()).isZero();
+
+		waitForQueueToDrain();
+	}
+
+	@Test
 	// the purpose of this test is to assert that no persisted row is lost when the broker rejects a message part way
 	// through a delivery pass: every row must still be in the database afterwards, and a later pass must drain them.
 	void runDeliveryPass_whenBrokerRejectsMessageMidBatch_leavesEveryRowInTheDatabaseAndNextPassDrainsThem() throws Exception {

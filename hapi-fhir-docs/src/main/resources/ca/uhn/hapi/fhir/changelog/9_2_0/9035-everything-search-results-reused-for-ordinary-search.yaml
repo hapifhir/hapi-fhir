@@ -1,0 +1,6 @@
+---
+type: fix
+issue: 9035
+title: "Previously, the search cache could serve the stored results of a type-level or instance-level
+  `Patient/$everything` or `Encounter/$everything` operation to another search. These results are no longer reused
+  for other searches."

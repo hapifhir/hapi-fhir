@@ -37,6 +37,13 @@ import java.util.Optional;
 public interface ITermValueSetDao extends JpaRepository<TermValueSet, IdAndPartitionId>, IHapiFhirJpaRepository {
 
 	/**
+	 * Leaves out staging versions (see {@link TermValueSet#isStagingVersion()}) from a query whose TermValueSet is
+	 * {@code vs}. Every status query here uses it, except {@link #findByExpansionStatusInAndUsingCodeSystem}.
+	 */
+	String NOT_STAGING_VERSION =
+			"(vs.myIntendedVersionId IS NULL OR vs.myVersion IS NULL OR vs.myVersion = vs.myIntendedVersionId)";
+
+	/**
 	 * There should generally be only one TermValueSet per resource under normal operation, but
 	 * more than one is possible given that there is no unique constraint on {@link TermValueSet#getResource()}.
 	 * The typical case for multiple TermValueSets for the same resource is when the resource
@@ -52,34 +59,38 @@ public interface ITermValueSetDao extends JpaRepository<TermValueSet, IdAndParti
 	@Query("SELECT vs FROM TermValueSet vs WHERE vs.myUrl = :url")
 	Optional<TermValueSet> findByUrl(@Param("url") String theUrl);
 
-	@Query("SELECT vs FROM TermValueSet vs WHERE vs.myExpansionStatus = :expansion_status")
+	@Query("SELECT vs FROM TermValueSet vs WHERE vs.myExpansionStatus = :expansion_status AND " + NOT_STAGING_VERSION)
 	Slice<TermValueSet> findByExpansionStatus(
 			Pageable pageable, @Param("expansion_status") TermValueSetPreExpansionStatusEnum theExpansionStatus);
 
 	/**
-	 * Returns the ValueSets with the given pre-expansion status that include a CodeSystem directly but whose stored
-	 * expansion holds none of its concepts. ValueSets are found through the search index of their
-	 * {@code compose.include.system}, so a ValueSet that uses the CodeSystem only through an included ValueSet is not
-	 * returned.
+	 * Returns the ValueSets in one of the given pre-expansion statuses that use a CodeSystem: those whose stored
+	 * expansion holds some of its concepts, and those that include it directly, whatever their expansion holds. A
+	 * ValueSet that includes it directly is found through the search index of its {@code compose.include.system}.
+	 * <p>
+	 * The concepts are matched with {@code EXISTS}, not with {@code DISTINCT} over a join: that would put every
+	 * selected column, including the CLOB {@code EXPANSION_ERROR}, into the comparison key, which Oracle rejects with
+	 * ORA-22848.
+	 * </p>
 	 *
-	 * @param theExpansionStatus the pre-expansion status to restrict the search to
-	 * @param theHashUri         the {@code HASH_URI} of the ValueSet {@code reference} search parameter for the
-	 *                           CodeSystem URL
-	 * @param theSystem          the CodeSystem URL
+	 * @param theExpansionStatuses the pre-expansion statuses to restrict the search to
+	 * @param theSystem            the CodeSystem URL
+	 * @param theHashUri           the {@code HASH_URI} of the ValueSet {@code reference} search parameter for the
+	 *                             CodeSystem URL
 	 * @return the matching ValueSets
 	 */
 	// Created by Claude Opus 5.5
 	@Nonnull
 	@Query("SELECT vs FROM TermValueSet vs "
-			+ "WHERE vs.myExpansionStatus = :expansion_status "
-			+ "AND EXISTS (SELECT 1 FROM ResourceIndexedSearchParamUri uri "
-			+ "WHERE uri.myHashUri = :hash_uri AND uri.myResource = vs.myResource) "
-			+ "AND NOT EXISTS (SELECT 1 FROM TermValueSetConcept concept "
-			+ "WHERE concept.myValueSet = vs AND concept.mySystem = :system)")
-	List<TermValueSet> findByIncludedSystemWithoutItsConcepts(
-			@Nonnull @Param("expansion_status") TermValueSetPreExpansionStatusEnum theExpansionStatus,
-			@Param("hash_uri") long theHashUri,
-			@Nonnull @Param("system") String theSystem);
+			+ "WHERE vs.myExpansionStatus IN (:expansion_statuses) "
+			+ "AND (EXISTS (SELECT 1 FROM TermValueSetConcept concept "
+			+ "WHERE concept.myValueSet = vs AND concept.mySystem = :system) "
+			+ "OR EXISTS (SELECT 1 FROM ResourceIndexedSearchParamUri uri "
+			+ "WHERE uri.myHashUri = :hash_uri AND uri.myResource = vs.myResource))")
+	List<TermValueSet> findByExpansionStatusInAndUsingCodeSystem(
+			@Nonnull @Param("expansion_statuses") Collection<TermValueSetPreExpansionStatusEnum> theExpansionStatuses,
+			@Nonnull @Param("system") String theSystem,
+			@Param("hash_uri") long theHashUri);
 
 	@Query(
 			value =
@@ -101,10 +112,7 @@ public interface ITermValueSetDao extends JpaRepository<TermValueSet, IdAndParti
 			@Param("url") String theUrl, @Param("version") String theVersion);
 
 	/**
-	 * Finds the staging versions of a ValueSet. A staging version has an intended version and a version of its
-	 * own that differs from it. The intended version alone does not identify one: activating a staging version
-	 * renames it to its intended version and keeps the intended version, so the live row of a pre-expanded
-	 * ValueSet has one too.
+	 * Finds the staging versions of a ValueSet: the rows for which {@link TermValueSet#isStagingVersion()} is true.
 	 *
 	 * @param theUrl the ValueSet URL
 	 * @param theIntendedVersionId the intended version of the staging versions to find
@@ -118,57 +126,39 @@ public interface ITermValueSetDao extends JpaRepository<TermValueSet, IdAndParti
 	List<TermValueSet> findStagingVersions(
 			@Nonnull @Param("url") String theUrl, @Nonnull @Param("intended_version") String theIntendedVersionId);
 
-	/**
-	 * Finds the ValueSets in one of the given pre-expansion statuses which contain at least one concept
-	 * drawn from the given CodeSystem URL.
-	 * <p>
-	 * This is deliberately expressed as a semi-join (EXISTS) rather than as a DISTINCT over a join: a
-	 * DISTINCT over the join would need to de-duplicate one row per matching concept, and would put
-	 * every selected column - including the CLOB-typed EXPANSION_ERROR - into the DISTINCT comparison
-	 * key, which Oracle rejects with ORA-22848.
-	 * </p>
-	 *
-	 * @param theCodeSystemUrl the CodeSystem URL to look for among each ValueSet's pre-expanded concepts
-	 * @param theStatuses the pre-expansion statuses to restrict the search to
-	 * @return the matching ValueSets, each appearing at most once
-	 */
-	// Generated by claude-opus-4-8
-	@Query("SELECT vs FROM TermValueSet vs "
-			+ "WHERE vs.myExpansionStatus IN :statuses "
-			+ "AND EXISTS (SELECT 1 FROM TermValueSetConcept concept "
-			+ "WHERE concept.myValueSet = vs AND concept.mySystem = :system)")
-	List<TermValueSet> findExpandedByCodeSystemUrl(
-			@Param("system") String theCodeSystemUrl,
-			@Param("statuses") Collection<TermValueSetPreExpansionStatusEnum> theStatuses);
-
-	@Query("SELECT vs.myExpansionStatus, COUNT(vs) FROM TermValueSet vs GROUP BY vs.myExpansionStatus")
+	@Query("SELECT vs.myExpansionStatus, COUNT(vs) FROM TermValueSet vs WHERE " + NOT_STAGING_VERSION
+			+ " GROUP BY vs.myExpansionStatus")
 	List<Object[]> countByExpansionStatus();
 
-	@Query("SELECT vs FROM TermValueSet vs WHERE vs.myExpansionStatus IN :statuses")
+	@Query("SELECT vs FROM TermValueSet vs WHERE vs.myExpansionStatus IN :statuses AND " + NOT_STAGING_VERSION)
 	Slice<TermValueSet> findByExpansionStatusIn(
 			Pageable pageable, @Param("statuses") Collection<TermValueSetPreExpansionStatusEnum> theStatuses);
 
 	@Query(
-			"SELECT vs FROM TermValueSet vs WHERE vs.myExpansionStatus IN :statuses AND LOWER(vs.myUrl) LIKE LOWER(:urlPattern)")
+			"SELECT vs FROM TermValueSet vs WHERE vs.myExpansionStatus IN :statuses AND LOWER(vs.myUrl) LIKE LOWER(:urlPattern) "
+					+ "AND " + NOT_STAGING_VERSION)
 	Slice<TermValueSet> findByExpansionStatusInAndUrlLike(
 			Pageable pageable,
 			@Param("statuses") Collection<TermValueSetPreExpansionStatusEnum> theStatuses,
 			@Param("urlPattern") String theUrlPattern);
 
 	@Query(
-			"SELECT vs FROM TermValueSet vs WHERE vs.myExpansionStatus IN :statuses AND LOWER(vs.myName) LIKE LOWER(:namePattern)")
+			"SELECT vs FROM TermValueSet vs WHERE vs.myExpansionStatus IN :statuses AND LOWER(vs.myName) LIKE LOWER(:namePattern) "
+					+ "AND " + NOT_STAGING_VERSION)
 	Slice<TermValueSet> findByExpansionStatusInAndNameLike(
 			Pageable pageable,
 			@Param("statuses") Collection<TermValueSetPreExpansionStatusEnum> theStatuses,
 			@Param("namePattern") String theNamePattern);
 
-	@Query("SELECT vs FROM TermValueSet vs WHERE vs.myExpansionStatus IN :statuses AND vs.myUrl = :url")
+	@Query("SELECT vs FROM TermValueSet vs WHERE vs.myExpansionStatus IN :statuses AND vs.myUrl = :url AND "
+			+ NOT_STAGING_VERSION)
 	Slice<TermValueSet> findByExpansionStatusInAndUrlEquals(
 			Pageable pageable,
 			@Param("statuses") Collection<TermValueSetPreExpansionStatusEnum> theStatuses,
 			@Param("url") String theUrl);
 
-	@Query("SELECT vs FROM TermValueSet vs WHERE vs.myExpansionStatus IN :statuses AND vs.myName = :name")
+	@Query("SELECT vs FROM TermValueSet vs WHERE vs.myExpansionStatus IN :statuses AND vs.myName = :name AND "
+			+ NOT_STAGING_VERSION)
 	Slice<TermValueSet> findByExpansionStatusInAndNameEquals(
 			Pageable pageable,
 			@Param("statuses") Collection<TermValueSetPreExpansionStatusEnum> theStatuses,

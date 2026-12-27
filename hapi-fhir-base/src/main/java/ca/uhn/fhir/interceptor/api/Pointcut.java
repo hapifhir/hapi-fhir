@@ -1564,6 +1564,12 @@ public enum Pointcut implements IPointcut {
 	 * Invoked when a search is about to be executed. This hook is invoked after the engine has determined which
 	 * partition(s) the search will be executed against and a transaction has been started.
 	 * <p>
+	 * It is also invoked when a match URL is resolved, e.g. for a conditional create, update or delete, or a
+	 * transaction entry with a conditional URL. If the transaction service runs that search once per partition (as a
+	 * sharded deployment may), the hook is invoked once per run, each time with its own copy of the
+	 * SearchParameterMap, so changes made in one run do not carry over to the next.
+	 * </p>
+	 * <p>
 	 * Hooks may accept the following parameters:
 	 * </p>
 	 * <ul>

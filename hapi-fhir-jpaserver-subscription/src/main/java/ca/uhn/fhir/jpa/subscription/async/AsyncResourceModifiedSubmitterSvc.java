@@ -26,8 +26,8 @@ import ca.uhn.fhir.subscription.api.IResourceModifiedConsumerWithRetries;
 import ca.uhn.fhir.subscription.api.IResourceModifiedMessagePersistenceSvc;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Slice;
 
 import java.util.List;
 
@@ -59,15 +59,16 @@ public class AsyncResourceModifiedSubmitterSvc {
 		int limit = mySubscriptionSettings.getSubscriptionSubmissionBatchSize();
 		do {
 			// we always take the 0th page, because we're deleting the elements as we process them
-			Page<IPersistedResourceModifiedMessage> persistedResourceModifiedMsgsPage =
-					myResourceModifiedMessagePersistenceSvc.findAllOrderedByCreatedTime(PageRequest.of(0, limit));
+			// A slice, unlike a page, never counts the whole table.
+			Slice<IPersistedResourceModifiedMessage> persistedResourceModifiedMsgsSlice =
+					myResourceModifiedMessagePersistenceSvc.findSliceOrderedByCreatedTime(PageRequest.of(0, limit));
 			ourLog.debug(
 					"Attempting to submit {} resources to consumer channel.",
-					persistedResourceModifiedMsgsPage.getTotalElements());
+					persistedResourceModifiedMsgsSlice.getNumberOfElements());
 
-			hasMoreToFetch = persistedResourceModifiedMsgsPage.hasNext();
+			hasMoreToFetch = persistedResourceModifiedMsgsSlice.hasNext();
 
-			List<IPersistedResourceModifiedMessage> batch = persistedResourceModifiedMsgsPage.getContent();
+			List<IPersistedResourceModifiedMessage> batch = persistedResourceModifiedMsgsSlice.getContent();
 			if (batch.isEmpty()) {
 				// nothing left to submit: never issue an empty broker or database round trip
 				break;

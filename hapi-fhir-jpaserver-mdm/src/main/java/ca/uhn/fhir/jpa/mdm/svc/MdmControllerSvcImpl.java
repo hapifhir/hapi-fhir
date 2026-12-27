@@ -35,6 +35,7 @@ import ca.uhn.fhir.mdm.api.IMdmControllerSvc;
 import ca.uhn.fhir.mdm.api.IMdmLinkCreateSvc;
 import ca.uhn.fhir.mdm.api.IMdmLinkQuerySvc;
 import ca.uhn.fhir.mdm.api.IMdmLinkUpdaterSvc;
+import ca.uhn.fhir.mdm.api.IMdmSettings;
 import ca.uhn.fhir.mdm.api.MdmMatchResultEnum;
 import ca.uhn.fhir.mdm.api.paging.MdmPageRequest;
 import ca.uhn.fhir.mdm.api.params.MdmHistorySearchParameters;
@@ -43,6 +44,7 @@ import ca.uhn.fhir.mdm.batch2.clear.MdmClearAppCtx;
 import ca.uhn.fhir.mdm.batch2.clear.MdmClearJobParameters;
 import ca.uhn.fhir.mdm.batch2.submit.MdmSubmitAppCtx;
 import ca.uhn.fhir.mdm.batch2.submit.MdmSubmitJobParameters;
+import ca.uhn.fhir.mdm.model.MdmClearOutcome;
 import ca.uhn.fhir.mdm.model.MdmCreateOrUpdateParams;
 import ca.uhn.fhir.mdm.model.MdmMergeGoldenResourcesParams;
 import ca.uhn.fhir.mdm.model.MdmTransactionContext;
@@ -57,6 +59,7 @@ import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.server.provider.ProviderConstants;
 import ca.uhn.fhir.rest.server.servlet.ServletRequestDetails;
 import ca.uhn.fhir.util.ParametersUtil;
+import com.google.common.base.Suppliers;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import org.hl7.fhir.instance.model.api.IAnyResource;
@@ -70,6 +73,7 @@ import java.math.BigDecimal;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * This class acts as a layer between MdmProviders and MDM services to support a REST API that's not a FHIR Operation API.
@@ -99,6 +103,9 @@ public class MdmControllerSvcImpl implements IMdmControllerSvc {
 	IRequestPartitionHelperSvc myRequestPartitionHelperSvc;
 
 	@Autowired
+	IMdmSettings myMdmSettings;
+
+	@Autowired
 	IJobCoordinator myJobCoordinator;
 
 	@Autowired
@@ -107,20 +114,29 @@ public class MdmControllerSvcImpl implements IMdmControllerSvc {
 	@Autowired
 	private HapiTransactionService myTxService;
 
+	@Autowired
+	private MdmSyncClearSvc myMdmSyncClearSvc;
+
 	public MdmControllerSvcImpl() {}
 
 	@Override
 	public IAnyResource mergeGoldenResources(MdmMergeGoldenResourcesParams theParams) {
+		Supplier<RequestPartitionId> readPartition = Suppliers.memoize(() ->
+				determineReadPartition(theParams.getRequestDetails(), ProviderConstants.MDM_MERGE_GOLDEN_RESOURCES));
 		if (theParams.getFromGoldenResource() == null) {
 			theParams.setFromGoldenResource(myMdmControllerHelper.getLatestGoldenResourceFromIdOrThrowException(
-					ProviderConstants.MDM_MERGE_GR_FROM_GOLDEN_RESOURCE_ID, theParams.getFromGoldenResourceId()));
+					ProviderConstants.MDM_MERGE_GR_FROM_GOLDEN_RESOURCE_ID,
+					theParams.getFromGoldenResourceId(),
+					readPartition.get()));
 		}
-		IAnyResource fromGoldenResource = theParams.getFromGoldenResource();
-		;
 		if (theParams.getToGoldenResource() == null) {
 			theParams.setToGoldenResource(myMdmControllerHelper.getLatestGoldenResourceFromIdOrThrowException(
-					ProviderConstants.MDM_MERGE_GR_TO_GOLDEN_RESOURCE_ID, theParams.getToGoldenResourceId()));
+					ProviderConstants.MDM_MERGE_GR_TO_GOLDEN_RESOURCE_ID,
+					theParams.getToGoldenResourceId(),
+					readPartition.get()));
 		}
+
+		IAnyResource fromGoldenResource = theParams.getFromGoldenResource();
 		IAnyResource toGoldenResource = theParams.getToGoldenResource();
 		myMdmControllerHelper.validateMergeResources(fromGoldenResource, toGoldenResource);
 		myMdmControllerHelper.validateSameVersion(fromGoldenResource, theParams.getFromGoldenResourceId());
@@ -199,6 +215,11 @@ public class MdmControllerSvcImpl implements IMdmControllerSvc {
 	@Override
 	public List<MdmLinkWithRevisionJson> queryLinkHistory(
 			MdmHistorySearchParameters theMdmHistorySearchParameters, RequestDetails theRequestDetails) {
+		RequestPartitionId readPartitionId =
+				myRequestPartitionHelperSvc.determineReadPartitionForRequestForServerOperation(
+						theRequestDetails, ProviderConstants.MDM_LINK_HISTORY);
+		theMdmHistorySearchParameters.setRequestPartitionId(readPartitionId);
+
 		return myTxService
 				.withRequest(theRequestDetails)
 				.execute(() -> myMdmLinkQuerySvc.queryLinkHistory(theMdmHistorySearchParameters));
@@ -262,15 +283,19 @@ public class MdmControllerSvcImpl implements IMdmControllerSvc {
 		return resultPage;
 	}
 
-	private void convertAndValidateParameters(MdmCreateOrUpdateParams theParams) {
+	private void convertAndValidateParameters(MdmCreateOrUpdateParams theParams, String theOperationName) {
+		Supplier<RequestPartitionId> readPartition =
+				Suppliers.memoize(() -> determineReadPartition(theParams.getRequestDetails(), theOperationName));
 		if (theParams.getGoldenResource() == null) {
 			IAnyResource goldenResource = myMdmControllerHelper.getLatestGoldenResourceFromIdOrThrowException(
-					ProviderConstants.MDM_UPDATE_LINK_GOLDEN_RESOURCE_ID, theParams.getGoldenResourceId());
+					ProviderConstants.MDM_UPDATE_LINK_GOLDEN_RESOURCE_ID,
+					theParams.getGoldenResourceId(),
+					readPartition.get());
 			theParams.setGoldenResource(goldenResource);
 		}
 		if (theParams.getSourceResource() == null) {
 			IAnyResource source = myMdmControllerHelper.getLatestSourceFromIdOrThrowException(
-					ProviderConstants.MDM_UPDATE_LINK_RESOURCE_ID, theParams.getResourceId());
+					ProviderConstants.MDM_UPDATE_LINK_RESOURCE_ID, theParams.getResourceId(), readPartition.get());
 			theParams.setSourceResource(source);
 		}
 		myMdmControllerHelper.validateSameVersion(theParams.getGoldenResource(), theParams.getGoldenResourceId());
@@ -279,7 +304,7 @@ public class MdmControllerSvcImpl implements IMdmControllerSvc {
 
 	@Override
 	public IAnyResource updateLink(MdmCreateOrUpdateParams theParams) {
-		convertAndValidateParameters(theParams);
+		convertAndValidateParameters(theParams, ProviderConstants.MDM_UPDATE_LINK);
 		return myIMdmLinkUpdaterSvc.updateLink(theParams);
 	}
 
@@ -301,7 +326,7 @@ public class MdmControllerSvcImpl implements IMdmControllerSvc {
 
 	@Override
 	public IAnyResource createLink(MdmCreateOrUpdateParams theParams) {
-		convertAndValidateParameters(theParams);
+		convertAndValidateParameters(theParams, ProviderConstants.MDM_CREATE_LINK);
 
 		return myIMdmLinkCreateSvc.createLink(theParams);
 	}
@@ -331,24 +356,38 @@ public class MdmControllerSvcImpl implements IMdmControllerSvc {
 		Batch2JobStartResponse response = myJobCoordinator.startInstance(theRequestDetails, request);
 		String id = response.getInstanceId();
 
+		callMdmClearHook(
+				theResourceNames, hasBatchSize ? theBatchSize.getValue().longValue() : null, theRequestDetails);
+
+		IBaseParameters retVal = ParametersUtil.newInstance(myFhirContext);
+		ParametersUtil.addParameterToParametersString(
+				myFhirContext, retVal, ProviderConstants.OPERATION_BATCH_RESPONSE_JOB_ID, id);
+		return retVal;
+	}
+
+	@Override
+	public MdmClearOutcome clearMdmLinksSynchronously(
+			@Nonnull List<String> theResourceNames, int theWaitSeconds, RequestDetails theRequestDetails) {
+		RequestPartitionId requestPartition =
+				myRequestPartitionHelperSvc.determineReadPartitionForRequestForServerOperation(
+						theRequestDetails, ProviderConstants.OPERATION_MDM_CLEAR);
+		MdmClearOutcome outcome = myMdmSyncClearSvc.clear(theResourceNames, requestPartition, theWaitSeconds);
+		callMdmClearHook(theResourceNames, null, theRequestDetails);
+		return outcome;
+	}
+
+	private void callMdmClearHook(
+			List<String> theResourceNames, @Nullable Long theBatchSize, RequestDetails theRequestDetails) {
 		if (myInterceptorBroadcaster.hasHooks(Pointcut.MDM_CLEAR)) {
-			// MDM_CLEAR hook:
 			MdmClearEvent event = new MdmClearEvent();
 			event.setResourceTypes(theResourceNames);
-			if (hasBatchSize) {
-				event.setBatchSize(theBatchSize.getValue().longValue());
-			}
+			event.setBatchSize(theBatchSize);
 
 			HookParams hookParams = new HookParams();
 			hookParams.add(RequestDetails.class, theRequestDetails);
 			hookParams.add(MdmClearEvent.class, event);
 			myInterceptorBroadcaster.callHooks(Pointcut.MDM_CLEAR, hookParams);
 		}
-
-		IBaseParameters retVal = ParametersUtil.newInstance(myFhirContext);
-		ParametersUtil.addParameterToParametersString(
-				myFhirContext, retVal, ProviderConstants.OPERATION_BATCH_RESPONSE_JOB_ID, id);
-		return retVal;
 	}
 
 	@Override
@@ -410,14 +449,20 @@ public class MdmControllerSvcImpl implements IMdmControllerSvc {
 
 	@Override
 	public void unduplicateGoldenResource(MdmUnduplicateGoldenResourceParams theParams) {
+		Supplier<RequestPartitionId> readPartition = Suppliers.memoize(
+				() -> determineReadPartition(theParams.getRequestDetails(), ProviderConstants.MDM_NOT_DUPLICATE));
 		if (theParams.getGoldenResource() == null) {
 			IAnyResource goldenResource = myMdmControllerHelper.getLatestGoldenResourceFromIdOrThrowException(
-					ProviderConstants.MDM_UPDATE_LINK_GOLDEN_RESOURCE_ID, theParams.getGoldenResourceId());
+					ProviderConstants.MDM_QUERY_LINKS_GOLDEN_RESOURCE_ID,
+					theParams.getGoldenResourceId(),
+					readPartition.get());
 			theParams.setGoldenResource(goldenResource);
 		}
 		if (theParams.getTargetGoldenResource() == null) {
 			IAnyResource target = myMdmControllerHelper.getLatestGoldenResourceFromIdOrThrowException(
-					ProviderConstants.MDM_UPDATE_LINK_RESOURCE_ID, theParams.getTargetGoldenResourceId());
+					ProviderConstants.MDM_QUERY_LINKS_RESOURCE_ID,
+					theParams.getTargetGoldenResourceId(),
+					readPartition.get());
 			theParams.setTargetGoldenResource(target);
 		}
 
@@ -437,6 +482,22 @@ public class MdmControllerSvcImpl implements IMdmControllerSvc {
 		params.setManuallyMergedResource(theManuallyMergedGoldenResource);
 		params.setMdmTransactionContext(theMdmTransactionContext);
 		return mergeGoldenResources(params);
+	}
+
+	/**
+	 * The partition(s) to look in for a resource named by an ID in the request. These are the partition(s) the
+	 * request may read for the given operation, which stops a caller from reaching the MDM data of a partition
+	 * its request does not cover. When MDM is set to search all partitions for matches (see
+	 * {@link IMdmSettings#getSearchAllPartitionForMatch()}), links span partitions by design and the resource is
+	 * looked for in every partition, whichever partition the request is for.
+	 */
+	private RequestPartitionId determineReadPartition(
+			@Nullable RequestDetails theRequestDetails, String theOperationName) {
+		if (myMdmSettings.getSearchAllPartitionForMatch()) {
+			return RequestPartitionId.allPartitions();
+		}
+		return myRequestPartitionHelperSvc.determineReadPartitionForRequestForServerOperation(
+				theRequestDetails, theOperationName);
 	}
 
 	private void validateMdmQueryPermissions(

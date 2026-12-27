@@ -1,0 +1,7 @@
+---
+type: fix
+issue: 8872
+title: "STORAGE_PRESEARCH_EXECUTED hook will now be fired when
+    conditional match URLs are resolved (this is to make it work the same
+    as during standard searches).
+"

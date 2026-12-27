@@ -51,6 +51,7 @@ import ca.uhn.fhir.jpa.model.sched.ISchedulerService;
 import ca.uhn.fhir.jpa.partition.IRequestPartitionHelperSvc;
 import ca.uhn.fhir.jpa.searchparam.MatchUrlService;
 import jakarta.annotation.Nonnull;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Bean;
@@ -61,8 +62,13 @@ public abstract class BaseBatch2Config {
 
 	public static final String CHANNEL_NAME = "batch2-work-notification";
 
+	/**
+	 * A provider because subclasses declare the {@link IJobPersistence} bean themselves: injecting that bean here would
+	 * make the configuration depend on itself, and the application context would not start if the bean were requested
+	 * before the configuration exists.
+	 */
 	@Autowired
-	IJobPersistence myPersistence;
+	ObjectProvider<IJobPersistence> myJobPersistenceProvider;
 
 	@Autowired
 	IBrokerClient myBrokerClient;
@@ -84,7 +90,7 @@ public abstract class BaseBatch2Config {
 			IJobStepExecutionServices theJobStepExecutionServices,
 			IReductionStepExecutorService theReductionStepExecutorService) {
 		return new WorkChunkProcessor(
-				myPersistence,
+				myJobPersistenceProvider.getObject(),
 				theBatchJobSender,
 				myHapiTransactionService,
 				theJobStepExecutionServices,
@@ -100,7 +106,10 @@ public abstract class BaseBatch2Config {
 	public IJobCoordinator batch2JobCoordinator(
 			JobDefinitionRegistry theJobDefinitionRegistry, IHapiTransactionService theTransactionService) {
 		return new JobCoordinatorImpl(
-				myPersistence, theJobDefinitionRegistry, theTransactionService, myInterceptorService);
+				myJobPersistenceProvider.getObject(),
+				theJobDefinitionRegistry,
+				theTransactionService,
+				myInterceptorService);
 	}
 
 	@Bean
@@ -129,7 +138,7 @@ public abstract class BaseBatch2Config {
 			IJobStepExecutionServices theJobStepExecutionServices) {
 		return new JobMaintenanceServiceImpl(
 				theSchedulerService,
-				myPersistence,
+				myJobPersistenceProvider.getObject(),
 				theStorageSettings,
 				theJobDefinitionRegistry,
 				theBatchJobSender,

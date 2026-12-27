@@ -50,6 +50,7 @@ import ca.uhn.fhir.jpa.search.ResourceSearchUrlSvc;
 import ca.uhn.fhir.jpa.searchparam.MatchUrlService;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import ca.uhn.fhir.jpa.util.MemoryCacheService;
+import ca.uhn.fhir.jpa.util.PartitionedPidInClause;
 import ca.uhn.fhir.jpa.util.QueryChunker;
 import ca.uhn.fhir.model.api.IQueryParameterType;
 import ca.uhn.fhir.rest.api.RestSearchParameterTypeEnum;
@@ -356,14 +357,15 @@ public class TransactionProcessor extends BaseTransactionProcessor {
 
 		if (!theIds.isEmpty()) {
 			Map<JpaPid, JpaPid> idMap = theIds.stream().collect(Collectors.toMap(t -> t, t -> t));
+			boolean groupByPartition = myPartitionSettings.isDatabasePartitionMode();
 
 			QueryChunker.chunk(theIds, ids -> {
-				CriteriaBuilder cb = myEntityManager.getCriteriaBuilder();
-				CriteriaQuery<Tuple> cq = cb.createTupleQuery();
-				Root<ResourceTable> from = cq.from(ResourceTable.class);
-				cq.select(cb.tuple(from.get("myPid"), from.get("myVersion")));
-				cq.where(from.get("myPid").in(ids));
-				TypedQuery<Tuple> query = myEntityManager.createQuery(cq);
+				PartitionedPidInClause pidClause = PartitionedPidInClause.forPids(
+						groupByPartition, "r.myPid", "r.myPartitionIdValue", "r.myResourceId", ids);
+				TypedQuery<Tuple> query = myEntityManager.createQuery(
+						"SELECT r.myPid, r.myVersion FROM ResourceTable r WHERE " + pidClause.getWhereClause(),
+						Tuple.class);
+				pidClause.bindTo(query);
 				List<Tuple> results = query.getResultList();
 
 				for (Tuple tuple : results) {

@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
+import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.interceptor.api.Hook;
 import ca.uhn.fhir.interceptor.api.HookParams;
 import ca.uhn.fhir.interceptor.api.IAnonymousInterceptor;
@@ -47,6 +48,7 @@ import java.io.IOException;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.doAnswer;
@@ -278,12 +280,10 @@ public class BinaryAccessProviderR4Test extends BaseResourceProviderR4Test {
 			.getDataElement()
 			.addExtension(HapiExtensions.EXT_EXTERNALIZED_BINARY_ID, new StringType("0000-1111"));
 
-		try {
-			myClient.create().resource(dr).execute();
-			fail();
-		} catch (InvalidRequestException e) {
-			assertThat(e.getMessage()).contains("Can not find the requested binary content. It may have been deleted.");
-		}
+		assertThatThrownBy(() -> myClient.create().resource(dr).execute())
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessageContaining(Msg.code(1329) + "Illegal extension found in request payload - URL \"" +
+				HapiExtensions.EXT_EXTERNALIZED_BINARY_ID + "\" and value \"0000-1111\"");
 	}
 
 	/**

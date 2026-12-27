@@ -10,6 +10,7 @@ import ca.uhn.fhir.mdm.provider.PatientMatchProvider;
 import ca.uhn.fhir.mdm.rules.config.MdmSettings;
 import ca.uhn.fhir.mdm.rules.svc.MdmResourceMatcherSvc;
 import ca.uhn.fhir.mdm.util.MessageHelper;
+import ca.uhn.fhir.rest.server.interceptor.partition.RequestTenantPartitionInterceptor;
 import com.google.common.base.Charsets;
 import jakarta.annotation.Nonnull;
 import org.apache.commons.io.IOUtils;
@@ -45,6 +46,8 @@ public abstract class BaseMdmProviderR4Test extends BaseMdmR4Test {
 	@Autowired
 	MessageHelper myMessageHelper;
 
+	protected final RequestTenantPartitionInterceptor myTenantPartitionInterceptor = new RequestTenantPartitionInterceptor();
+
 	private String defaultScript;
 
 	protected void setMdmRuleJson(String theString) throws IOException {
@@ -69,12 +72,14 @@ public abstract class BaseMdmProviderR4Test extends BaseMdmR4Test {
 			myMdmSettings);
 		myPatientMatchProvider = new PatientMatchProvider(myMdmHelper);
 		defaultScript = myMdmSettings.getScriptText();
+		myTenantPartitionInterceptor.setPartitionSettings(myPartitionSettings);
 	}
 
 	@Override
 	@AfterEach
 	public void after() throws IOException {
 		super.after();
+		myInterceptorRegistry.unregisterInterceptor(myTenantPartitionInterceptor);
 		myMdmSettings.setScriptText(defaultScript);
 		myMdmResourceMatcherSvc.setMdmRulesJson(myMdmSettings.getMdmRules());
 		myMatchOnlyMdmResourceMatcherSvc.setMdmRulesJson(myMdmSettings.getMatchOnlyMdmRules());

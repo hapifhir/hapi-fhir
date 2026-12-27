@@ -1,6 +1,9 @@
 package ca.uhn.fhir.jpa.dao.r4;
 
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
+import ca.uhn.fhir.jpa.bulk.export.api.IBulkExportProcessor;
+import ca.uhn.fhir.jpa.bulk.export.model.ExportPIDIteratorParameters;
+import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.entity.ResourceTable;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
@@ -10,13 +13,20 @@ import ca.uhn.fhir.rest.param.HasParam;
 import ca.uhn.fhir.rest.param.ReferenceParam;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceVersionConflictException;
+import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
+import ca.uhn.fhir.rest.api.server.bulk.BulkExportJobParameters;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.AuditEvent;
+import org.hl7.fhir.r4.model.Observation;
 import org.hl7.fhir.r4.model.Patient;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.beans.factory.annotation.Autowired;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import static ca.uhn.fhir.jpa.model.config.PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED;
@@ -26,6 +36,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class PartitioningAllowedUnqualifiedR4Test extends BasePartitioningR4Test {
+	@Autowired
+	private IBulkExportProcessor<JpaPid> myBulkExportProcessor;
+
 	@BeforeEach
 	public void beforeEach() {
 		myPartitionSettings.setAllowReferencesAcrossPartitions(ALLOWED_UNQUALIFIED);
@@ -191,6 +204,173 @@ public class PartitioningAllowedUnqualifiedR4Test extends BasePartitioningR4Test
 		assertThat(actual).containsExactly("Patient/A");
 	}
 
+
+	@Test
+	void testHasQuery_SourcesInOtherPartition() {
+		myPartitionInterceptor.addTypeToPartitionId("Patient", RequestPartitionId.fromPartitionId(1));
+		myPartitionInterceptor.addTypeToPartitionId("Observation", RequestPartitionId.fromPartitionId(2));
+
+		createPatient(withId("A"), withActiveTrue());
+		createObservation(withId("B"), withSubject("Patient/A"), withObservationCode("http://foo", "code"));
+
+		SearchParameterMap params = SearchParameterMap
+			.newSynchronous()
+			.add(Constants.PARAM_HAS, new HasParam("Observation", "subject", "code", "http://foo|code"));
+		IBundleProvider results = myPatientDao.search(params, mySrd);
+
+		assertThat(toUnqualifiedVersionlessIdValues(results)).containsExactly("Patient/A");
+	}
+
+	@Test
+	void testHasQuery_SourcesInRequestPartition_SourceTypeAssignedElsewhere_StillMatches() {
+		addNextTargetPartitionForCreate(1);
+		IIdType patientId = createPatient(withActiveTrue());
+		addNextTargetPartitionForCreate(1);
+		createObservation(withSubject(patientId), withObservationCode("http://foo", "code"));
+		myPartitionInterceptor.addTypeToPartitionId("Observation", RequestPartitionId.fromPartitionId(2));
+
+		addNextTargetPartitionsForRead(1);
+		SearchParameterMap params = SearchParameterMap
+			.newSynchronous()
+			.add(Constants.PARAM_HAS, new HasParam("Observation", "subject", "code", "http://foo|code"));
+		IBundleProvider results = myPatientDao.search(params, mySrd);
+
+		assertThat(toUnqualifiedVersionlessIds(results)).containsExactly(patientId);
+	}
+
+	@Test
+	void testHasQuery_DatabasePartitionMode_SourcesInOtherPartition_OnlyMatchesRequestPartition() {
+		myPartitionSettings.setDatabasePartitionMode(true);
+		try {
+			myPartitionInterceptor.addTypeToPartitionId("Observation", RequestPartitionId.fromPartitionId(2));
+
+			addNextTargetPartitionForCreateWithId(1);
+			createPatient(withId("A"), withActiveTrue());
+			createObservation(withSubject("Patient/A"), withObservationCode("http://foo", "code"));
+			addNextTargetPartitionForCreateWithId(3);
+			createPatient(withId("B"), withActiveTrue());
+			createObservation(withSubject("Patient/B"), withObservationCode("http://foo", "code"));
+
+			addNextTargetPartitionsForRead(1);
+			SearchParameterMap params = SearchParameterMap
+				.newSynchronous()
+				.add(Constants.PARAM_HAS, new HasParam("Observation", "subject", "code", "http://foo|code"));
+			IBundleProvider results = myPatientDao.search(params, mySrd);
+
+			assertThat(toUnqualifiedVersionlessIdValues(results)).containsExactly("Patient/A");
+		} finally {
+			myPartitionSettings.setDatabasePartitionMode(new PartitionSettings().isDatabasePartitionMode());
+		}
+	}
+
+	/**
+	 * A Group export finds the Organizations its member Patients reference in the partition
+	 * of the Patients' work package. The Organization can be in another partition and must
+	 * still be exported.
+	 */
+	@Test
+	void testGroupBulkExport_ForwardReferenceTargetInOtherPartition() {
+		// Setup
+		myPartitionInterceptor.addTypeToPartitionId("Patient", RequestPartitionId.fromPartitionId(1));
+		myPartitionInterceptor.addTypeToPartitionId("Organization", RequestPartitionId.fromPartitionId(2));
+		IIdType orgId = createOrganization(withId("O1"));
+		createPatient(withId("P1"), withReference("managingOrganization", "Organization/O1"));
+		Long orgPid = runInTransaction(() -> myResourceTableDao.findByTypeAndFhirId("Organization", "O1")
+			.orElseThrow()
+			.getResourceId()
+			.getId());
+
+		ExportPIDIteratorParameters parameters = new ExportPIDIteratorParameters();
+		parameters.setRequestDetails(new SystemRequestDetails(mySrdInterceptorService));
+		parameters.setExportStyle(BulkExportJobParameters.ExportStyle.GROUP);
+		parameters.setGroupId("Group/G1");
+		parameters.setPatientIds(List.of("Patient/P1"));
+		parameters.setPartitionId(RequestPartitionId.fromPartitionId(1));
+		parameters.setResourceType("Organization");
+		parameters.setRequestedResourceTypes(List.of("Patient", "Organization"));
+		parameters.setFilters(List.of());
+
+		// Test
+		List<JpaPid> pids = new ArrayList<>();
+		myBulkExportProcessor.getResourcePidIterator(parameters).forEachRemaining(pids::add);
+
+		// Verify
+		assertThat(orgId.getIdPart()).isEqualTo("O1");
+		assertThat(pids).extracting(JpaPid::getId).containsExactly(orgPid);
+	}
+
+	/**
+	 * Observation?encounter.service-provider.name=Acme where each hop lives in a different
+	 * partition: the Observation must come from the request partition, the Encounter and
+	 * Organization from the partitions their types are assigned to.
+	 */
+	@Test
+	void testSearch_NestedChain_TargetsInOtherPartitions_OnlyMatchesSourcesInRequestPartition() {
+		myPartitionInterceptor.addTypeToPartitionId("Encounter", RequestPartitionId.fromPartitionId(2));
+		myPartitionInterceptor.addTypeToPartitionId("Organization", RequestPartitionId.fromPartitionId(3));
+
+		createOrganization(withId("O"), withName("Acme"));
+		createEncounter(withId("E"), withReference("serviceProvider", "Organization/O"));
+		addNextTargetPartitionForCreate(1);
+		IIdType observationId1 = createObservation(withEncounter("Encounter/E"));
+		addNextTargetPartitionForCreate(4);
+		createObservation(withEncounter("Encounter/E"));
+
+		addNextTargetPartitionsForRead(1);
+		SearchParameterMap map = SearchParameterMap.newSynchronous(
+			Observation.SP_ENCOUNTER, new ReferenceParam("service-provider.name", "Acme"));
+		IBundleProvider results = myObservationDao.search(map, mySrd);
+
+		assertThat(toUnqualifiedVersionlessIds(results)).containsExactly(observationId1);
+	}
+
+	/**
+	 * Observation?subject.identifier=... can target Patient, Device, Group or Location. Each target type
+	 * must be searched in the partitions assigned to that type, not in those of every candidate type.
+	 */
+	@Test
+	void testSearch_UnqualifiedChain_SearchesEachTargetTypeInItsOwnPartition() {
+		myPartitionInterceptor.addTypeToPartitionId("Observation", RequestPartitionId.fromPartitionId(1));
+		myPartitionInterceptor.addTypeToPartitionId("Patient", RequestPartitionId.fromPartitionId(2));
+		myPartitionInterceptor.addTypeToPartitionId("Device", RequestPartitionId.fromPartitionId(2));
+
+		IIdType patientId = createPatient(withIdentifier("http://foo", "X"));
+		IIdType deviceId = createDevice(withIdentifier("http://foo", "X"));
+		IIdType observationId1 = createObservation(withSubject(patientId));
+		createObservation(withSubject(deviceId));
+
+		myPartitionInterceptor.addTypeToPartitionId("Device", RequestPartitionId.fromPartitionId(3));
+		myPartitionInterceptor.addTypeToPartitionId("*", RequestPartitionId.fromPartitionId(4));
+
+		SearchParameterMap map = SearchParameterMap.newSynchronous(
+			Observation.SP_SUBJECT, new ReferenceParam("identifier", "http://foo|X"));
+		IBundleProvider results = myObservationDao.search(map, mySrd);
+
+		assertThat(toUnqualifiedVersionlessIds(results)).containsExactly(observationId1);
+	}
+
+	@ParameterizedTest
+	@CsvSource({
+		"_type,        Encounter",
+		"_lastUpdated, gt2000-01-01"
+	})
+	void testSearch_ChainedMetaParam_TargetsInOtherPartition_OnlyMatchesSourcesInRequestPartition(String theChain, String theValue) {
+		myPartitionInterceptor.addTypeToPartitionId("Encounter", RequestPartitionId.fromPartitionId(2));
+		myPartitionInterceptor.addTypeToPartitionId("EpisodeOfCare", RequestPartitionId.fromPartitionId(2));
+
+		createEncounter(withId("E"));
+		addNextTargetPartitionForCreate(1);
+		IIdType observationId1 = createObservation(withEncounter("Encounter/E"));
+		addNextTargetPartitionForCreate(4);
+		createObservation(withEncounter("Encounter/E"));
+
+		addNextTargetPartitionsForRead(1);
+		SearchParameterMap map = SearchParameterMap.newSynchronous(
+			Observation.SP_ENCOUNTER, new ReferenceParam(theChain, theValue));
+		IBundleProvider results = myObservationDao.search(map, mySrd);
+
+		assertThat(toUnqualifiedVersionlessIds(results)).containsExactly(observationId1);
+	}
 
 	@Test
 	void testSearch_UnqualifiedTarget() {

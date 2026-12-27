@@ -3,6 +3,7 @@ package ca.uhn.fhir.jpa.provider.r4;
 import ca.uhn.fhir.batch2.jobs.export.BulkDataExportProvider;
 import ca.uhn.fhir.batch2.model.JobInstance;
 import ca.uhn.fhir.i18n.Msg;
+import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.api.model.BulkExportJobResults;
@@ -14,15 +15,19 @@ import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.model.entity.ResourceTable;
 import ca.uhn.fhir.jpa.model.util.JpaConstants;
 import ca.uhn.fhir.jpa.partition.IRequestPartitionHelperSvc;
+import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import ca.uhn.fhir.jpa.test.Batch2JobHelper;
 import ca.uhn.fhir.jpa.test.BulkExportJobHelper;
 import ca.uhn.fhir.jpa.util.MemoryCacheService;
 import ca.uhn.fhir.model.api.Include;
+import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.MethodOutcome;
 import ca.uhn.fhir.rest.api.RestOperationTypeEnum;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
+import ca.uhn.fhir.rest.param.TokenParam;
 import ca.uhn.fhir.rest.server.RestfulServer;
+import ca.uhn.fhir.rest.server.exceptions.BaseServerResponseException;
 import ca.uhn.fhir.rest.server.exceptions.InternalErrorException;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.MethodNotAllowedException;
@@ -37,16 +42,20 @@ import jakarta.annotation.Nonnull;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.Bundle;
+import org.hl7.fhir.r4.model.CanonicalType;
 import org.hl7.fhir.r4.model.CapabilityStatement;
 import org.hl7.fhir.r4.model.CodeType;
+import org.hl7.fhir.r4.model.Coding;
 import org.hl7.fhir.r4.model.Condition;
 import org.hl7.fhir.r4.model.DateType;
 import org.hl7.fhir.r4.model.Encounter;
 import org.hl7.fhir.r4.model.IdType;
 import org.hl7.fhir.r4.model.IntegerType;
+import org.hl7.fhir.r4.model.Meta;
 import org.hl7.fhir.r4.model.Organization;
 import org.hl7.fhir.r4.model.Parameters;
 import org.hl7.fhir.r4.model.Patient;
+import org.hl7.fhir.r4.model.Questionnaire;
 import org.hl7.fhir.r4.model.Reference;
 import org.hl7.fhir.r4.model.Resource;
 import org.hl7.fhir.r4.model.StringType;
@@ -56,13 +65,13 @@ import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -82,6 +91,7 @@ import static ca.uhn.fhir.rest.api.Constants.HEADER_PREFER;
 import static ca.uhn.fhir.rest.api.Constants.HEADER_PREFER_RESPOND_ASYNC;
 import static ca.uhn.fhir.rest.server.provider.ProviderConstants.OPERATION_EXPORT;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -217,6 +227,290 @@ public class MultitenantServerR4Test extends BaseMultitenantResourceProviderR4Te
 			.anyMatch(entry -> entry.getResource() instanceof Patient
 				&& entry.getResource().getIdElement().getIdPart().equals(patient.getIdPart()));
 		assertThat(hasPatient).as("Bundle should contain the referenced Patient").isTrue();
+	}
+
+	@ParameterizedTest
+	@CsvSource({
+		"TENANT-A, TENANT-B",
+		"DEFAULT,  TENANT-A"
+	})
+	void testPatientTypeEverything_returnsOnlyResourcesFromRequestPartition(String theRequestTenant, String theOtherTenant) {
+		// Arrange
+		IIdType patient = createPatient(withTenant(theRequestTenant), withActiveTrue());
+		IIdType observation = createObservation(withTenant(theRequestTenant), withSubject(patient.toUnqualifiedVersionless().getValue()));
+
+		IIdType unlinkedOtherPatient = createPatient(withTenant(theOtherTenant), withActiveTrue());
+		IIdType otherPatient = createPatient(withTenant(theOtherTenant), withActiveTrue());
+		IIdType otherObservation = createObservation(withTenant(theOtherTenant), withSubject(otherPatient.toUnqualifiedVersionless().getValue()));
+
+		// Act
+		myTenantClientInterceptor.setTenantId(theRequestTenant);
+		Bundle everything = myClient.operation()
+			.onType(Patient.class)
+			.named(JpaConstants.OPERATION_EVERYTHING)
+			.withNoParameters(Parameters.class)
+			.returnResourceType(Bundle.class)
+			.execute();
+
+		// Assert
+		assertThat(fetchAllPagesAsUnqualifiedVersionlessIds(everything))
+			.doesNotContainAnyElementsOf(toUnqualifiedVersionlessIdValues(unlinkedOtherPatient, otherPatient, otherObservation))
+			.containsExactlyInAnyOrderElementsOf(toUnqualifiedVersionlessIdValues(patient, observation));
+	}
+
+	@Test
+	void testPatientTypeEverything_withTypeFilter_returnsOnlyLinkedResourcesFromRequestPartition() {
+		// Arrange
+		IIdType patientA = createPatient(withTenant(TENANT_A), withActiveTrue());
+		IIdType observationA = createObservation(withTenant(TENANT_A), withSubject(patientA.toUnqualifiedVersionless().getValue()));
+
+		IIdType patientB = createPatient(withTenant(TENANT_B), withActiveTrue());
+		IIdType observationB = createObservation(withTenant(TENANT_B), withSubject(patientB.toUnqualifiedVersionless().getValue()));
+
+		// Act
+		myTenantClientInterceptor.setTenantId(TENANT_A);
+		Bundle everything = myClient.operation()
+			.onType(Patient.class)
+			.named(JpaConstants.OPERATION_EVERYTHING)
+			.withParameter(Parameters.class, Constants.PARAM_TYPE, new StringType("Observation"))
+			.returnResourceType(Bundle.class)
+			.execute();
+
+		// Assert
+		assertThat(fetchAllPagesAsUnqualifiedVersionlessIds(everything))
+			.doesNotContain(observationB.toUnqualifiedVersionless().getValue())
+			.containsExactly(observationA.toUnqualifiedVersionless().getValue());
+	}
+
+	@Test
+	void testPatientTypeEverything_withCrossPartitionReference_returnsReferencingResourceFromOtherPartition() {
+		// Arrange
+		myPartitionSettings.setAllowReferencesAcrossPartitions(PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
+		IIdType patientA = createPatient(withTenant(TENANT_A), withActiveTrue());
+		IIdType observationBForPatientA = createObservation(withTenant(TENANT_B), withSubject(patientA.toUnqualifiedVersionless().getValue()));
+		IIdType patientB = createPatient(withTenant(TENANT_B), withActiveTrue());
+		IIdType observationBForPatientB = createObservation(withTenant(TENANT_B), withSubject(patientB.toUnqualifiedVersionless().getValue()));
+
+		// Act
+		List<String> everything = patientTypeEverything(TENANT_A);
+
+		// Assert
+		assertThat(everything)
+			.doesNotContainAnyElementsOf(toUnqualifiedVersionlessIdValues(patientB, observationBForPatientB))
+			.containsExactlyInAnyOrderElementsOf(toUnqualifiedVersionlessIdValues(patientA, observationBForPatientA));
+	}
+
+	@Test
+	void testPatientTypeEverything_withCrossPartitionReference_doesNotReturnOwnResourceReferencingOtherPartition() {
+		// Arrange
+		myPartitionSettings.setAllowReferencesAcrossPartitions(PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
+		IIdType patientA = createPatient(withTenant(TENANT_A), withActiveTrue());
+		IIdType patientB = createPatient(withTenant(TENANT_B), withActiveTrue());
+		IIdType observationAForPatientB = createObservation(withTenant(TENANT_A), withSubject(patientB.toUnqualifiedVersionless().getValue()));
+
+		// Act
+		List<String> everything = patientTypeEverything(TENANT_A);
+
+		// Assert
+		assertThat(everything)
+			.doesNotContain(observationAForPatientB.toUnqualifiedVersionless().getValue())
+			.contains(patientA.toUnqualifiedVersionless().getValue());
+	}
+
+	@Test
+	void testPatientTypeEverything_withCrossPartitionReferenceWithoutTargetPartition_returnsReferencingResourceFromOtherPartition() {
+		// Arrange: links stored before HFJ_RES_LINK.TARGET_RES_PARTITION_ID existed have no value there
+		myPartitionSettings.setAllowReferencesAcrossPartitions(PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
+		IIdType patientA = createPatient(withTenant(TENANT_A), withActiveTrue());
+		IIdType observationBForPatientA = createObservation(withTenant(TENANT_B), withSubject(patientA.toUnqualifiedVersionless().getValue()));
+		clearTargetResourcePartitionIdOfAllResourceLinks();
+
+		// Act
+		List<String> everything = patientTypeEverything(TENANT_A);
+
+		// Assert
+		assertThat(everything)
+			.containsExactlyInAnyOrderElementsOf(toUnqualifiedVersionlessIdValues(patientA, observationBForPatientA));
+	}
+
+	@Test
+	void testPatientTypeEverything_inDefaultPartitionWithoutTargetPartition_doesNotReturnResourcesFromOtherPartition() {
+		// Arrange: links stored before HFJ_RES_LINK.TARGET_RES_PARTITION_ID existed have no value there,
+		// which is also how a link to the default partition is stored when it has no partition ID
+		IIdType patient = createPatient(withTenant(JpaConstants.DEFAULT_PARTITION_NAME), withActiveTrue());
+		IIdType patientB = createPatient(withTenant(TENANT_B), withActiveTrue());
+		IIdType observationBForPatientB = createObservation(withTenant(TENANT_B), withSubject(patientB.toUnqualifiedVersionless().getValue()));
+		clearTargetResourcePartitionIdOfAllResourceLinks();
+
+		// Act
+		List<String> everything = patientTypeEverything(JpaConstants.DEFAULT_PARTITION_NAME);
+
+		// Assert
+		assertThat(everything)
+			.doesNotContainAnyElementsOf(toUnqualifiedVersionlessIdValues(patientB, observationBForPatientB))
+			.containsExactly(patient.toUnqualifiedVersionless().getValue());
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {"Patient", "Encounter"})
+	void testInstanceEverything_withCrossPartitionReference_returnsReferencingResourceFromOtherPartition(String theResourceType) {
+		// Arrange
+		myPartitionSettings.setAllowReferencesAcrossPartitions(PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
+		IIdType patientA = createPatient(withTenant(TENANT_A), withActiveTrue());
+		IIdType encounterA = createEncounter(withTenant(TENANT_A), withSubject(patientA.toUnqualifiedVersionless().getValue()));
+		IIdType observationA = createObservation(withTenant(TENANT_A), withSubject(patientA.toUnqualifiedVersionless().getValue()), withEncounter(encounterA.toUnqualifiedVersionless().getValue()));
+		IIdType observationB = createObservation(withTenant(TENANT_B), withSubject(patientA.toUnqualifiedVersionless().getValue()), withEncounter(encounterA.toUnqualifiedVersionless().getValue()));
+		IIdType focusId = "Patient".equals(theResourceType) ? patientA : encounterA;
+
+		// Act
+		myTenantClientInterceptor.setTenantId(TENANT_A);
+		Bundle everything = myClient.operation()
+			.onInstance(focusId.toUnqualifiedVersionless())
+			.named(JpaConstants.OPERATION_EVERYTHING)
+			.withNoParameters(Parameters.class)
+			.returnResourceType(Bundle.class)
+			.execute();
+
+		// Assert
+		assertThat(fetchAllPagesAsUnqualifiedVersionlessIds(everything))
+			.contains(observationA.toUnqualifiedVersionless().getValue(), observationB.toUnqualifiedVersionless().getValue());
+	}
+
+	@Test
+	void testEncounterTypeEverything_returnsOnlyResourcesFromRequestPartition() {
+		// Arrange
+		IIdType patientA = createPatient(withTenant(TENANT_A), withActiveTrue());
+		IIdType encounterA = createEncounter(withTenant(TENANT_A), withSubject(patientA.toUnqualifiedVersionless().getValue()));
+
+		IIdType patientB = createPatient(withTenant(TENANT_B), withActiveTrue());
+		IIdType encounterB = createEncounter(withTenant(TENANT_B), withSubject(patientB.toUnqualifiedVersionless().getValue()));
+		IIdType observationB = createObservation(withTenant(TENANT_B), withSubject(patientB.toUnqualifiedVersionless().getValue()), withEncounter(encounterB.toUnqualifiedVersionless().getValue()));
+
+		// Act
+		myTenantClientInterceptor.setTenantId(TENANT_A);
+		Bundle everything = myClient.operation()
+			.onType(Encounter.class)
+			.named(JpaConstants.OPERATION_EVERYTHING)
+			.withNoParameters(Parameters.class)
+			.returnResourceType(Bundle.class)
+			.execute();
+
+		// Assert
+		assertThat(fetchAllPagesAsUnqualifiedVersionlessIds(everything))
+			.doesNotContainAnyElementsOf(toUnqualifiedVersionlessIdValues(patientB, encounterB, observationB))
+			.contains(encounterA.toUnqualifiedVersionless().getValue());
+	}
+
+	@Test
+	void testEncounterTypeEverything_withCrossPartitionReference_returnsReferencingResourceFromOtherPartition() {
+		// Arrange
+		myPartitionSettings.setAllowReferencesAcrossPartitions(PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
+		IIdType patientA = createPatient(withTenant(TENANT_A), withActiveTrue());
+		IIdType encounterA = createEncounter(withTenant(TENANT_A), withSubject(patientA.toUnqualifiedVersionless().getValue()));
+		IIdType observationBForEncounterA = createObservation(withTenant(TENANT_B), withEncounter(encounterA.toUnqualifiedVersionless().getValue()));
+
+		// Act
+		myTenantClientInterceptor.setTenantId(TENANT_A);
+		Bundle everything = myClient.operation()
+			.onType(Encounter.class)
+			.named(JpaConstants.OPERATION_EVERYTHING)
+			.withNoParameters(Parameters.class)
+			.returnResourceType(Bundle.class)
+			.execute();
+
+		// Assert
+		assertThat(fetchAllPagesAsUnqualifiedVersionlessIds(everything))
+			.contains(encounterA.toUnqualifiedVersionless().getValue(), observationBForEncounterA.toUnqualifiedVersionless().getValue());
+	}
+
+	@Test
+	void testPatientTypeEverything_withAllPartitionsRequest_returnsResourcesFromEveryPartition() {
+		// Arrange
+		IIdType patientA = createPatient(withTenant(TENANT_A), withActiveTrue());
+		IIdType observationA = createObservation(withTenant(TENANT_A), withSubject(patientA.toUnqualifiedVersionless().getValue()));
+
+		IIdType patientB = createPatient(withTenant(TENANT_B), withActiveTrue());
+		IIdType observationB = createObservation(withTenant(TENANT_B), withSubject(patientB.toUnqualifiedVersionless().getValue()));
+
+		// Act
+		myTenantClientInterceptor.setTenantId(ProviderConstants.ALL_PARTITIONS_TENANT_NAME);
+		Bundle everything = myClient.operation()
+			.onType(Patient.class)
+			.named(JpaConstants.OPERATION_EVERYTHING)
+			.withNoParameters(Parameters.class)
+			.returnResourceType(Bundle.class)
+			.execute();
+
+		// Assert
+		assertThat(fetchAllPagesAsUnqualifiedVersionlessIds(everything))
+			.containsExactlyInAnyOrderElementsOf(toUnqualifiedVersionlessIdValues(patientA, observationA, patientB, observationB));
+	}
+
+	@Test
+	void testSearchNonPartitionableType_withDatabasePaging_returnsEveryResourceAcrossPages() {
+		// Arrange: Questionnaire is not partitionable, so it is stored in the default partition and found from any tenant
+		myTenantClientInterceptor.setTenantId(JpaConstants.DEFAULT_PARTITION_NAME);
+		List<String> expectedIds = new ArrayList<>();
+		for (int i = 0; i < 40; i++) {
+			Questionnaire questionnaire = new Questionnaire();
+			questionnaire.setId("Questionnaire/Q" + i);
+			myClient.update().resource(questionnaire).execute();
+			expectedIds.add("Questionnaire/Q" + i);
+		}
+
+		// Act
+		myTenantClientInterceptor.setTenantId(TENANT_A);
+		Bundle firstPage = myClient.search()
+			.forResource(Questionnaire.class)
+			.count(10)
+			.returnBundle(Bundle.class)
+			.execute();
+
+		// Assert
+		assertThat(fetchAllPagesAsUnqualifiedVersionlessIds(firstPage)).containsExactlyInAnyOrderElementsOf(expectedIds);
+	}
+
+	@Test
+	void testLoadPage_withUnknownSearchId_returnsGone() {
+		myServer.fhirRequest("/" + TENANT_A)
+			.withQueryParam(Constants.PARAM_PAGINGACTION, "unknown-search-id")
+			.get()
+			.assertStatus(410)
+			.assertBodyContains("unknown-search-id", "does not exist and may have expired");
+	}
+
+	private List<String> fetchAllPagesAsUnqualifiedVersionlessIds(Bundle theFirstPage) {
+		List<String> retVal = new ArrayList<>();
+		Bundle page = theFirstPage;
+		while (true) {
+			page.getEntry().forEach(entry -> retVal.add(entry.getResource().getIdElement().toUnqualifiedVersionless().getValue()));
+			if (page.getLink(Bundle.LINK_NEXT) == null) {
+				break;
+			}
+			page = myClient.loadPage().next(page).execute();
+		}
+		return retVal;
+	}
+
+	private List<String> patientTypeEverything(String theTenantId) {
+		myTenantClientInterceptor.setTenantId(theTenantId);
+		Bundle everything = myClient.operation()
+			.onType(Patient.class)
+			.named(JpaConstants.OPERATION_EVERYTHING)
+			.withNoParameters(Parameters.class)
+			.returnResourceType(Bundle.class)
+			.execute();
+		return fetchAllPagesAsUnqualifiedVersionlessIds(everything);
+	}
+
+	private void clearTargetResourcePartitionIdOfAllResourceLinks() {
+		runInTransaction(() -> myEntityManager
+			.createNativeQuery("UPDATE HFJ_RES_LINK SET TARGET_RES_PARTITION_ID = NULL")
+			.executeUpdate());
+	}
+
+	private static List<String> toUnqualifiedVersionlessIdValues(IIdType... theIds) {
+		return Arrays.stream(theIds).map(id -> id.toUnqualifiedVersionless().getValue()).toList();
 	}
 
 	@Test
@@ -1163,6 +1457,393 @@ public class MultitenantServerR4Test extends BaseMultitenantResourceProviderR4Te
 				});
 			ourLog.info("Counts: {}", counts);
 			return counts;
+		}
+	}
+
+	/**
+	 * The <code>_pid</code> search parameter matches a resource by its internal database id. These tests require a match URL that uses <code>_pid</code> to match only
+	 * resources in the partition of the request.
+	 */
+	// Created by Claude Fable 5.2
+	@Nested
+	class PidMatchUrl {
+
+		private static final String FAMILY_STORED_IN_TENANT_B = "StoredInTenantB";
+		private static final String FAMILY_SENT_BY_TENANT_A = "SentByTenantA";
+
+		private record ResourceIdAndPid(IIdType id, long pid) {}
+
+		@Test
+		void testConditionalUpdate_pidOfResourceInOtherTenant_isRejectedAndChangesNothing() {
+			ResourceIdAndPid patientInTenantB = createPatientInTenantB();
+
+			Patient body = new Patient();
+			body.addName().setFamily(FAMILY_SENT_BY_TENANT_A);
+
+			// A conditional update with no match creates the resource, but a new Patient could never
+			// have the requested id. The request is rejected and tenant A stays empty.
+			myTenantClientInterceptor.setTenantId(TENANT_A);
+			assertThatThrownBy(() -> myClient
+							.update()
+							.resource(body)
+							.conditionalByUrl("Patient?_pid=" + patientInTenantB.pid())
+							.execute())
+					.isInstanceOf(InvalidRequestException.class);
+
+			Bundle patientsInTenantA = myClient
+					.search()
+					.forResource(Patient.class)
+					.returnBundle(Bundle.class)
+					.execute();
+			assertThat(patientsInTenantA.getEntry()).isEmpty();
+			assertPatientInTenantBIsUnchanged(patientInTenantB);
+		}
+
+		@Test
+		void testConditionalPatch_pidOfResourceInOtherTenant_isNotFound() {
+			ResourceIdAndPid patientInTenantB = createPatientInTenantB();
+
+			Parameters patch = new Parameters();
+			Parameters.ParametersParameterComponent operation = patch.addParameter().setName("operation");
+			operation.addPart().setName("type").setValue(new CodeType("replace"));
+			operation.addPart().setName("path").setValue(new StringType("Patient.name.family"));
+			operation.addPart().setName("value").setValue(new StringType(FAMILY_SENT_BY_TENANT_A));
+
+			// A patch response carries the patched resource. If the match URL resolved tenant B's Patient,
+			// tenant A would both change it and read it.
+			myTenantClientInterceptor.setTenantId(TENANT_A);
+			assertThatThrownBy(() -> myClient
+							.patch()
+							.withFhirPatch(patch)
+							.conditionalByUrl("Patient?_pid=" + patientInTenantB.pid())
+							.execute())
+					.isInstanceOf(ResourceNotFoundException.class);
+
+			assertPatientInTenantBIsUnchanged(patientInTenantB);
+		}
+
+		@Test
+		void testConditionalDelete_pidOfResourceInOtherTenant_leavesThatResourceInPlace() {
+			ResourceIdAndPid patientInTenantB = createPatientInTenantB();
+
+			myTenantClientInterceptor.setTenantId(TENANT_A);
+			myClient.delete()
+					.resourceConditionalByUrl("Patient?_pid=" + patientInTenantB.pid())
+					.execute();
+
+			assertPatientInTenantBIsUnchanged(patientInTenantB);
+		}
+
+		@Test
+		void testConditionalCreate_pidOfResourceInOtherTenant_answersLikePidThatNoResourceHas() {
+			ResourceIdAndPid patientInTenantB = createPatientInTenantB();
+			long pidNoResourceHas = patientInTenantB.pid() + 1_000_000L;
+
+			myTenantClientInterceptor.setTenantId(TENANT_A);
+			int statusForPidInOtherTenant = statusCodeOfRejectedConditionalCreate(patientInTenantB.pid());
+			int statusForPidNoResourceHas = statusCodeOfRejectedConditionalCreate(pidNoResourceHas);
+
+			// If the two answers differed, tenant A could learn which ids exist in other tenants by
+			// sending If-None-Exist requests, without leaving any trace in those tenants.
+			assertThat(statusForPidInOtherTenant).isEqualTo(statusForPidNoResourceHas);
+		}
+
+		@Test
+		void testSearch_pidOfResourceInOtherTenant_findsNothing() {
+			ResourceIdAndPid patientInTenantB = createPatientInTenantB();
+			SearchParameterMap searchByPid = SearchParameterMap.newSynchronous(
+					Constants.PARAM_PID, new TokenParam(Long.toString(patientInTenantB.pid())));
+
+			List<String> foundInTenantA =
+					toUnqualifiedVersionlessIdValues(myPatientDao.search(searchByPid, systemRequestFor(TENANT_A)));
+			List<String> foundInTenantB =
+					toUnqualifiedVersionlessIdValues(myPatientDao.search(searchByPid, systemRequestFor(TENANT_B)));
+
+			assertThat(foundInTenantA).isEmpty();
+			assertThat(foundInTenantB).containsExactly(patientInTenantB.id().getValue());
+		}
+
+		@Test
+		void testConditionalUpdate_pidOfResourceInOwnTenant_updatesThatResource() {
+			IIdType tenantAPatientId = createPatient(withTenant(TENANT_A), withFamily("StoredInTenantA"))
+					.toUnqualifiedVersionless();
+			Patient body = new Patient();
+			body.addName().setFamily(FAMILY_SENT_BY_TENANT_A);
+
+			myTenantClientInterceptor.setTenantId(TENANT_A);
+			MethodOutcome outcome = myClient
+					.update()
+					.resource(body)
+					.conditionalByUrl("Patient?_pid=" + tenantAPatientId.getIdPartAsLong())
+					.execute();
+
+			assertThat(outcome.getId().toUnqualifiedVersionless().getValue()).isEqualTo(tenantAPatientId.getValue());
+			Patient stored =
+					myClient.read().resource(Patient.class).withId(tenantAPatientId).execute();
+			assertThat(stored.getIdElement().getVersionIdPart()).isEqualTo("2");
+			assertThat(stored.getNameFirstRep().getFamily()).isEqualTo(FAMILY_SENT_BY_TENANT_A);
+		}
+
+		private int statusCodeOfRejectedConditionalCreate(long thePid) {
+			Patient body = new Patient();
+			body.addName().setFamily(FAMILY_SENT_BY_TENANT_A);
+			try {
+				myClient
+						.create()
+						.resource(body)
+						.conditionalByUrl("Patient?_pid=" + thePid)
+						.execute();
+			} catch (BaseServerResponseException e) {
+				return e.getStatusCode();
+			}
+			return fail("Conditional create with _pid=" + thePid + " should have been rejected");
+		}
+
+		private ResourceIdAndPid createPatientInTenantB() {
+			IIdType id = createPatient(withTenant(TENANT_B), withFamily(FAMILY_STORED_IN_TENANT_B))
+					.toUnqualifiedVersionless();
+			return new ResourceIdAndPid(id, id.getIdPartAsLong());
+		}
+
+		private void assertPatientInTenantBIsUnchanged(ResourceIdAndPid thePatientInTenantB) {
+			myTenantClientInterceptor.setTenantId(TENANT_B);
+			Patient stored = myClient
+					.read()
+					.resource(Patient.class)
+					.withId(thePatientInTenantB.id())
+					.execute();
+
+			assertThat(stored.getIdElement().getVersionIdPart()).isEqualTo("1");
+			assertThat(stored.getNameFirstRep().getFamily()).isEqualTo(FAMILY_STORED_IN_TENANT_B);
+		}
+
+		private static SystemRequestDetails systemRequestFor(String theTenantName) {
+			SystemRequestDetails requestDetails = new SystemRequestDetails();
+			requestDetails.setTenantId(theTenantName);
+			return requestDetails;
+		}
+	}
+
+	/**
+	 * The <code>$meta</code> operation at the type level and at the server level lists the tags, security labels and
+	 * profiles in use. These tests require that the operation lists meta information stored in the partition of the
+	 * request.
+	 */
+	// Created by Claude Fable 5.2
+	@Nested
+	class MetaOperationPartitionScope {
+
+		private static final String TAG_SYSTEM = "http://example.com/tag";
+		private static final String SECURITY_SYSTEM = "http://example.com/security";
+		private static final String PROFILE_USED_IN_TENANT_A = "http://example.com/profile/used-in-tenant-a";
+		private static final String PROFILE_USED_IN_TENANT_B = "http://example.com/profile/used-in-tenant-b";
+		private static final int DEFAULT_PARTITION_ID = 99;
+
+		@AfterEach
+		void restoreDefaultPartitionId() {
+			myPartitionSettings.setDefaultPartitionId(new PartitionSettings().getDefaultPartitionId());
+		}
+
+		@Test
+		void testTypeLevelMeta_inTenant_returnsOnlyMetaInfoFromTenantPartition() {
+			createPatient(
+					withTenant(TENANT_A),
+					withTag(TAG_SYSTEM, "tag-a"),
+					withSecurity(SECURITY_SYSTEM, "security-a"),
+					withProfile(PROFILE_USED_IN_TENANT_A));
+			createPatient(
+					withTenant(TENANT_B),
+					withTag(TAG_SYSTEM, "tag-b"),
+					withSecurity(SECURITY_SYSTEM, "security-b"),
+					withProfile(PROFILE_USED_IN_TENANT_B));
+
+			myTenantClientInterceptor.setTenantId(TENANT_A);
+			Meta meta = myClient.meta().get(Meta.class).fromType("Patient").execute();
+
+			assertThat(meta.getTag()).extracting(Coding::getCode).containsExactly("tag-a");
+			assertThat(meta.getSecurity()).extracting(Coding::getCode).containsExactly("security-a");
+			assertThat(meta.getProfile()).extracting(CanonicalType::getValue).containsExactly(PROFILE_USED_IN_TENANT_A);
+		}
+
+		@Test
+		void testServerLevelMeta_inTenant_returnsOnlyMetaInfoFromTenantPartition() {
+			createPatient(
+					withTenant(TENANT_A),
+					withTag(TAG_SYSTEM, "tag-a"),
+					withSecurity(SECURITY_SYSTEM, "security-a"),
+					withProfile(PROFILE_USED_IN_TENANT_A));
+			createObservation(
+					withTenant(TENANT_B),
+					withTag(TAG_SYSTEM, "tag-b"),
+					withSecurity(SECURITY_SYSTEM, "security-b"),
+					withProfile(PROFILE_USED_IN_TENANT_B));
+
+			myTenantClientInterceptor.setTenantId(TENANT_A);
+			Meta meta = myClient.meta().get(Meta.class).fromServer().execute();
+
+			assertThat(meta.getTag()).extracting(Coding::getCode).containsExactly("tag-a");
+			assertThat(meta.getSecurity()).extracting(Coding::getCode).containsExactly("security-a");
+			assertThat(meta.getProfile()).extracting(CanonicalType::getValue).containsExactly(PROFILE_USED_IN_TENANT_A);
+		}
+
+		@Test
+		void testTypeLevelMeta_inDefaultPartition_returnsOnlyMetaInfoFromDefaultPartition() {
+			createPatient(withTenant(JpaConstants.DEFAULT_PARTITION_NAME), withTag(TAG_SYSTEM, "tag-default"));
+			createPatient(withTenant(TENANT_B), withTag(TAG_SYSTEM, "tag-b"));
+
+			myTenantClientInterceptor.setTenantId(JpaConstants.DEFAULT_PARTITION_NAME);
+			Meta meta = myClient.meta().get(Meta.class).fromType("Patient").execute();
+
+			assertThat(meta.getTag()).extracting(Coding::getCode).containsExactly("tag-default");
+		}
+
+		@Test
+		void testServerLevelMeta_inDefaultPartition_returnsOnlyMetaInfoFromDefaultPartition() {
+			createPatient(withTenant(JpaConstants.DEFAULT_PARTITION_NAME), withTag(TAG_SYSTEM, "tag-default"));
+			createObservation(withTenant(TENANT_B), withTag(TAG_SYSTEM, "tag-b"));
+
+			myTenantClientInterceptor.setTenantId(JpaConstants.DEFAULT_PARTITION_NAME);
+			Meta meta = myClient.meta().get(Meta.class).fromServer().execute();
+
+			assertThat(meta.getTag()).extracting(Coding::getCode).containsExactly("tag-default");
+		}
+
+		@Test
+		void testTypeLevelMeta_forAllPartitions_returnsMetaInfoFromEveryPartition() {
+			createPatient(withTenant(JpaConstants.DEFAULT_PARTITION_NAME), withTag(TAG_SYSTEM, "tag-default"));
+			createPatient(withTenant(TENANT_A), withTag(TAG_SYSTEM, "tag-a"));
+			createPatient(withTenant(TENANT_B), withTag(TAG_SYSTEM, "tag-b"));
+
+			myTenantClientInterceptor.setTenantId(ProviderConstants.ALL_PARTITIONS_TENANT_NAME);
+			Meta meta = myClient.meta().get(Meta.class).fromType("Patient").execute();
+
+			assertThat(meta.getTag())
+					.extracting(Coding::getCode)
+					.containsExactlyInAnyOrder("tag-default", "tag-a", "tag-b");
+		}
+
+		@Test
+		void testServerLevelMeta_forAllPartitions_returnsMetaInfoFromEveryPartition() {
+			createPatient(withTenant(JpaConstants.DEFAULT_PARTITION_NAME), withTag(TAG_SYSTEM, "tag-default"));
+			createPatient(withTenant(TENANT_A), withTag(TAG_SYSTEM, "tag-a"));
+			createObservation(withTenant(TENANT_B), withTag(TAG_SYSTEM, "tag-b"));
+
+			myTenantClientInterceptor.setTenantId(ProviderConstants.ALL_PARTITIONS_TENANT_NAME);
+			Meta meta = myClient.meta().get(Meta.class).fromServer().execute();
+
+			assertThat(meta.getTag())
+					.extracting(Coding::getCode)
+					.containsExactlyInAnyOrder("tag-default", "tag-a", "tag-b");
+		}
+
+		@Test
+		void testTypeLevelMeta_forDefaultAndTenantPartitions_returnsOnlyMetaInfoFromThosePartitions() {
+			createPatient(withTenant(JpaConstants.DEFAULT_PARTITION_NAME), withTag(TAG_SYSTEM, "tag-default"));
+			createPatient(withTenant(TENANT_A), withTag(TAG_SYSTEM, "tag-a"));
+			createPatient(withTenant(TENANT_B), withTag(TAG_SYSTEM, "tag-b"));
+
+			// A tenant URL names one partition. A system request can name several, and here one of them is
+			// the default partition, which has no id.
+			SystemRequestDetails defaultAndTenantA = SystemRequestDetails.forRequestPartitionId(
+					RequestPartitionId.fromPartitionIds(Arrays.asList(null, TENANT_A_ID)));
+			Meta meta = myPatientDao.metaGetOperation(Meta.class, defaultAndTenantA);
+
+			assertThat(meta.getTag()).extracting(Coding::getCode).containsExactlyInAnyOrder("tag-default", "tag-a");
+		}
+
+		@Test
+		void testServerLevelMeta_forDefaultAndTenantPartitions_returnsOnlyMetaInfoFromThosePartitions() {
+			createPatient(withTenant(JpaConstants.DEFAULT_PARTITION_NAME), withTag(TAG_SYSTEM, "tag-default"));
+			createPatient(withTenant(TENANT_A), withTag(TAG_SYSTEM, "tag-a"));
+			createObservation(withTenant(TENANT_B), withTag(TAG_SYSTEM, "tag-b"));
+
+			SystemRequestDetails defaultAndTenantA = SystemRequestDetails.forRequestPartitionId(
+					RequestPartitionId.fromPartitionIds(Arrays.asList(null, TENANT_A_ID)));
+			Meta meta = mySystemDao.metaGetOperation(defaultAndTenantA);
+
+			assertThat(meta.getTag()).extracting(Coding::getCode).containsExactlyInAnyOrder("tag-default", "tag-a");
+		}
+
+		@Test
+		void testTypeLevelMeta_forSeveralTenantPartitions_returnsOnlyMetaInfoFromThosePartitions() {
+			createPatient(withTenant(JpaConstants.DEFAULT_PARTITION_NAME), withTag(TAG_SYSTEM, "tag-default"));
+			createPatient(withTenant(TENANT_A), withTag(TAG_SYSTEM, "tag-a"));
+			createPatient(withTenant(TENANT_B), withTag(TAG_SYSTEM, "tag-b"));
+			createPatient(withTenant(TENANT_C), withTag(TAG_SYSTEM, "tag-c"));
+
+			SystemRequestDetails tenantsAAndB = SystemRequestDetails.forRequestPartitionId(
+					RequestPartitionId.fromPartitionIds(TENANT_A_ID, TENANT_B_ID));
+			Meta meta = myPatientDao.metaGetOperation(Meta.class, tenantsAAndB);
+
+			assertThat(meta.getTag()).extracting(Coding::getCode).containsExactlyInAnyOrder("tag-a", "tag-b");
+		}
+
+		@Test
+		void testServerLevelMeta_forSeveralTenantPartitions_returnsOnlyMetaInfoFromThosePartitions() {
+			createPatient(withTenant(JpaConstants.DEFAULT_PARTITION_NAME), withTag(TAG_SYSTEM, "tag-default"));
+			createPatient(withTenant(TENANT_A), withTag(TAG_SYSTEM, "tag-a"));
+			createObservation(withTenant(TENANT_B), withTag(TAG_SYSTEM, "tag-b"));
+			createObservation(withTenant(TENANT_C), withTag(TAG_SYSTEM, "tag-c"));
+
+			SystemRequestDetails tenantsAAndB = SystemRequestDetails.forRequestPartitionId(
+					RequestPartitionId.fromPartitionIds(TENANT_A_ID, TENANT_B_ID));
+			Meta meta = mySystemDao.metaGetOperation(tenantsAAndB);
+
+			assertThat(meta.getTag()).extracting(Coding::getCode).containsExactlyInAnyOrder("tag-a", "tag-b");
+		}
+
+		@Test
+		void testTypeLevelMeta_inDefaultPartitionThatHasAnId_returnsOnlyMetaInfoFromDefaultPartition() {
+			myPartitionSettings.setDefaultPartitionId(DEFAULT_PARTITION_ID);
+			createPatient(withTenant(JpaConstants.DEFAULT_PARTITION_NAME), withTag(TAG_SYSTEM, "tag-default"));
+			createPatient(withTenant(TENANT_B), withTag(TAG_SYSTEM, "tag-b"));
+
+			myTenantClientInterceptor.setTenantId(JpaConstants.DEFAULT_PARTITION_NAME);
+			Meta meta = myClient.meta().get(Meta.class).fromType("Patient").execute();
+
+			assertThat(meta.getTag()).extracting(Coding::getCode).containsExactly("tag-default");
+		}
+
+		@Test
+		void testServerLevelMeta_inDefaultPartitionThatHasAnId_returnsOnlyMetaInfoFromDefaultPartition() {
+			myPartitionSettings.setDefaultPartitionId(DEFAULT_PARTITION_ID);
+			createPatient(withTenant(JpaConstants.DEFAULT_PARTITION_NAME), withTag(TAG_SYSTEM, "tag-default"));
+			createObservation(withTenant(TENANT_B), withTag(TAG_SYSTEM, "tag-b"));
+
+			myTenantClientInterceptor.setTenantId(JpaConstants.DEFAULT_PARTITION_NAME);
+			Meta meta = myClient.meta().get(Meta.class).fromServer().execute();
+
+			assertThat(meta.getTag()).extracting(Coding::getCode).containsExactly("tag-default");
+		}
+
+		@Test
+		void testTypeLevelMeta_inTenant_selectsThePartitionOfTheRequest() {
+			List<RequestPartitionId> selectedPartitions = new ArrayList<>();
+			myInterceptorRegistry.registerAnonymousInterceptor(
+					Pointcut.STORAGE_PARTITION_SELECTED,
+					(thePointcut, theArgs) -> selectedPartitions.add(theArgs.get(RequestPartitionId.class)));
+
+			myTenantClientInterceptor.setTenantId(TENANT_A);
+			myClient.meta().get(Meta.class).fromType("Patient").execute();
+
+			assertThat(selectedPartitions)
+					.isNotEmpty()
+					.allSatisfy(selected -> assertThat(selected.getPartitionIds()).containsExactly(TENANT_A_ID));
+		}
+
+		@Test
+		void testServerLevelMeta_inTenant_selectsThePartitionOfTheRequest() {
+			List<RequestPartitionId> selectedPartitions = new ArrayList<>();
+			myInterceptorRegistry.registerAnonymousInterceptor(
+					Pointcut.STORAGE_PARTITION_SELECTED,
+					(thePointcut, theArgs) -> selectedPartitions.add(theArgs.get(RequestPartitionId.class)));
+
+			myTenantClientInterceptor.setTenantId(TENANT_A);
+			myClient.meta().get(Meta.class).fromServer().execute();
+
+			assertThat(selectedPartitions)
+					.isNotEmpty()
+					.allSatisfy(selected -> assertThat(selected.getPartitionIds()).containsExactly(TENANT_A_ID));
 		}
 	}
 }

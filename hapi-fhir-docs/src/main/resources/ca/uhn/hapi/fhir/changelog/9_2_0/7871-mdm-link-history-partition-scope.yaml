@@ -1,0 +1,6 @@
+---
+type: security
+issue: 7871
+title: "Previously, with partitioning enabled, operation `$mdm-link-history` returned the MDM link history of any
+  golden resource ID or source resource ID in the request. The operation now resolves these IDs only in the partition
+  of the request. Invocation with an ID from another partition returns no link history."

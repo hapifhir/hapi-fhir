@@ -1,0 +1,6 @@
+---
+type: security
+issue: 8999
+title: "Previously, with partitioning enabled, a `$meta` operation issued at the type or server level for a specific
+  partition returned the tags, security labels and profiles used in every partition. It now returns only those used
+  in that partition."

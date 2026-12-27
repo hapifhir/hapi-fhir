@@ -1,0 +1,6 @@
+---
+type: security
+issue: 8945
+title: "`FhirPathFilterInterceptor` now evaluates `_fhirpath` expressions after `ConsentInterceptor` and
+  `AuthorizationInterceptor` have processed the response, and before `VersionedApiConverterInterceptor` converts it.
+  Previously it ran before all of them."

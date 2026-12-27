@@ -53,6 +53,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 
@@ -142,6 +144,8 @@ abstract public class BaseMdmR4Test extends BaseResourceProviderR4Test {
 	@BeforeEach
 	public void beforeSetRequestDetails() {
 		myRequestDetails = new ServletRequestDetails(myInterceptorBroadcaster);
+		myRequestDetails.setServletRequest(new MockHttpServletRequest());
+		myRequestDetails.setServletResponse(new MockHttpServletResponse());
 	}
 
 	@Override

@@ -19,6 +19,8 @@
  */
 package ca.uhn.fhir.jpa.search.reindex;
 
+import ca.uhn.fhir.i18n.Msg;
+import ca.uhn.fhir.rest.server.exceptions.InternalErrorException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -46,6 +48,7 @@ public class BlockPolicy implements RejectedExecutionHandler {
 		} catch (InterruptedException e1) {
 			ourLog.error("Interrupted Execption for task: {}", r, e1);
 			Thread.currentThread().interrupt();
+			throw new InternalErrorException(Msg.code(3107) + "Thread was interrupted while submitting task: " + r);
 		}
 	}
 }

@@ -20,6 +20,7 @@ package ca.uhn.fhir.mdm.api.params;
  * #L%
  */
 
+import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.mdm.provider.MdmControllerUtil;
 import ca.uhn.fhir.rest.server.provider.ProviderConstants;
 import jakarta.annotation.Nonnull;
@@ -36,7 +37,22 @@ public class MdmHistorySearchParameters {
 	private List<IIdType> myGoldenResourceIds = new ArrayList<>();
 	private List<IIdType> mySourceIds = new ArrayList<>();
 
+	@Nullable
+	private RequestPartitionId myRequestPartitionId;
+
 	public MdmHistorySearchParameters() {}
+
+	// Created by Claude Fable 5.2
+	@Nullable
+	public RequestPartitionId getRequestPartitionId() {
+		return myRequestPartitionId;
+	}
+
+	// Created by Claude Fable 5.2
+	public MdmHistorySearchParameters setRequestPartitionId(@Nullable RequestPartitionId theRequestPartitionId) {
+		myRequestPartitionId = theRequestPartitionId;
+		return this;
+	}
 
 	public List<IIdType> getGoldenResourceIds() {
 		return myGoldenResourceIds;
@@ -62,12 +78,13 @@ public class MdmHistorySearchParameters {
 		if (theO == null || getClass() != theO.getClass()) return false;
 		final MdmHistorySearchParameters that = (MdmHistorySearchParameters) theO;
 		return Objects.equals(myGoldenResourceIds, that.myGoldenResourceIds)
-				&& Objects.equals(mySourceIds, that.mySourceIds);
+				&& Objects.equals(mySourceIds, that.mySourceIds)
+				&& Objects.equals(myRequestPartitionId, that.myRequestPartitionId);
 	}
 
 	@Override
 	public int hashCode() {
-		return Objects.hash(myGoldenResourceIds, mySourceIds);
+		return Objects.hash(myGoldenResourceIds, mySourceIds, myRequestPartitionId);
 	}
 
 	@Override
@@ -75,6 +92,7 @@ public class MdmHistorySearchParameters {
 		return new ToStringBuilder(this)
 				.append("myMdmGoldenResourceIds", myGoldenResourceIds)
 				.append("myMdmTargetResourceIds", mySourceIds)
+				.append("myRequestPartitionId", myRequestPartitionId)
 				.toString();
 	}
 

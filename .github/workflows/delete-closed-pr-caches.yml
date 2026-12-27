@@ -1,0 +1,104 @@
+# Created by Claude Opus 5.5
+name: Delete Closed Pull Request Caches
+
+# Deletes the caches that no pull request run will restore again: every cache of a closed pull request, and the HAPI
+# builds of an open pull request's older runs. Left in place, they fill the repository's cache space, and GitHub then
+# evicts caches that open pull requests still use.
+#
+# This runs on a schedule rather than when a pull request closes: GitHub blocks pull_request_target on public
+# repositories by default, and a pull_request run from a fork gets a token that can't delete caches. Each run checks
+# every pull request that has caches, so the next run deletes what a failed run did not.
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  pull-requests: read
+
+concurrency:
+  group: delete-closed-pr-caches
+
+jobs:
+  delete-caches:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete Caches No Pull Request Run Will Restore
+        # Turns on pipefail, so a failure to list the caches fails the job.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # A pull request's caches are saved under its ref, refs/pull/<number>/merge.
+          pull_requests=$(gh api --paginate "repos/$GH_REPO/actions/caches?per_page=100" --jq '.actions_caches[].ref' \
+            | sed -n 's#^refs/pull/\([0-9]*\)/merge$#\1#p' \
+            | sort -un)
+
+          failed=0
+          for pr in $pull_requests; do
+            ref="refs/pull/$pr/merge"
+
+            if ! pr_info=$(gh pr view "$pr" --json state,headRefOid); then
+              echo "::warning::Could not read pull request #$pr; keeping its caches"
+              continue
+            fi
+            state=$(jq -r .state <<< "$pr_info")
+            head_sha=$(jq -r .headRefOid <<< "$pr_info")
+
+            if [ "$state" != "OPEN" ]; then
+              echo "Pull request #$pr is $state: deleting its caches"
+              if ! gh cache delete --all --succeed-on-no-caches --ref "$ref"; then
+                # A cache can disappear while it is being deleted: GitHub evicts caches, and a run that passes
+                # deletes its own build. Fail only if caches are still left.
+                if ! left=$(gh cache list --ref "$ref" --limit 1 --json key --jq '.[].key') || [ -n "$left" ]; then
+                  echo "::warning::Could not delete the caches of pull request #$pr"
+                  failed=1
+                fi
+              fi
+              continue
+            fi
+
+            # A run that fails keeps its HAPI build, so that re-running its failed jobs can restore it. Once the pull
+            # request has a newer run, the older build is never restored again. Keep only the newest build saved by a
+            # run for the head commit. Builds are listed under this pull request's ref, so a run of another pull request
+            # with the same head commit, such as the same branch opened against a release branch, is never taken for
+            # one of its own.
+            if ! head_runs=$(gh api --paginate \
+              "repos/$GH_REPO/actions/workflows/pull-request.yml/runs?event=pull_request&head_sha=$head_sha&per_page=100" \
+              --jq '.workflow_runs[].id'); then
+              echo "::warning::Could not list the runs for the head commit of pull request #$pr; keeping its HAPI builds"
+              continue
+            fi
+
+            # List and delete by ref. Any pull request, a fork's included, can change the workflows its runs use and
+            # save a cache with any key, but only under its own ref.
+            if ! hapi_builds=$(gh cache list --ref "$ref" --key "$pr/merge-hapi-" --limit 100 --json key \
+              --jq '.[].key | select(test("^[0-9]+/merge-hapi-[0-9]+$"))'); then
+              echo "::warning::Could not list the HAPI builds of pull request #$pr"
+              failed=1
+              continue
+            fi
+            newest_build=
+            for key in $hapi_builds; do
+              run=${key##*-}
+              if grep -qxF "$run" <<< "$head_runs" && { [ -z "$newest_build" ] || [ "$run" -gt "$newest_build" ]; }; then
+                newest_build=$run
+              fi
+            done
+            for key in $hapi_builds; do
+              if [ "$key" != "$pr/merge-hapi-$newest_build" ]; then
+                echo "Deleting $key, an older HAPI build of pull request #$pr"
+                if ! gh cache delete "$key" --ref "$ref"; then
+                  # Not a failure if the cache is gone already.
+                  if ! left=$(gh cache list --ref "$ref" --key "$key" --json key --jq '.[].key') \
+                    || grep -qxF "$key" <<< "$left"; then
+                    echo "::warning::Could not delete $key"
+                    failed=1
+                  fi
+                fi
+              fi
+            done
+          done
+          exit $failed

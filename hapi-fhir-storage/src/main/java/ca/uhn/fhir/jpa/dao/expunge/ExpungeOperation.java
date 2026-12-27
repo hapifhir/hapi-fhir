@@ -29,6 +29,7 @@ import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.storage.IResourcePersistentId;
 import ca.uhn.fhir.rest.api.server.storage.IResourceVersionPersistentId;
 import com.google.common.annotations.VisibleForTesting;
+import jakarta.annotation.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -85,16 +86,18 @@ public class ExpungeOperation<T extends IResourcePersistentId<?>, V extends IRes
 
 	@Override
 	public ExpungeOutcome call() {
+		RequestPartitionId expungePartitionId = determineExpungePartitionId();
+
 		if (myExpungeOptions.isExpungeDeletedResources()
 				&& (myResourceId == null || myResourceId.getVersion() == null)) {
-			expungeDeletedResources();
+			expungeDeletedResources(expungePartitionId);
 			if (expungeLimitReached()) {
 				return expungeOutcome();
 			}
 		}
 
 		if (myExpungeOptions.isExpungeOldVersions()) {
-			expungeOldVersions();
+			expungeOldVersions(expungePartitionId);
 			if (expungeLimitReached()) {
 				return expungeOutcome();
 			}
@@ -103,21 +106,40 @@ public class ExpungeOperation<T extends IResourcePersistentId<?>, V extends IRes
 		return expungeOutcome();
 	}
 
-	private void expungeDeletedResources() {
-		List<T> resourceIds = findHistoricalVersionsOfDeletedResources();
+	/**
+	 * Returns the partition to expunge: the resource's partition for an instance-level expunge,
+	 * otherwise the partition resolved from the request. It is resolved once per call, so the queries
+	 * that find the rows and the transactions they run in use the same partition.
+	 *
+	 * @return the partition, or {@code null} if there is no request to resolve it from, in which case
+	 *         rows are found across all partitions
+	 */
+	@Nullable
+	private RequestPartitionId determineExpungePartitionId() {
+		if (myRequestPartitionId != null) {
+			return myRequestPartitionId;
+		}
+		if (myRequestPartitionHelperSvc != null && myRequestDetails != null) {
+			return myRequestPartitionHelperSvc.determineGenericPartitionForRequest(myRequestDetails);
+		}
+		return null;
+	}
 
-		deleteHistoricalVersions(resourceIds);
+	private void expungeDeletedResources(@Nullable RequestPartitionId theExpungePartitionId) {
+		List<T> resourceIds = findHistoricalVersionsOfDeletedResources(theExpungePartitionId);
+
+		deleteHistoricalVersions(resourceIds, theExpungePartitionId);
 		if (expungeLimitReached()) {
 			return;
 		}
 
-		deleteCurrentVersionsOfDeletedResources(resourceIds);
+		deleteCurrentVersionsOfDeletedResources(resourceIds, theExpungePartitionId);
 	}
 
-	private List<T> findHistoricalVersionsOfDeletedResources() {
-		List<T> retVal = getPartitionAwareSupplier()
+	private List<T> findHistoricalVersionsOfDeletedResources(@Nullable RequestPartitionId theExpungePartitionId) {
+		List<T> retVal = getPartitionAwareSupplier(theExpungePartitionId)
 				.supplyInPartitionedContext(() -> myResourceExpungeService.findHistoricalVersionsOfDeletedResources(
-						myResourceName, myResourceId, myRemainingCount.get()));
+						myResourceName, myResourceId, theExpungePartitionId, myRemainingCount.get()));
 
 		ourLog.debug("Found {} historical versions", retVal.size());
 		return retVal;
@@ -131,24 +153,24 @@ public class ExpungeOperation<T extends IResourcePersistentId<?>, V extends IRes
 		return expungeLimitReached;
 	}
 
-	private void expungeOldVersions() {
-		List<V> historicalIds = getPartitionAwareSupplier()
+	private void expungeOldVersions(@Nullable RequestPartitionId theExpungePartitionId) {
+		List<V> historicalIds = getPartitionAwareSupplier(theExpungePartitionId)
 				.supplyInPartitionedContext(() -> myResourceExpungeService.findHistoricalVersionsOfNonDeletedResources(
-						myResourceName, myResourceId, myRemainingCount.get()));
+						myResourceName, myResourceId, theExpungePartitionId, myRemainingCount.get()));
 
-		getPartitionRunner()
+		getPartitionRunner(theExpungePartitionId)
 				.runInPartitionedThreads(
 						historicalIds,
 						partition -> myResourceExpungeService.expungeHistoricalVersions(
 								myRequestDetails, partition, myRemainingCount));
 	}
 
-	private PartitionAwareSupplier getPartitionAwareSupplier() {
+	private PartitionAwareSupplier getPartitionAwareSupplier(@Nullable RequestPartitionId theExpungePartitionId) {
 		return new PartitionAwareSupplier(
-				myTxService, myRequestPartitionHelperSvc, myRequestDetails, myRequestPartitionId);
+				myTxService, myRequestPartitionHelperSvc, myRequestDetails, theExpungePartitionId);
 	}
 
-	private PartitionRunner getPartitionRunner() {
+	private PartitionRunner getPartitionRunner(@Nullable RequestPartitionId theExpungePartitionId) {
 		return new PartitionRunner(
 				PROCESS_NAME,
 				THREAD_PREFIX,
@@ -157,19 +179,20 @@ public class ExpungeOperation<T extends IResourcePersistentId<?>, V extends IRes
 				myTxService,
 				myRequestPartitionHelperSvc,
 				myRequestDetails,
-				myRequestPartitionId);
+				theExpungePartitionId);
 	}
 
-	private void deleteCurrentVersionsOfDeletedResources(List<T> theResourceIds) {
-		getPartitionRunner()
+	private void deleteCurrentVersionsOfDeletedResources(
+			List<T> theResourceIds, @Nullable RequestPartitionId theExpungePartitionId) {
+		getPartitionRunner(theExpungePartitionId)
 				.runInPartitionedThreads(
 						theResourceIds,
 						partition -> myResourceExpungeService.expungeCurrentVersionOfResources(
 								myRequestDetails, partition, myRemainingCount));
 	}
 
-	private void deleteHistoricalVersions(List<T> theResourceIds) {
-		getPartitionRunner()
+	private void deleteHistoricalVersions(List<T> theResourceIds, @Nullable RequestPartitionId theExpungePartitionId) {
+		getPartitionRunner(theExpungePartitionId)
 				.runInPartitionedThreads(
 						theResourceIds,
 						partition -> myResourceExpungeService.expungeHistoricalVersionsOfIds(

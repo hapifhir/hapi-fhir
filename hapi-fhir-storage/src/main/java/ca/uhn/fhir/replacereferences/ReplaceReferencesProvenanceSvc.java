@@ -37,6 +37,7 @@ import ca.uhn.fhir.util.ExtensionUtil;
 import ca.uhn.fhir.util.FhirTerser;
 import ca.uhn.fhir.util.HapiExtensions;
 import jakarta.annotation.Nullable;
+import org.apache.commons.lang3.Validate;
 import org.hl7.fhir.instance.model.api.IBaseReference;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.instance.model.api.IIdType;
@@ -61,6 +62,18 @@ import java.util.Optional;
  * The two operations use different activity codes.
  */
 public class ReplaceReferencesProvenanceSvc {
+
+	/**
+	 * Marks a write as coming from the merge operation itself, so that only the merge operation can write a
+	 * Provenance with the {@link HapiExtensions#EXT_PROVENANCE_GROUP} extension. Undo-merge relies on that extension
+	 * to know which partitions to restore resources in.
+	 * <p>
+	 * This service puts the key in the request's {@link RequestDetails#getUserData() user data} while it writes such a
+	 * Provenance, and {@link ca.uhn.fhir.merge.MergeProvenanceGroupWriteInterceptor} refuses the write when the key is
+	 * missing.
+	 */
+	public static final String USER_DATA_KEY_WRITING_MERGE_PROVENANCE_GROUP =
+			ReplaceReferencesProvenanceSvc.class.getName() + ".writingMergeProvenanceGroup";
 
 	private static final Logger ourLog = LoggerFactory.getLogger(ReplaceReferencesProvenanceSvc.class);
 	private static final String ACT_REASON_CODE_SYSTEM = "http://terminology.hl7.org/CodeSystem/v3-ActReason";
@@ -171,8 +184,10 @@ public class ReplaceReferencesProvenanceSvc {
 	 * @param theTargetId           the versioned id of the target resource of the operation.
 	 * @param theSourceId           the versioned id of the source resource of the operation.
 	 * @param theChangedResourceIds  the list of IDs of resources that were changed by the operation.
+	 * @param theProvenanceGroupExtensionValue the value of the {@link HapiExtensions#EXT_PROVENANCE_GROUP} extension
+	 *                              to add, or {@code null} for none. Only this method may write a Provenance with it.
 	 * @param theStartTime          the start time of the operation.
-	 * @param theRequestDetails     the request details
+	 * @param theRequestDetails     the request details. Required when {@code theProvenanceGroupExtensionValue} is set.
 	 * @param theProvenanceAgents   the list of agents to be included in the Provenance resource.
 	 */
 	public IIdType createProvenance(
@@ -192,7 +207,26 @@ public class ReplaceReferencesProvenanceSvc {
 				theStartTime,
 				theProvenanceAgents,
 				theContainedResources);
-		return provideProvenanceDao().create(provenance, theRequestDetails).getId();
+		if (theProvenanceGroupExtensionValue == null) {
+			return provideProvenanceDao().create(provenance, theRequestDetails).getId();
+		}
+		Validate.notNull(
+				theRequestDetails, "theRequestDetails is required to write a Provenance with the group extension");
+
+		// MergeProvenanceGroupWriteInterceptor refuses to store a Provenance with the group extension unless this key
+		// is set. Set it for this one write only, and put back the previous value afterwards, so that other writes in
+		// the same request can't store such a Provenance.
+		Object previousMarker =
+				theRequestDetails.getUserData().put(USER_DATA_KEY_WRITING_MERGE_PROVENANCE_GROUP, Boolean.TRUE);
+		try {
+			return provideProvenanceDao().create(provenance, theRequestDetails).getId();
+		} finally {
+			if (previousMarker == null) {
+				theRequestDetails.getUserData().remove(USER_DATA_KEY_WRITING_MERGE_PROVENANCE_GROUP);
+			} else {
+				theRequestDetails.getUserData().put(USER_DATA_KEY_WRITING_MERGE_PROVENANCE_GROUP, previousMarker);
+			}
+		}
 	}
 
 	public Provenance buildProvenance(

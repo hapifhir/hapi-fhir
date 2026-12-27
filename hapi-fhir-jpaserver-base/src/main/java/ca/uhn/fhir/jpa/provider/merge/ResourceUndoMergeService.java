@@ -24,19 +24,24 @@ import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.dao.tx.IHapiTransactionService;
+import ca.uhn.fhir.jpa.model.config.PartitionSettings;
+import ca.uhn.fhir.jpa.partition.IRequestPartitionHelperSvc;
 import ca.uhn.fhir.merge.AbstractMergeOperationInputParameterNames;
 import ca.uhn.fhir.merge.MergeChangeType;
 import ca.uhn.fhir.merge.MergeProvenanceGroup;
 import ca.uhn.fhir.merge.MergeProvenanceGroupValue;
 import ca.uhn.fhir.merge.MergeProvenanceSvc;
 import ca.uhn.fhir.model.api.StorageResponseCodeEnum;
+import ca.uhn.fhir.model.primitive.IdDt;
 import ca.uhn.fhir.replacereferences.PreviousResourceVersionRestorer;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.server.exceptions.BaseServerResponseException;
+import ca.uhn.fhir.rest.server.exceptions.ForbiddenOperationException;
 import ca.uhn.fhir.rest.server.exceptions.InternalErrorException;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
 import ca.uhn.fhir.util.OperationOutcomeUtil;
+import jakarta.annotation.Nonnull;
 import org.hl7.fhir.instance.model.api.IBaseOperationOutcome;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.instance.model.api.IIdType;
@@ -53,6 +58,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 
 import static ca.uhn.fhir.merge.MergeResourceHelper.addErrorToOperationOutcome;
 import static ca.uhn.fhir.merge.MergeResourceHelper.addInfoToOperationOutcome;
@@ -72,6 +78,10 @@ import static java.util.stream.Collectors.joining;
  * Supports both Patient-specific ($hapi.fhir.undo-merge on Patient) and generic
  * ($hapi.fhir.undo-merge on any resource type with 'identifier' element) operations.
  *
+ * When the merge changed resources in more than one partition, it first checks that the caller may use each of
+ * those partitions and may delete each resource the undo deletes, and refuses the whole undo before anything is
+ * restored if not.
+ *
  * Current limitations:
  * - It fails if any resources to be restored have been subsequently changed since the merge operation was performed.
  * - It can only run synchronously.
@@ -90,17 +100,35 @@ public class ResourceUndoMergeService {
 	private final IHapiTransactionService myHapiTransactionService;
 	private final FhirContext myFhirContext;
 
+	private final IRequestPartitionHelperSvc myRequestPartitionHelperSvc;
+
+	private final PartitionSettings myPartitionSettings;
+
+	/**
+	 * @param theDaoRegistry              the DAO registry
+	 * @param theMergeProvenanceSvc       finds the Provenances a merge wrote
+	 * @param theResourceVersionRestorer  restores the resources a merge changed
+	 * @param theMergeValidationService   validates the operation parameters
+	 * @param theHapiTransactionService   the transaction service
+	 * @param theRequestPartitionHelperSvc checks that the caller may use each partition a grouped merge recorded
+	 *                                     changes for, before anything is read or restored in it
+	 * @param thePartitionSettings        the partition settings
+	 */
 	public ResourceUndoMergeService(
-			DaoRegistry theDaoRegistry,
-			MergeProvenanceSvc theMergeProvenanceSvc,
-			PreviousResourceVersionRestorer theResourceVersionRestorer,
-			MergeValidationService theMergeValidationService,
-			IHapiTransactionService theHapiTransactionService) {
+			@Nonnull DaoRegistry theDaoRegistry,
+			@Nonnull MergeProvenanceSvc theMergeProvenanceSvc,
+			@Nonnull PreviousResourceVersionRestorer theResourceVersionRestorer,
+			@Nonnull MergeValidationService theMergeValidationService,
+			@Nonnull IHapiTransactionService theHapiTransactionService,
+			@Nonnull IRequestPartitionHelperSvc theRequestPartitionHelperSvc,
+			@Nonnull PartitionSettings thePartitionSettings) {
 		myMergeProvenanceSvc = theMergeProvenanceSvc;
 		myResourceVersionRestorer = theResourceVersionRestorer;
 		myFhirContext = theDaoRegistry.getFhirContext();
 		myMergeValidationService = theMergeValidationService;
 		myHapiTransactionService = theHapiTransactionService;
+		myRequestPartitionHelperSvc = theRequestPartitionHelperSvc;
+		myPartitionSettings = thePartitionSettings;
 	}
 
 	public OperationOutcomeWithStatusCode undoMerge(
@@ -241,6 +269,7 @@ public class ResourceUndoMergeService {
 				theMemberProvenances.size());
 
 		List<ProvenanceRestoreInfo> orderedRestores = orderRestores(theMainProvenance, theMemberProvenances);
+		validateCallerMayRestore(orderedRestores, theRequestDetails);
 		List<ProvenanceRestoreInfo> completedRestores = new ArrayList<>();
 
 		try {
@@ -307,6 +336,67 @@ public class ResourceUndoMergeService {
 
 		restores.sort(Comparator.comparingInt(restore -> restore.changeType().getUndoOrder()));
 		return restores;
+	}
+
+	/**
+	 * Checks every member Provenance before anything is restored, so a refusal never leaves the undo half done.
+	 *
+	 * <p>The restore reads and deletes in each member's partition as a system request, which neither partition
+	 * security nor an authorization interceptor sees. Its errors, such as a version mismatch, would also show the
+	 * caller resources in partitions they may not use. So the caller's own request is checked here first.
+	 */
+	private void validateCallerMayRestore(List<ProvenanceRestoreInfo> theRestores, RequestDetails theRequestDetails) {
+		validateCallerMayRestoreInPartitions(theRestores, theRequestDetails);
+		for (ProvenanceRestoreInfo restore : theRestores) {
+			myResourceVersionRestorer.validateReferencesToRestore(restore.dataRefs());
+		}
+		for (ProvenanceRestoreInfo restore : theRestores) {
+			myResourceVersionRestorer.validateCallerMayDeleteResourcesToRestore(
+					restore.dataRefs(), restore.partition(), theRequestDetails);
+		}
+	}
+
+	/**
+	 * The partition of a member Provenance comes from its group extension, and the restore reads in it as a system
+	 * request, which partition security lets through. So check here, with the caller's own request, that
+	 * the caller may use that partition for every resource type the member Provenance restores.
+	 */
+	private void validateCallerMayRestoreInPartitions(
+			List<ProvenanceRestoreInfo> theRestores, RequestDetails theRequestDetails) {
+		for (ProvenanceRestoreInfo restore : theRestores) {
+			RequestPartitionId partition = normalizePartitionOrForbid(restore);
+			Set<String> resourceTypes = new TreeSet<>();
+			for (Reference dataRef : restore.dataRefs()) {
+				resourceTypes.add(new IdDt(dataRef.getReference()).getResourceType());
+			}
+			for (String resourceType : resourceTypes) {
+				myRequestPartitionHelperSvc.validateHasPartitionPermissions(theRequestDetails, resourceType, partition);
+			}
+		}
+	}
+
+	/**
+	 * Resolves the partition names, so that partition security can check the partition by name. An unknown partition
+	 * is refused the same way as a forbidden one, so the caller can't use the answer to find out which partitions
+	 * exist.
+	 */
+	private RequestPartitionId normalizePartitionOrForbid(ProvenanceRestoreInfo theRestore) {
+		RequestPartitionId partition = theRestore.partition();
+		if (myPartitionSettings.isUnnamedPartitionMode()) {
+			// unnamed partitions have no names to resolve, as in BaseRequestPartitionHelperSvc
+			return partition;
+		}
+		try {
+			return myRequestPartitionHelperSvc.validateAndNormalizePartitionIds(partition);
+		} catch (ResourceNotFoundException e) {
+			throw new ForbiddenOperationException(Msg.code(3103)
+					+ "Not allowed to restore the resources recorded in Provenance "
+					+ theRestore
+							.provenance()
+							.getIdElement()
+							.toUnqualifiedVersionless()
+							.getValue());
+		}
 	}
 
 	private void validateFirstTwoTargetsAreTargetAndSource(

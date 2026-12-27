@@ -133,13 +133,14 @@ public class DatabaseVerificationWithOracle23IT extends BaseDatabaseVerification
 	 * @see <a href="https://gitlab.com/simpatico.ai/cdr/-/work_items/9151">GL-9151</a>
 	 */
 	@Test
-	void testFindExpandedByCodeSystemUrl_onOracle_doesNotUseClobAsComparisonKey() {
+	void testFindByExpansionStatusInAndUsingCodeSystem_onOracle_doesNotUseClobAsComparisonKey() {
 		runInTransaction(() -> {
-			List<TermValueSet> found = myTermValueSetDao.findExpandedByCodeSystemUrl(
-				"http://example.com/cs",
+			List<TermValueSet> found = myTermValueSetDao.findByExpansionStatusInAndUsingCodeSystem(
 				List.of(
 					TermValueSetPreExpansionStatusEnum.EXPANDED,
-					TermValueSetPreExpansionStatusEnum.EXPANSION_IN_PROGRESS));
+					TermValueSetPreExpansionStatusEnum.EXPANSION_IN_PROGRESS),
+				"http://example.com/cs",
+				0L);
 
 			assertThat(found).isEmpty();
 		});
@@ -148,7 +149,7 @@ public class DatabaseVerificationWithOracle23IT extends BaseDatabaseVerification
 	/**
 	 * Creating a CodeSystem invalidates any pre-calculated ValueSet expansion which draws on it, which
 	 * runs the query exercised by
-	 * {@link #testFindExpandedByCodeSystemUrl_onOracle_doesNotUseClobAsComparisonKey()}. This is the
+	 * {@link #testFindByExpansionStatusInAndUsingCodeSystem_onOracle_doesNotUseClobAsComparisonKey()}. This is the
 	 * end to end reproduction of that failure.
 	 *
 	 * @see <a href="https://gitlab.com/simpatico.ai/cdr/-/work_items/9151">GL-9151</a>

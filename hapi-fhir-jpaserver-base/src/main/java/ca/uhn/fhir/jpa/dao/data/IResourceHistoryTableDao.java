@@ -75,6 +75,40 @@ public interface IResourceHistoryTableDao
 			+ "WHERE v.myResourceVersion <> t.myVersion")
 	Slice<ResourceHistoryTablePk> findIdsOfPreviousVersionsOfResources(Pageable thePage);
 
+	@Query("SELECT v.myId FROM ResourceHistoryTable v "
+			+ "LEFT OUTER JOIN ResourceTable t ON (v.myResourceTable = t) "
+			+ "WHERE v.myResourceVersion <> t.myVersion AND "
+			+ "t.myResourceType = :restype AND "
+			+ "t.myPartitionIdValue IN (:partition_id)")
+	Slice<ResourceHistoryTablePk> findIdsOfPreviousVersionsOfResourcesInPartitionIds(
+			Pageable thePage,
+			@Param("restype") String theResourceName,
+			@Param("partition_id") List<Integer> thePartitionIds);
+
+	@Query("SELECT v.myId FROM ResourceHistoryTable v "
+			+ "LEFT OUTER JOIN ResourceTable t ON (v.myResourceTable = t) "
+			+ "WHERE v.myResourceVersion <> t.myVersion AND "
+			+ "t.myResourceType = :restype AND "
+			+ "(t.myPartitionIdValue IS NULL OR t.myPartitionIdValue IN (:partition_id))")
+	Slice<ResourceHistoryTablePk> findIdsOfPreviousVersionsOfResourcesInPartitionIdsOrNullPartition(
+			Pageable thePage,
+			@Param("restype") String theResourceName,
+			@Param("partition_id") List<Integer> thePartitionIds);
+
+	@Query("SELECT v.myId FROM ResourceHistoryTable v "
+			+ "LEFT OUTER JOIN ResourceTable t ON (v.myResourceTable = t) "
+			+ "WHERE v.myResourceVersion <> t.myVersion AND "
+			+ "t.myPartitionIdValue IN (:partition_id)")
+	Slice<ResourceHistoryTablePk> findIdsOfPreviousVersionsOfResourcesInPartitionIds(
+			Pageable thePage, @Param("partition_id") List<Integer> thePartitionIds);
+
+	@Query("SELECT v.myId FROM ResourceHistoryTable v "
+			+ "LEFT OUTER JOIN ResourceTable t ON (v.myResourceTable = t) "
+			+ "WHERE v.myResourceVersion <> t.myVersion AND "
+			+ "(t.myPartitionIdValue IS NULL OR t.myPartitionIdValue IN (:partition_id))")
+	Slice<ResourceHistoryTablePk> findIdsOfPreviousVersionsOfResourcesInPartitionIdsOrNullPartition(
+			Pageable thePage, @Param("partition_id") List<Integer> thePartitionIds);
+
 	@Modifying
 	@Query(
 			"UPDATE ResourceHistoryTable r SET r.myResourceVersion = :newVersion WHERE r.myResourcePid = :id AND r.myResourceVersion = :oldVersion")

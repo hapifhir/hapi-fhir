@@ -1,0 +1,9 @@
+---
+type: fix
+issue: 8972
+backport: 9.0.1
+title: "Previously, a `HapiTransactionService` call without a request partition, nested inside a call with one,
+  cleared the caller's partition from the thread. With storage that selects its database from the thread's partition,
+  the scheduled job that submits persisted resource modified messages to the subscription pipeline then never removed
+  a partition's `HFJ_RESOURCE_MODIFIED` rows, so the same changes were submitted again on every pass. This problem was
+  introduced in HAPI FHIR 8.8.0 and is now fixed."

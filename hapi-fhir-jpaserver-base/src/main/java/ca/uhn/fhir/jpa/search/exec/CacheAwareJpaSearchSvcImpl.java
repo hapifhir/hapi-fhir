@@ -28,6 +28,7 @@ import ca.uhn.fhir.jpa.dao.ISearchBuilder;
 import ca.uhn.fhir.jpa.dao.SearchBuilderFactory;
 import ca.uhn.fhir.jpa.dao.tx.IHapiTransactionService;
 import ca.uhn.fhir.jpa.entity.Search;
+import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.partition.IRequestPartitionHelperSvc;
 import ca.uhn.fhir.jpa.search.ExceptionService;
@@ -40,6 +41,8 @@ import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.server.IPagingProvider;
 import jakarta.persistence.EntityManager;
 import org.springframework.beans.factory.annotation.Autowired;
+
+import java.util.Optional;
 
 /**
  * This service performs cache-aware searches. In other words, when executing a search,
@@ -80,6 +83,9 @@ public class CacheAwareJpaSearchSvcImpl implements ICacheAwareJpaSearchSvc {
 
 	@Autowired
 	private IPagingProvider myPagingProvider;
+
+	@Autowired
+	private PartitionSettings myPartitionSettings;
 
 	/**
 	 * Constructor
@@ -156,11 +162,35 @@ public class CacheAwareJpaSearchSvcImpl implements ICacheAwareJpaSearchSvc {
 				myExceptionSvc,
 				mySearchBuilderFactory);
 
-		ReadPartitionIdRequestDetails details = ReadPartitionIdRequestDetails.forSearchUuid(theUuid);
-		RequestPartitionId requestPartitionId =
-				myRequestPartitionHelperSvc.determineReadPartitionForRequest(theRequestDetails, details);
-		retVal.setRequestPartitionId(requestPartitionId);
+		retVal.setRequestPartitionId(determineReadPartitionForExistingSearch(theUuid, theRequestDetails));
 
 		return retVal;
+	}
+
+	/**
+	 * Returns the partition to use when loading the next page of a stored search.
+	 * <p>
+	 * A paging request carries only the search ID, so the stored search is loaded first. Its resource
+	 * type and parameters are then used to determine the partition, the same way as for the first page.
+	 * </p>
+	 */
+	private RequestPartitionId determineReadPartitionForExistingSearch(
+			String theUuid, RequestDetails theRequestDetails) {
+		ReadPartitionIdRequestDetails pageDetails = ReadPartitionIdRequestDetails.forSearchUuid(theUuid);
+		RequestPartitionId pagePartitionId =
+				myRequestPartitionHelperSvc.determineReadPartitionForRequest(theRequestDetails, pageDetails);
+		if (!myPartitionSettings.isPartitioningEnabled()) {
+			return pagePartitionId;
+		}
+
+		Optional<Search> search = mySearchCacheSvc.fetchByUuid(theUuid, pagePartitionId);
+		if (search.isEmpty()) {
+			return pagePartitionId;
+		}
+
+		ReadPartitionIdRequestDetails searchDetails = ReadPartitionIdRequestDetails.forSearchType(
+				search.get().getResourceType(),
+				search.get().getSearchParameterMap().orElse(null));
+		return myRequestPartitionHelperSvc.determineReadPartitionForRequest(theRequestDetails, searchDetails);
 	}
 }

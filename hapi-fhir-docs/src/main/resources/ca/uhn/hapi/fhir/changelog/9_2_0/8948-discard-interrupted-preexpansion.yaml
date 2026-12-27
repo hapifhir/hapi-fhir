@@ -1,0 +1,8 @@
+---
+type: security
+issue: 8948
+title: "From 8.12.0, if a `CodeSystem` was stored or uploaded while a pre-expansion job was running for a `ValueSet`
+  that includes it, the job could mark the `ValueSet` `EXPANDED` with some or all of its codes missing. Validation then
+  rejected those codes, and `AuthorizationInterceptor` ValueSet rules could allow or deny the wrong reads. The job now
+  discards its result and leaves the `ValueSet` `NOT_EXPANDED`. To repair expansions saved before the upgrade, see the
+  upgrade notes."

@@ -19,9 +19,11 @@
  */
 package ca.uhn.fhir.mdm.api;
 
+import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.mdm.api.paging.MdmPageRequest;
 import ca.uhn.fhir.mdm.api.params.MdmHistorySearchParameters;
 import ca.uhn.fhir.mdm.api.params.MdmQuerySearchParameters;
+import ca.uhn.fhir.mdm.model.MdmClearOutcome;
 import ca.uhn.fhir.mdm.model.MdmCreateOrUpdateParams;
 import ca.uhn.fhir.mdm.model.MdmMergeGoldenResourcesParams;
 import ca.uhn.fhir.mdm.model.MdmTransactionContext;
@@ -149,6 +151,25 @@ public interface IMdmControllerSvc {
 			List<String> theResourceNames,
 			IPrimitiveType<BigDecimal> theBatchSize,
 			ServletRequestDetails theRequestDetails);
+
+	/**
+	 * Clears the MDM links and golden resources of the request's partition without a batch job, waiting at most
+	 * {@code theWaitSeconds} for the clear to finish. A clear that does not finish in time continues in the
+	 * background. While a clear of a partition runs, another request for that partition joins it instead of
+	 * starting a second one.
+	 *
+	 * @param theResourceNames the MDM resource types to clear
+	 * @param theWaitSeconds   how long to wait for the clear, capped at 300 seconds
+	 * @param theRequestDetails the request, from which the partition is resolved
+	 * @return {@link MdmClearOutcome.Status#COMPLETED} with the number of golden resources cleared, or
+	 * {@link MdmClearOutcome.Status#IN_PROGRESS} if the clear did not finish in time
+	 * @throws ca.uhn.fhir.rest.server.exceptions.UnprocessableEntityException if the partition holds more MDM
+	 * links than {@link IMdmSettings#getSyncMdmClearMaxLinkCount()}
+	 */
+	default MdmClearOutcome clearMdmLinksSynchronously(
+			List<String> theResourceNames, int theWaitSeconds, RequestDetails theRequestDetails) {
+		throw new UnsupportedOperationException(Msg.code(3094) + "Synchronous $mdm-clear is not supported");
+	}
 
 	IBaseParameters submitMdmSubmitJob(
 			List<String> theUrls, IPrimitiveType<BigDecimal> theBatchSize, ServletRequestDetails theRequestDetails);

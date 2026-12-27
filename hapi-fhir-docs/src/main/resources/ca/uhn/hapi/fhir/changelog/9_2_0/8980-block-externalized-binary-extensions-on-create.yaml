@@ -1,0 +1,7 @@
+---
+type: security
+issue: 8980
+title: "When externalized binary storage is enabled, the server moves large binary content out of an attachment or
+  Binary resource and adds the `externalized-binary-id` and `externalized-binary-hash-sha256` extensions to point to
+  the stored content. Previously, a client could include these extensions when creating a resource, and the server
+  saved them. Creating a resource with these extensions is now rejected with HTTP 400 Bad Request."

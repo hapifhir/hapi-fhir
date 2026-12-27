@@ -23,7 +23,11 @@ runs:
       id: load-cache
       uses: ./.github/actions/caching-handler
       with:
-        key: ${{ github.ref_name }}-maven-${{ hashFiles('**/pom.xml') }}
+        key: maven-${{ hashFiles('**/pom.xml') }}
+        # Caches are scoped to a branch, and a pull request can also restore those of its base branch and of master,
+        # where the Maven Cache workflow saves one. A pull request that changes a pom.xml then starts from that cache
+        # and downloads only the difference.
+        restore-keys: maven-
 
     - name: Cache Hit or Miss
       shell: bash
@@ -35,53 +39,15 @@ runs:
         fi
 
     - name: Populate Cache with Remote Dependencies
-      shell: bash
       if: steps.load-cache.outputs.cache-hit != 'true'
-      env:
-        MAVEN_CACHE_FOLDER: ${{ inputs.cache-path }}
-      run: |
-        mvn dependency:resolve dependency:resolve-plugins test-compile \
-          surefire:help jacoco:help \
-          -Dmaven.repo.local=$MAVEN_CACHE_FOLDER \
-          -Dstyle.color=always -Djansi.force=true
-
-    # Surefire and Failsafe download their JUnit provider (surefire-junit-platform) and a junit-platform-launcher
-    # matching the project's JUnit version only when tests run. Nothing earlier in this job runs tests, so without
-    # this step neither is in the cache and every test job downloads them from Maven Central at the same time.
-    #
-    # This is done here and not in pom.xml, because a provider declared as a dependency of the Surefire plugin brings
-    # the junit-platform-launcher version it was built with (1.12.2 for Surefire 3.5.6). Surefire then uses that
-    # launcher, and JUnit 6 tests fail at discovery with "OutputDirectoryCreator not available".
-    - name: Populate Cache with Surefire Test Provider
-      shell: bash
-      if: steps.load-cache.outputs.cache-hit != 'true'
-      env:
-        MAVEN_CACHE_FOLDER: ${{ inputs.cache-path }}
-      run: |
-        SUREFIRE_VERSION=$(mvn help:evaluate -Dexpression=surefire_version -q -DforceStdout -N \
-          -Dmaven.repo.local=$MAVEN_CACHE_FOLDER)
-        JUNIT_VERSION=$(mvn help:evaluate -Dexpression=junit_version -q -DforceStdout -N \
-          -Dmaven.repo.local=$MAVEN_CACHE_FOLDER)
-        mvn dependency:get -N -B \
-          -Dartifact=org.apache.maven.surefire:surefire-junit-platform:$SUREFIRE_VERSION \
-          -Dmaven.repo.local=$MAVEN_CACHE_FOLDER
-        mvn dependency:get -N -B \
-          -Dartifact=org.junit.platform:junit-platform-launcher:$JUNIT_VERSION \
-          -Dmaven.repo.local=$MAVEN_CACHE_FOLDER
+      uses: ./.github/actions/populate-maven-cache
+      with:
+        cache-path: ${{ inputs.cache-path }}
 
     - name: Build with Maven
-      shell: bash
-      env:
-        MAVEN_CACHE_FOLDER: ${{ inputs.cache-path }}
-        MAVEN_OPTS: '-Xmx1024m -Dorg.slf4j.simpleLogger.showDateTime=true -Dorg.slf4j.simpleLogger.dateTimeFormat=HH:mm:ss,SSS -Duser.timezone=America/Toronto'
-      run: |
-        mvn clean install -P CI \
-          -Dmaven.test.skip=true -e -B \
-          -Dmaven.javadoc.skip=true \
-          -Dmaven.wagon.http.pool=false \
-          -Dmaven.repo.local=$MAVEN_CACHE_FOLDER \
-          -Dhttp.keepAlive=false \
-          -Dstyle.color=always -Djansi.force=true
+      uses: ./.github/actions/build-hapi
+      with:
+        cache-path: ${{ inputs.cache-path }}
 
     #   Developers might change HAPI modules during bug fixing or feature implementation, so we want to cache the maven
     #   dependencies separately from the HAPI dependencies.
@@ -93,11 +59,25 @@ runs:
         key: ${{ github.ref_name }}-hapi-${{ github.run_id }}
         save: 'true'
 
+    #   The HAPI cache above holds this run's build. The Maven cache is restored by later commits and, from master, by
+    #   other pull requests, so keep the build out of it. Other ca.uhn artifacts, such as the org.hl7.fhir.core
+    #   releases, stay in it.
+    #   Use the path as Maven and actions/cache get it, from the environment, without expanding $HOME: both treat it as
+    #   a folder named $HOME under the workspace.
+    - name: Remove HAPI Snapshots from the Maven Cache
+      if: steps.load-cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        MAVEN_CACHE_FOLDER: ${{ inputs.cache-path }}
+      run: |
+        if [ -d "$MAVEN_CACHE_FOLDER/ca/uhn" ]; then
+          find "$MAVEN_CACHE_FOLDER/ca/uhn" -type d -name '*-SNAPSHOT' -prune -exec rm -rf {} +
+        fi
+
     - name: Cache Maven dependencies
       id: save-cache-all
       if: steps.load-cache.outputs.cache-hit != 'true'
       uses: ./.github/actions/caching-handler
       with:
-        key: ${{ github.ref_name }}-maven-${{ hashFiles('**/pom.xml') }}
+        key: maven-${{ hashFiles('**/pom.xml') }}
         save: 'true'
-        exclude: "$HOME/.m2/repository/ca/uhn/"

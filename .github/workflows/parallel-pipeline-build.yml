@@ -38,16 +38,18 @@ jobs:
         uses: ./.github/actions/checkstyle-validation
         with:
           java-version: '21'
-          maven-cache-key: ${{ github.ref_name }}-maven-${{ hashFiles('**/pom.xml') }}
+          maven-cache-key: maven-${{ hashFiles('**/pom.xml') }}
           hapi-cache-key: ${{ github.ref_name }}-hapi-${{ github.run_id }}
 
   generate-module-list:
     name: Generate List of Modules to Build
     runs-on: ubuntu-latest
     needs: checkstyle
-    if: always()
+    # Not always(): in a cancelled run this job would still wait for a runner and delay the run that replaced it.
+    if: ${{ !cancelled() }}
     outputs:
       modules_list: ${{ steps.format-modules.outputs.modules_list }}
+      modules_matrix: ${{ steps.format-modules.outputs.modules_matrix }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -62,6 +64,8 @@ jobs:
         id: format-modules
         run: |
           echo "modules_list=$(jq -R -s -c 'split(",") | map(gsub("[\\n]"; ""))' <<< '${{ steps.generate_list.outputs.modules_list }}')" >> $GITHUB_OUTPUT
+          # Each test job is named after the module's folder without the "hapi-fhir-" prefix, to keep the PR check names short.
+          echo "modules_matrix=$(jq -R -s -c 'split(",") | map(gsub("[\\n]"; "")) | map({path: ., name: (split("/") | last | sub("^hapi-fhir-"; ""))})' <<< '${{ steps.generate_list.outputs.modules_list }}')" >> "$GITHUB_OUTPUT"
 
       - name: Print formatted modules as JSON
         run: |
@@ -69,6 +73,7 @@ jobs:
           echo "${{ steps.format-modules.outputs.modules_list }}"
 
   test-module:
+    name: 'test: ${{ matrix.module.name }}'
     runs-on: ubuntu-latest
     needs:
       - build-cache
@@ -76,7 +81,7 @@ jobs:
 
     strategy:
       matrix:
-        module: ${{ fromJSON(needs.generate-module-list.outputs.modules_list) }}
+        module: ${{ fromJSON(needs.generate-module-list.outputs.modules_matrix) }}
       max-parallel: 256
       fail-fast: false
 
@@ -89,7 +94,7 @@ jobs:
         with:
           java-version: '21'
           maven-cache-folder: $HOME/.m2/repository
-          module-name: ${{ matrix.module }}
+          module-name: ${{ matrix.module.path }}
 
   assemble-test-reports:
     runs-on: ubuntu-latest
@@ -120,3 +125,14 @@ jobs:
             || contains(needs.*.result, 'cancelled')
             || contains(needs.*.result, 'skipped')
           }}
+
+      # A passed run no longer needs its HAPI build, so delete it instead of leaving it in the repository cache, where
+      # it evicts caches that open pull requests still use. A failed run keeps it, because re-running its failed jobs
+      # restores it. To re-run a job of a passed run, re-run all jobs, so that the HAPI build is made again. Pull
+      # requests from forks get a read-only token; their caches go when they close.
+      - name: Delete HAPI Cache
+        if: success() && github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh cache delete "${{ github.ref_name }}-hapi-${{ github.run_id }}" --repo "${{ github.repository }}"

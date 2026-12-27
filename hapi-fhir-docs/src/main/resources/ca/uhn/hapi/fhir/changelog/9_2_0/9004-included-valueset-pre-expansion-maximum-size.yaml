@@ -1,0 +1,8 @@
+---
+type: fix
+issue: 9004
+title: "Previously, when a `ValueSet` included another `ValueSet` that was already pre-expanded, its pre-expansion
+  kept at most the maximum expansion size (1000 by default) of the included codes, and validation rejected the rest.
+  Excluding such a `ValueSet` had the same limit, so validation accepted codes that should have been excluded.
+  Pre-expansions now include or exclude every code. The upgrade notes explain how to fix ValueSets pre-expanded
+  earlier."

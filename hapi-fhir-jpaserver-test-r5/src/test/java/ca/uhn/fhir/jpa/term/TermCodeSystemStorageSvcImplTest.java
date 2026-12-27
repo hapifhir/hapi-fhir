@@ -15,6 +15,8 @@ import ca.uhn.fhir.jpa.model.entity.ResourceTable;
 import ca.uhn.fhir.jpa.term.api.ITermCodeSystemStorageSvc;
 import ca.uhn.fhir.jpa.term.api.ITermDeferredStorageSvc;
 import ca.uhn.fhir.jpa.test.Batch2JobHelper;
+import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
+import ca.uhn.fhir.rest.server.exceptions.PreconditionFailedException;
 import ca.uhn.fhir.rest.server.exceptions.UnprocessableEntityException;
 import ca.uhn.test.util.LogbackTestExtension;
 import ch.qos.logback.classic.Level;
@@ -111,6 +113,20 @@ public class TermCodeSystemStorageSvcImplTest extends BaseJpaR5Test {
 			}
 		});
 		assertNoHHH000502Warnings();
+	}
+
+	// Created by Claude Opus 5.5
+	@Test
+	void activateStagingCodeSystemVersion_versionNotStaged_namesTheVersionInTheError() {
+		// Setup
+		createCodeSystem(withUrl("http://foo"), withVersion("A"), withCodeSystemContent("not-present"));
+
+		// Test
+		assertThatThrownBy(() -> mySvc.activateStagingCodeSystemVersion("http://foo", "A", true))
+			// Verify
+			.isInstanceOf(PreconditionFailedException.class)
+			.hasMessage(Msg.code(2926)
+				+ "CodeSystem[url=http://foo, versionId=A] is not currently being staged. Can not activate.");
 	}
 
 
@@ -1149,14 +1165,116 @@ public class TermCodeSystemStorageSvcImplTest extends BaseJpaR5Test {
 		});
 
 		// Verify: the caches were cleared on commit, so validating A again reads the database
-		myCaptureQueriesListener.clear();
-		assertThat(validateCode("A").isOk()).isTrue();
-		assertThat(myCaptureQueriesListener.countSelectQueriesForCurrentThread()).isPositive();
+		assertValidationOfAReadsTheDatabase();
 
 		// and caches the answer again, so a further validation reads nothing
+		assertValidationOfAIsCached();
+	}
+
+	/**
+	 * Concepts added to the version in use change what validation answers, so the caches are cleared.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void addCodeSystemConcepts_versionInUse_clearsValidationCaches() {
+		// Setup
+		givenVersionHoldingAWithItsValidationCached();
+
+		// Test
+		mySvc.addCodeSystemConcepts(newSrd(), newConcepts("1", "B"));
+
+		// Verify
+		assertValidationOfAReadsTheDatabase();
+	}
+
+	/**
+	 * Concepts added to a staging version are not used until it is activated, so the caches are kept.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void addCodeSystemConcepts_stagingVersion_keepsValidationCaches() {
+		// Setup
+		givenVersionHoldingAWithItsValidationCached();
+		String stagingVersionId =
+			mySvc.startStagingCodeSystemVersion(URL_MY_CODE_SYSTEM, "1", null).stagingVersionId();
+
+		// Test
+		mySvc.addCodeSystemConcepts(newSrd(), newConcepts(stagingVersionId, "B"));
+
+		// Verify
+		assertValidationOfAIsCached();
+	}
+
+	/**
+	 * Concepts removed from the version in use change what validation answers, so the caches are cleared.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void removeCodeSystemConcepts_versionInUse_clearsValidationCaches() {
+		// Setup
+		givenVersionHoldingAWithItsValidationCached();
+		mySvc.addCodeSystemConcepts(newSrd(), newConcepts("1", "B"));
+		// adding B cleared the caches, so validate A again to cache it
+		assertThat(validateCode("A").isOk()).isTrue();
+		assertValidationOfAIsCached();
+
+		// Test
+		mySvc.removeCodeSystemConcepts(newSrd(), newConcepts("1", "B"));
+
+		// Verify
+		assertValidationOfAReadsTheDatabase();
+	}
+
+	/**
+	 * A not-present CodeSystem resource whose version is no longer in the terminology tables, as when that version
+	 * was renamed for deletion, is rejected.
+	 */
+	// Created by Claude Opus 5.5
+	@Test
+	void removeCodeSystemConcepts_versionNotInTerminologyTables_throwsInvalidRequest() {
+		// Setup
+		createCodeSystem(withUrl(URL_MY_CODE_SYSTEM), withVersion("1"), withCodeSystemContent("not-present"));
+		runInTransaction(() -> {
+			TermCodeSystemVersion version =
+				myTermCodeSystemVersionDao.findByCodeSystemUriAndVersion(URL_MY_CODE_SYSTEM, "1");
+			version.setCodeSystemVersionId("DELETED_1");
+			myTermCodeSystemVersionDao.save(version);
+		});
+
+		// Test
+		assertThatThrownBy(() -> mySvc.removeCodeSystemConcepts(newSrd(), newConcepts("1")))
+			// Verify
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessageContaining("CodeSystemVersion not found: [url=" + URL_MY_CODE_SYSTEM + ", versionId=1]");
+	}
+
+	private void givenVersionHoldingAWithItsValidationCached() {
+		createCodeSystem(withUrl(URL_MY_CODE_SYSTEM), withVersion("1"), withCodeSystemContent("not-present"));
+		mySvc.addCodeSystemConcepts(newSrd(), newConcepts("1", "A"));
+		assertThat(validateCode("A").isOk()).isTrue();
+		assertValidationOfAIsCached();
+	}
+
+	private static CodeSystem newConcepts(String theVersion, String... theCodes) {
+		CodeSystem retVal = new CodeSystem();
+		retVal.setUrl(URL_MY_CODE_SYSTEM);
+		retVal.setVersion(theVersion);
+		for (String code : theCodes) {
+			retVal.addConcept().setCode(code);
+		}
+		return retVal;
+	}
+
+	private void assertValidationOfAIsCached() {
 		myCaptureQueriesListener.clear();
 		assertThat(validateCode("A").isOk()).isTrue();
 		assertThat(myCaptureQueriesListener.countSelectQueriesForCurrentThread()).isZero();
+	}
+
+	private void assertValidationOfAReadsTheDatabase() {
+		myCaptureQueriesListener.clear();
+		assertThat(validateCode("A").isOk()).isTrue();
+		assertThat(myCaptureQueriesListener.countSelectQueriesForCurrentThread()).isPositive();
 	}
 
 	private IValidationSupport.CodeValidationResult validateCode(String theCode) {

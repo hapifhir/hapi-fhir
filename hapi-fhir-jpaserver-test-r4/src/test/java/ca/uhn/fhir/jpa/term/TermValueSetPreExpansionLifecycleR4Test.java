@@ -27,6 +27,7 @@ import ca.uhn.fhir.batch2.model.StatusEnum;
 import ca.uhn.fhir.batch2.model.WorkChunk;
 import ca.uhn.fhir.batch2.model.WorkChunkStatusEnum;
 import ca.uhn.fhir.context.support.IValidationSupport;
+import ca.uhn.fhir.context.support.ValueSetExpansionOptions;
 import ca.uhn.fhir.interceptor.api.Hook;
 import ca.uhn.fhir.interceptor.api.IBaseInterceptorBroadcaster.IInterceptorFilterHook;
 import ca.uhn.fhir.interceptor.api.Pointcut;
@@ -43,6 +44,7 @@ import ca.uhn.fhir.jpa.entity.TermValueSet;
 import ca.uhn.fhir.jpa.entity.TermValueSetConcept;
 import ca.uhn.fhir.jpa.entity.TermValueSetPreExpansionStatusEnum;
 import ca.uhn.fhir.jpa.model.entity.ResourceTable;
+import ca.uhn.fhir.jpa.search.builder.SearchBuilder;
 import ca.uhn.fhir.jpa.term.api.ITermDeferredStorageSvc;
 import ca.uhn.fhir.jpa.test.Batch2JobHelper;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
@@ -64,6 +66,7 @@ import org.hl7.fhir.r4.model.CodeType;
 import org.hl7.fhir.r4.model.Enumerations;
 import org.hl7.fhir.r4.model.ValueSet;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -76,16 +79,19 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static ca.uhn.fhir.batch2.jobs.termcodesystem.TermCodeSystemJobConfig.TERM_CODE_SYSTEM_VERSION_DELETE_JOB_NAME;
 import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetJobAppCtx.JOB_ID_PRE_EXPAND_VALUESET;
 import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetJobAppCtx.JOB_ID_PRE_EXPAND_VALUESET_CLEANUP;
 import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetJobAppCtx.STEP_ID_GENERATE_REPORT;
 import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetJobAppCtx.STEP_ID_INITIATE_JOB;
+import static ca.uhn.fhir.jpa.batch2.jobs.term.valueset.preexpand.PreExpandValueSetJobAppCtx.STEP_ID_LOAD_ALL_CONCEPT_IDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
@@ -259,7 +265,9 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 		// nothing is cached for the URL when the duplicate arrives
 		myValidationSupport.invalidateCaches();
 
-		assertThatThrownBy(() -> myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), newSrd()))
+		ValueSet duplicateValueSet = newValueSetIncludingWholeCodeSystem();
+		RequestDetails srd = newSrd();
+		assertThatThrownBy(() -> myValueSetDao.create(duplicateValueSet, srd))
 			.isInstanceOf(UnprocessableEntityException.class)
 			.hasMessageContaining("HAPI-0902");
 
@@ -358,49 +366,6 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 			assertEquals(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, termValueSet.getExpansionStatus());
 			assertThat(termValueSet.getExpansionError())
 				.contains("CodeSystem could not be found: http://unknown-system-success-then-broken");
-			assertThat(termValueSet.getExpansionTimestamp()).isNull();
-		});
-	}
-
-	@Test
-	void preExpansion_onCodeSystemContentUpdate_updatesExpansionToForExpanded() {
-		myStorageSettings.setPreExpandValueSets(true);
-
-		// Given a ValueSet pre-expanded against a CodeSystem — this is a distinct trigger from the two
-		// tests above: the CodeSystem itself still resolves, its *content* changed, which auto-invalidates
-		// (not fails) any dependent EXPANDED ValueSets.
-		CodeSystem cs = new CodeSystem();
-		cs.setId("cs-invalidation-clears-timestamp");
-		cs.setUrl("http://cs-invalidation-clears-timestamp");
-		cs.setContent(CodeSystem.CodeSystemContentMode.COMPLETE);
-		cs.setStatus(Enumerations.PublicationStatus.ACTIVE);
-		cs.addConcept().setCode("A").setDisplay("Code A");
-		myCodeSystemDao.update(cs, mySrd);
-
-		ValueSet vs = new ValueSet();
-		vs.setId("vs-invalidation-clears-timestamp");
-		vs.setUrl("http://vs-invalidation-clears-timestamp");
-		vs.setStatus(Enumerations.PublicationStatus.ACTIVE);
-		vs.getCompose().addInclude().setSystem("http://cs-invalidation-clears-timestamp");
-		myValueSetDao.update(vs, mySrd);
-		myBatch2JobHelper.awaitNoJobsRunning();
-
-		runInTransaction(() -> assertThat(myTermValueSetDao
-			.findTermValueSetByUrlAndNullVersion("http://vs-invalidation-clears-timestamp")
-			.orElseThrow(IllegalStateException::new)
-			.getExpansionTimestamp()).isNotNull());
-
-		// When the underlying CodeSystem's content is updated, automatically invalidating the pre-calculated expansion
-		cs.getConcept().clear();
-		cs.addConcept().setCode("B").setDisplay("Code B");
-		myCodeSystemDao.update(cs, mySrd);
-
-		// Then the ValueSet's expansion is marked NOT_EXPANDED (not failed) and its timestamp is cleared
-		runInTransaction(() -> {
-			TermValueSet termValueSet = myTermValueSetDao
-				.findTermValueSetByUrlAndNullVersion("http://vs-invalidation-clears-timestamp")
-				.orElseThrow(IllegalStateException::new);
-			assertEquals(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED, termValueSet.getExpansionStatus());
 			assertThat(termValueSet.getExpansionTimestamp()).isNull();
 		});
 	}
@@ -671,6 +636,75 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 		vs.setStatus(Enumerations.PublicationStatus.ACTIVE);
 		vs.getCompose().addInclude().setSystem(CS_URL);
 		return vs;
+	}
+
+	// Created by Claude Opus 5.5
+	private CodeSystem newCodeSystemHoldingConceptA(String theUrl) {
+		CodeSystem cs = new CodeSystem();
+		cs.setUrl(theUrl);
+		cs.setContent(CodeSystem.CodeSystemContentMode.COMPLETE);
+		cs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+		cs.addConcept().setCode("A").setDisplay("Code A");
+		return cs;
+	}
+
+	// Created by Claude Opus 5.5
+	private TermValueSet findTermValueSet(String theUrl) {
+		return runInTransaction(() -> myTermValueSetDao.findTermValueSetByUrlAndNullVersion(theUrl).orElseThrow());
+	}
+
+	/**
+	 * Runs the terminology import job for version {@code 1.0} of
+	 * {@code CS_URL}, makes that version current, and waits for the job and the pre-expansions it leaves behind.
+	 */
+	private void importCustomTerminology(ImportTerminologyModeEnum theMode, String... theCodes) {
+		importCustomTerminology("1.0", theMode, theCodes);
+	}
+
+	private void importCustomTerminology(String theVersion, ImportTerminologyModeEnum theMode, String... theCodes) {
+		myTerminologyTestHelper.startImportCustomJobAndWaitForCompletion(
+			CS_URL, theVersion, newCustomTerminologyFiles(theCodes), theMode);
+		myBatch2JobHelper.awaitNoJobsRunning();
+	}
+
+	// Created by Claude Opus 5.5
+	private void importCustomTerminologyWithoutMakingItCurrent(
+			String theVersion, ImportTerminologyModeEnum theMode, String... theCodes) {
+		myTerminologyTestHelper.startImportCustomJobAndWaitForCompletion(
+			CS_URL, theVersion, newCustomTerminologyFiles(theCodes), theMode, true);
+		myBatch2JobHelper.awaitNoJobsRunning();
+	}
+
+	private static ZipCollectionBuilder newCustomTerminologyFiles(String... theCodes) {
+		CustomTerminologyCsvBuilder concepts = new CustomTerminologyCsvBuilder();
+		for (String code : theCodes) {
+			concepts.addConcept(code).withDisplay("Code " + code);
+		}
+		ZipCollectionBuilder files = new ZipCollectionBuilder(false);
+		try {
+			files.addCustomTerminology(concepts);
+		} catch (IOException e) {
+			throw new UncheckedIOException(e);
+		}
+		return files;
+	}
+
+	// Created by Claude Opus 5.5
+	private List<String> storedExpansionCodes(String theValueSetUrl) {
+		return runInTransaction(() -> myTermValueSetConceptDao.findAll().stream()
+			.filter(concept -> theValueSetUrl.equals(concept.getValueSet().getUrl()))
+			.map(TermValueSetConcept::getCode)
+			.sorted()
+			.toList());
+	}
+
+	/** Returns the codes {@code $expand} returns for the ValueSet, from its stored expansion or computed on request. */
+	// Created by Claude Opus 5.5
+	private List<String> expandedCodes(String theValueSetUrl) {
+		return myValueSetDao.expandByIdentifier(theValueSetUrl, null).getExpansion().getContains().stream()
+			.map(ValueSet.ValueSetExpansionContainsComponent::getCode)
+			.sorted()
+			.toList();
 	}
 
 	/**
@@ -1032,6 +1066,170 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 	}
 
 	/**
+	 * Storing a CodeSystem resets the ValueSets that use it to {@code NOT_EXPANDED}, both expanded and failed ones, and
+	 * starts no pre-expansion. Until they are pre-expanded again, they are expanded from the current codes on each
+	 * request.
+	 */
+	@Nested
+	// Created by Claude Opus 5.5
+	class WhenACodeSystemIsStored {
+
+		@Test
+		void preExpansion_onCodeSystemContentUpdate_resetsTheExpansionAndStartsNoPreExpansion() {
+			myStorageSettings.setPreExpandValueSets(true);
+
+			// Given a ValueSet pre-expanded against a CodeSystem holding A
+			CodeSystem cs = givenValueSetPreExpandedAgainstCodeSystemHoldingConceptA();
+			int preExpansionJobCount = myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET).size();
+
+			// When the CodeSystem is updated to hold only B
+			cs.getConcept().clear();
+			cs.addConcept().setCode("B").setDisplay("Code B");
+			myCodeSystemDao.update(cs, mySrd);
+			myBatch2JobHelper.awaitNoJobsRunning();
+
+			// Then the ValueSet is NOT_EXPANDED with no timestamp or stored codes, no pre-expansion is started, and it
+			// expands to B
+			TermValueSet termValueSet = findTermValueSet(VS_URL);
+			assertEquals(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED, termValueSet.getExpansionStatus());
+			assertThat(termValueSet.getExpansionTimestamp()).isNull();
+			assertThat(storedExpansionCodes(VS_URL)).isEmpty();
+			assertThat(myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET)).hasSize(preExpansionJobCount);
+			assertThat(expandedCodes(VS_URL)).containsExactly("B");
+		}
+
+		/**
+		 * The ValueSet is not stored again: creating the CodeSystem its pre-expansion could not find is enough to reset
+		 * it.
+		 */
+		// Created by Claude Opus 5.5
+		@Test
+		void preExpansion_codeSystemCreatedAfterExpansionFailed_resetsTheValueSetToNotExpanded() {
+			myStorageSettings.setPreExpandValueSets(true);
+
+			// Given a ValueSet including all of a CodeSystem the server does not have yet, so its pre-expansion fails
+			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
+			myBatch2JobHelper.awaitNoJobsRunning();
+			String expansionError = assertFailedWithError(VS_URL);
+			int preExpansionJobCount = myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET).size();
+
+			// When the CodeSystem is created with A
+			myCodeSystemDao.create(newCodeSystemHoldingConceptA(CS_URL), mySrd);
+			myBatch2JobHelper.awaitNoJobsRunning();
+
+			// Then the ValueSet is NOT_EXPANDED keeping its error, no pre-expansion is started, and it expands to A
+			assertResetToNotExpandedWithNoPreExpansionStarted(VS_URL, expansionError, preExpansionJobCount);
+			assertThat(expandedCodes(VS_URL)).containsExactly("A");
+		}
+
+		/**
+		 * Control for {@link #preExpansion_codeSystemCreatedAfterExpansionFailed_resetsTheValueSetToNotExpanded}: a
+		 * CodeSystem the ValueSet does not use leaves it failed.
+		 */
+		// Created by Claude Opus 5.5
+		@Test
+		void preExpansion_otherCodeSystemCreatedAfterExpansionFailed_leavesTheValueSetFailed() {
+			myStorageSettings.setPreExpandValueSets(true);
+
+			// Given a ValueSet whose pre-expansion failed because its CodeSystem is missing
+			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
+			myBatch2JobHelper.awaitNoJobsRunning();
+			int preExpansionJobCount = myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET).size();
+
+			// When a CodeSystem with another URL is created
+			myCodeSystemDao.create(newCodeSystemHoldingConceptA("http://other-code-system"), mySrd);
+			myBatch2JobHelper.awaitNoJobsRunning();
+
+			// Then no pre-expansion is started, and the ValueSet stays failed
+			assertThat(myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET)).hasSize(preExpansionJobCount);
+			assertEquals(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, findTermValueSet(VS_URL).getExpansionStatus());
+		}
+
+		/**
+		 * Marking a ValueSet as failed leaves the codes of its earlier expansion stored, so a failed ValueSet can still
+		 * hold codes of the CodeSystem it uses. Storing the CodeSystem again must drop them, keeping the failure reason.
+		 */
+		// Created by Claude Opus 5.5
+		@Test
+		void preExpansion_codeSystemStoredAfterExpansionFailedKeepingEarlierCodes_resetsTheValueSetAndDropsTheCodes() {
+			myStorageSettings.setPreExpandValueSets(true);
+
+			// Given a ValueSet pre-expanded with A, then marked as failed, which keeps A stored
+			CodeSystem codeSystem = newCodeSystemHoldingConceptA(CS_URL);
+			codeSystem.setId("cs-failed-keeping-codes");
+			myCodeSystemDao.update(codeSystem, mySrd);
+			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
+			myBatch2JobHelper.awaitNoJobsRunning();
+			myTermValueSetStorageSvc.markValueSetAsFailedToExpand(VS_URL, null, "the failure");
+			assertEquals(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, findTermValueSet(VS_URL).getExpansionStatus());
+			assertThat(storedExpansionCodes(VS_URL)).containsExactly("A");
+			int preExpansionJobCount = myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET).size();
+
+			// When the CodeSystem is stored again with A and B
+			codeSystem.addConcept().setCode("B").setDisplay("Code B");
+			myCodeSystemDao.update(codeSystem, mySrd);
+			myBatch2JobHelper.awaitNoJobsRunning();
+
+			// Then the ValueSet is NOT_EXPANDED keeping its error but not the earlier codes, and no pre-expansion is
+			// started
+			assertResetToNotExpandedWithNoPreExpansionStarted(VS_URL, "the failure", preExpansionJobCount);
+			assertThat(storedExpansionCodes(VS_URL)).isEmpty();
+		}
+
+		/**
+		 * As {@link #preExpansion_codeSystemCreatedAfterExpansionFailed_resetsTheValueSetToNotExpanded}, but through the
+		 * terminology import job.
+		 */
+		// Created by Claude Opus 5.5
+		@Test
+		void preExpansion_codeSystemImportedAfterExpansionFailed_resetsTheValueSetToNotExpanded() {
+			myStorageSettings.setPreExpandValueSets(true);
+
+			// Given a ValueSet including all of a CodeSystem the server does not have yet, so its pre-expansion fails
+			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
+			myBatch2JobHelper.awaitNoJobsRunning();
+			String expansionError = assertFailedWithError(VS_URL);
+			int preExpansionJobCount = myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET).size();
+
+			// When the CodeSystem is imported with A
+			importCustomTerminology("1", ImportTerminologyModeEnum.SNAPSHOT, "A");
+
+			// Then the ValueSet is NOT_EXPANDED keeping its error, no pre-expansion is started, and it expands to A
+			assertResetToNotExpandedWithNoPreExpansionStarted(VS_URL, expansionError, preExpansionJobCount);
+			assertThat(expandedCodes(VS_URL)).containsExactly("A");
+		}
+
+		private String assertFailedWithError(String theUrl) {
+			TermValueSet termValueSet = findTermValueSet(theUrl);
+			assertEquals(TermValueSetPreExpansionStatusEnum.FAILED_TO_EXPAND, termValueSet.getExpansionStatus());
+			assertThat(termValueSet.getExpansionError()).isNotBlank();
+			return termValueSet.getExpansionError();
+		}
+
+		private void assertResetToNotExpandedWithNoPreExpansionStarted(
+				String theUrl, String theExpansionError, int thePreExpansionJobCount) {
+			TermValueSet termValueSet = findTermValueSet(theUrl);
+			assertEquals(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED, termValueSet.getExpansionStatus());
+			assertThat(termValueSet.getExpansionError()).isEqualTo(theExpansionError);
+			assertThat(myBatch2JobHelper.findJobsByDefinition(JOB_ID_PRE_EXPAND_VALUESET)).hasSize(thePreExpansionJobCount);
+		}
+
+		private CodeSystem givenValueSetPreExpandedAgainstCodeSystemHoldingConceptA() {
+			CodeSystem cs = newCodeSystemHoldingConceptA(CS_URL);
+			cs.setId("cs-holding-a");
+			myCodeSystemDao.update(cs, mySrd);
+			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
+			myBatch2JobHelper.awaitNoJobsRunning();
+
+			TermValueSet termValueSet = findTermValueSet(VS_URL);
+			assertEquals(TermValueSetPreExpansionStatusEnum.EXPANDED, termValueSet.getExpansionStatus());
+			assertThat(termValueSet.getExpansionTimestamp()).isNotNull();
+			assertThat(storedExpansionCodes(VS_URL)).containsExactly("A");
+			return cs;
+		}
+	}
+
+	/**
 	 * What a stored pre-expansion answers after a terminology import changes the codes of a CodeSystem it
 	 * uses. Nothing is invalidated by hand here, so each test checks that the import alone brings the
 	 * ValueSet up to date.
@@ -1211,7 +1409,12 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 			// When version 2.0 is imported in SNAPSHOT mode holding A and C, and becomes current
 			importCustomTerminology("2.0", ImportTerminologyModeEnum.SNAPSHOT, "A", "C");
 
-			// Then C validates against the ValueSet and B no longer does
+			// Then the ValueSet is NOT_EXPANDED with no stored codes, and expands from 2.0
+			assertEquals(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED, findTermValueSet(VS_URL).getExpansionStatus());
+			assertThat(storedExpansionCodes(VS_URL)).isEmpty();
+			assertThat(expandedCodes(VS_URL)).containsExactly("A", "C");
+
+			// and C validates against the ValueSet and B no longer does
 			IValidationSupport.CodeValidationResult added = validateCode(VS_URL, CS_URL, "C");
 			assertThat(added.isOk()).as(added.getMessage()).isTrue();
 			IValidationSupport.CodeValidationResult dropped = validateCode(VS_URL, CS_URL, "B");
@@ -1260,23 +1463,26 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 			assertThat(kept.isOk()).as(kept.getMessage()).isTrue();
 		}
 
-		private void importCustomTerminology(ImportTerminologyModeEnum theMode, String... theCodes) {
-			importCustomTerminology("1.0", theMode, theCodes);
-		}
+		/**
+		 * Control for {@link #validateCode_snapshotImportOfNewCurrentVersion_acceptsTheNewCodeAndRejectsTheDroppedOne}: a
+		 * version imported without being made current does not change what the ValueSet expands to.
+		 */
+		// Created by Claude Opus 5.5
+		@Test
+		void preExpansion_newCodeSystemVersionImportedNotCurrent_stillExpandsFromTheCurrentVersion() {
+			myStorageSettings.setPreExpandValueSets(true);
 
-		private void importCustomTerminology(String theVersion, ImportTerminologyModeEnum theMode, String... theCodes) {
-			CustomTerminologyCsvBuilder concepts = new CustomTerminologyCsvBuilder();
-			for (String code : theCodes) {
-				concepts.addConcept(code).withDisplay("Code " + code);
-			}
-			ZipCollectionBuilder files = new ZipCollectionBuilder(false);
-			try {
-				files.addCustomTerminology(concepts);
-			} catch (IOException e) {
-				throw new UncheckedIOException(e);
-			}
-			myTerminologyTestHelper.startImportCustomJobAndWaitForCompletion(CS_URL, theVersion, files, theMode);
+			// Given a ValueSet pre-expanded from version 1 of an imported CodeSystem, holding A
+			importCustomTerminology("1", ImportTerminologyModeEnum.SNAPSHOT, "A");
+			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), mySrd);
 			myBatch2JobHelper.awaitNoJobsRunning();
+			assertThat(storedExpansionCodes(VS_URL)).containsExactly("A");
+
+			// When version 2, holding only B, is imported without being made current
+			importCustomTerminologyWithoutMakingItCurrent("2", ImportTerminologyModeEnum.SNAPSHOT, "B");
+
+			// Then the ValueSet still expands from version 1, to A
+			assertThat(expandedCodes(VS_URL)).containsExactly("A");
 		}
 
 		/** Fails the job in its hierarchy step, after its concepts step has committed. */
@@ -1345,12 +1551,6 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 			}
 		}
 
-		private TermValueSet findTermValueSet(String theUrl) {
-			return runInTransaction(() -> myTermValueSetDao
-				.findTermValueSetByUrlAndNullVersion(theUrl)
-				.orElseThrow(IllegalStateException::new));
-		}
-
 		private IValidationSupport.CodeValidationResult validateCode(
 				String theValueSetUrl, String theSystem, String theCode) {
 			return myValueSetDao.validateCode(
@@ -1358,6 +1558,129 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 				mySrd);
 		}
 	}
+	/**
+	 * A CodeSystem stored while a ValueSet that includes it is pre-expanded must not leave the ValueSet expanded
+	 * without the CodeSystem's codes. Each test holds the job after it has written its concepts and before it
+	 * activates them, then stores the CodeSystem. The job's result is discarded, so the ValueSet stays
+	 * {@code NOT_EXPANDED} and is expanded from the current codes on request.
+	 *
+	 * @see <a href="https://github.com/hapifhir/hapi-fhir/issues/8948">Issue #8948</a>
+	 */
+	// Created by Claude Opus 5.5
+	@Nested
+	class WhenACodeSystemIsStoredDuringPreExpansion {
+
+		private static final String STORED_CS_URL = "http://cs-stored-during-preexpansion";
+		private static final String OTHER_CS_URL = "http://cs-other-during-preexpansion";
+		private static final String INCLUDING_VS_URL = "http://vs-codesystem-stored-during-preexpansion";
+
+		/**
+		 * The job has written none of the stored CodeSystem's codes when the CodeSystem is stored.
+		 */
+		@Test
+		void preExpansion_codeSystemStoredBeforeTheJobWroteAnyOfItsCodes_discardsTheJobsExpansion() throws InterruptedException {
+			myStorageSettings.setPreExpandValueSets(true);
+
+			// Given a ValueSet including a not-present placeholder of one CodeSystem, and another holding B
+			CodeSystem storedCodeSystem = newCodeSystem("cs-stored-during-preexpansion", STORED_CS_URL);
+			storedCodeSystem.setContent(CodeSystem.CodeSystemContentMode.NOTPRESENT);
+			myCodeSystemDao.update(storedCodeSystem, mySrd);
+			CodeSystem otherCodeSystem = newCodeSystem("cs-other-during-preexpansion", OTHER_CS_URL);
+			otherCodeSystem.addConcept().setCode("B").setDisplay("Code B");
+			myCodeSystemDao.update(otherCodeSystem, mySrd);
+
+			HoldStepInterceptor hold = new HoldStepInterceptor(STEP_ID_LOAD_ALL_CONCEPT_IDS);
+			registerInterceptor(hold);
+			try {
+				// and its pre-expansion held after writing B
+				myValueSetDao.create(newValueSetIncluding(STORED_CS_URL, OTHER_CS_URL), mySrd);
+				awaitHeld(hold);
+
+				// When the placeholder is stored with A
+				storedCodeSystem.setContent(CodeSystem.CodeSystemContentMode.COMPLETE);
+				storedCodeSystem.addConcept().setCode("A").setDisplay("Code A");
+				myCodeSystemDao.update(storedCodeSystem, mySrd);
+
+				// and the held job finishes
+				hold.release();
+				assertTrue(hold.awaitDone(30, TimeUnit.SECONDS));
+			} finally {
+				hold.release();
+				unregisterInterceptor(hold);
+			}
+			myBatch2JobHelper.awaitNoJobsRunning();
+
+			// Then the job's expansion, which lacks A, is not stored, and the ValueSet expands to A and B
+			assertEquals(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED, findTermValueSet(INCLUDING_VS_URL).getExpansionStatus());
+			assertThat(storedExpansionCodes(INCLUDING_VS_URL)).isEmpty();
+			assertThat(expandedCodes(INCLUDING_VS_URL)).containsExactly("A", "B");
+		}
+
+		/**
+		 * The job has written some of the stored CodeSystem's codes when the CodeSystem is stored.
+		 */
+		@Test
+		void preExpansion_codeSystemStoredAfterTheJobWroteSomeOfItsCodes_discardsTheJobsExpansion() throws InterruptedException {
+			myStorageSettings.setPreExpandValueSets(true);
+
+			// Given a ValueSet including a CodeSystem holding A
+			CodeSystem storedCodeSystem = newCodeSystem("cs-stored-during-preexpansion", STORED_CS_URL);
+			storedCodeSystem.addConcept().setCode("A").setDisplay("Code A");
+			myCodeSystemDao.update(storedCodeSystem, mySrd);
+
+			HoldStepInterceptor hold = new HoldStepInterceptor(STEP_ID_LOAD_ALL_CONCEPT_IDS);
+			registerInterceptor(hold);
+			try {
+				// and its pre-expansion held after writing A
+				myValueSetDao.create(newValueSetIncluding(STORED_CS_URL), mySrd);
+				awaitHeld(hold);
+
+				// When the CodeSystem is stored with A and C
+				storedCodeSystem.addConcept().setCode("C").setDisplay("Code C");
+				myCodeSystemDao.update(storedCodeSystem, mySrd);
+
+				// and the held job finishes
+				hold.release();
+				assertTrue(hold.awaitDone(30, TimeUnit.SECONDS));
+			} finally {
+				hold.release();
+				unregisterInterceptor(hold);
+			}
+			myBatch2JobHelper.awaitNoJobsRunning();
+
+			// Then the job's expansion, which lacks C, is not stored, and the ValueSet expands to A and C
+			assertEquals(TermValueSetPreExpansionStatusEnum.NOT_EXPANDED, findTermValueSet(INCLUDING_VS_URL).getExpansionStatus());
+			assertThat(storedExpansionCodes(INCLUDING_VS_URL)).isEmpty();
+			assertThat(expandedCodes(INCLUDING_VS_URL)).containsExactly("A", "C");
+		}
+
+		private CodeSystem newCodeSystem(String theId, String theUrl) {
+			CodeSystem retVal = new CodeSystem();
+			retVal.setId(theId);
+			retVal.setUrl(theUrl);
+			retVal.setContent(CodeSystem.CodeSystemContentMode.COMPLETE);
+			retVal.setStatus(Enumerations.PublicationStatus.ACTIVE);
+			return retVal;
+		}
+
+		private ValueSet newValueSetIncluding(String... theCodeSystemUrls) {
+			ValueSet retVal = new ValueSet();
+			retVal.setUrl(INCLUDING_VS_URL);
+			retVal.setStatus(Enumerations.PublicationStatus.ACTIVE);
+			for (String next : theCodeSystemUrls) {
+				retVal.getCompose().addInclude().setSystem(next);
+			}
+			return retVal;
+		}
+
+		private void awaitHeld(HoldStepInterceptor theHold) {
+			await().atMost(Batch2JobHelper.DEFAULT_WAIT_DURATION).until(() -> {
+				myBatch2JobHelper.forceRunActiveJobMaintenancePass();
+				return theHold.isPickedUp();
+			});
+		}
+	}
+
 	/**
 	 * What a pre-expansion job leaves behind when it fails or is cancelled before its last step, which is
 	 * the only step that reports an outcome on the ValueSet. Without anything handling the end of such a job,
@@ -1417,7 +1740,7 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 		@Test
 		void preExpansion_cancelledWhileItsFirstStepRuns_marksFailedToExpandAndDropsTheStagingVersion() throws InterruptedException {
 			myStorageSettings.setPreExpandValueSets(true);
-			HoldFirstStepInterceptor interceptor = new HoldFirstStepInterceptor();
+			HoldStepInterceptor interceptor = new HoldStepInterceptor(STEP_ID_INITIATE_JOB);
 			registerInterceptor(interceptor);
 			try {
 				givenCodeSystemAndValueSetIncludingIt();
@@ -1425,9 +1748,9 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 				// the first step is picked up, and held before it does anything
 				await().atMost(Batch2JobHelper.DEFAULT_WAIT_DURATION).until(() -> {
 					myBatch2JobHelper.forceRunActiveJobMaintenancePass();
-					return interceptor.myFirstStepPickedUp.getCount() == 0;
+					return interceptor.isPickedUp();
 				});
-				String jobInstanceId = interceptor.myJobInstanceId;
+				String jobInstanceId = interceptor.getJobInstanceId();
 
 				// the cancel is processed while the step is held
 				myJobCoordinator.cancelInstance(jobInstanceId);
@@ -1436,10 +1759,10 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 				assertThat(findStagingVersionIds()).isEmpty();
 
 				// the step now runs to its end
-				interceptor.myLetFirstStepRun.countDown();
-				assertTrue(interceptor.myFirstStepDone.await(30, TimeUnit.SECONDS));
+				interceptor.release();
+				assertTrue(interceptor.awaitDone(30, TimeUnit.SECONDS));
 			} finally {
-				interceptor.myLetFirstStepRun.countDown();
+				interceptor.release();
 				unregisterInterceptor(interceptor);
 			}
 			myBatch2JobHelper.awaitNoJobsRunning();
@@ -1552,7 +1875,7 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 			myStorageSettings.setPreExpandValueSets(true);
 			givenCodeSystemAndValueSetIncludingIt();
 			myBatch2JobHelper.awaitNoJobsRunning();
-			String abandonedStagingVersionId = myTermValueSetStorageSvc.startStagingVersion(VS_URL, null);
+			String abandonedStagingVersionId = myTermValueSetStorageSvc.startStagingVersion(VS_URL, null, UUID.randomUUID().toString());
 			assertEquals(TermValueSetPreExpansionStatusEnum.EXPANSION_IN_PROGRESS, findTermValueSet().getExpansionStatus());
 
 			startPreExpansionJob();
@@ -1624,41 +1947,274 @@ class TermValueSetPreExpansionLifecycleR4Test extends BaseTermR4Test {
 				.containsOnly(StatusEnum.COMPLETED);
 			assertThat(runInTransaction(() -> myTermValueSetDao.count())).isEqualTo(1);
 		}
+	}
+
+	/**
+	 * Holds one step of the first pre-expansion job that reaches it, between being picked up and running, until the
+	 * test releases it. Other jobs run that step unheld. Register it before the job starts.
+	 */
+	// Created by Claude Opus 5.5
+	public static class HoldStepInterceptor {
+		private final String myStepId;
+		private final CountDownLatch myPickedUp = new CountDownLatch(1);
+		private final CountDownLatch myRelease = new CountDownLatch(1);
+		private final CountDownLatch myDone = new CountDownLatch(1);
+		private volatile String myJobInstanceId;
 
 		/**
-		 * Holds the first step of a pre-expansion job between being picked up and running.
+		 * @param theStepId the pre-expansion job step to hold
 		 */
-		public static class HoldFirstStepInterceptor {
-			private final CountDownLatch myFirstStepPickedUp = new CountDownLatch(1);
-			private final CountDownLatch myLetFirstStepRun = new CountDownLatch(1);
-			private final CountDownLatch myFirstStepDone = new CountDownLatch(1);
-			private volatile String myJobInstanceId;
+		public HoldStepInterceptor(String theStepId) {
+			myStepId = theStepId;
+		}
 
-			@Hook(Pointcut.BATCH2_CHUNK_PROCESS_FILTER)
-			public IInterceptorFilterHook holdFirstStep(JobInstance theJobInstance, WorkChunk theWorkChunk) {
-				return theContinuation -> {
-					boolean firstStep = JOB_ID_PRE_EXPAND_VALUESET.equals(theJobInstance.getJobDefinitionId())
-						&& STEP_ID_INITIATE_JOB.equals(theWorkChunk.getTargetStepId());
-					if (!firstStep) {
-						theContinuation.run();
-						return;
-					}
+		@Hook(Pointcut.BATCH2_CHUNK_PROCESS_FILTER)
+		public IInterceptorFilterHook holdStep(JobInstance theJobInstance, WorkChunk theWorkChunk) {
+			return theContinuation -> {
+				boolean held = JOB_ID_PRE_EXPAND_VALUESET.equals(theJobInstance.getJobDefinitionId())
+						&& myStepId.equals(theWorkChunk.getTargetStepId())
+						&& claim(theJobInstance.getInstanceId());
+				if (!held) {
+					theContinuation.run();
+					return;
+				}
 
-					myJobInstanceId = theJobInstance.getInstanceId();
-					myFirstStepPickedUp.countDown();
-					try {
-						if (!myLetFirstStepRun.await(60, TimeUnit.SECONDS)) {
-							throw new IllegalStateException("The test did not let the first step run");
-						}
-						theContinuation.run();
-					} catch (InterruptedException e) {
-						Thread.currentThread().interrupt();
-						throw new IllegalStateException(e);
-					} finally {
-						myFirstStepDone.countDown();
+				myPickedUp.countDown();
+				try {
+					if (!myRelease.await(60, TimeUnit.SECONDS)) {
+						throw new IllegalStateException("The test did not release the held step");
 					}
-				};
+					theContinuation.run();
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+					throw new IllegalStateException(e);
+				} finally {
+					myDone.countDown();
+				}
+			};
+		}
+
+		/**
+		 * @return whether a job has picked up the held step
+		 */
+		public boolean isPickedUp() {
+			return myPickedUp.getCount() == 0;
+		}
+
+		/**
+		 * @return the ID of the job instance whose step is held, or {@code null} before one picks it up
+		 */
+		public String getJobInstanceId() {
+			return myJobInstanceId;
+		}
+
+		/**
+		 * Lets the held step run. Calling it again, or before the step is picked up, does no harm.
+		 */
+		public void release() {
+			myRelease.countDown();
+		}
+
+		/**
+		 * @return whether the held step finished running within the given time
+		 */
+		public boolean awaitDone(long theTimeout, TimeUnit theUnit) throws InterruptedException {
+			return myDone.await(theTimeout, theUnit);
+		}
+
+		private synchronized boolean claim(String theJobInstanceId) {
+			if (myJobInstanceId == null) {
+				myJobInstanceId = theJobInstanceId;
+				return true;
 			}
+			return false;
+		}
+	}
+
+	/**
+	 * A ValueSet that includes another ValueSet holding more codes than
+	 * {@link JpaStorageSettings#getMaximumExpansionSize()}. The maximum limits what a request may expand,
+	 * not what a pre-expansion stores, so the pre-expansion of the including ValueSet holds every code of
+	 * the included one, whether that one is pre-expanded already or not. Likewise, a ValueSet that excludes
+	 * such a ValueSet is pre-expanded without any of its codes.
+	 */
+	@Nested
+	// Created by Claude Opus 5.5
+	class WhenAValueSetIncludesOrExcludesAValueSetLargerThanTheMaximumExpansionSize {
+
+		private static final String INCLUDING_VS_URL = "http://example.com/including_value_set";
+		private static final String OTHER_CS_URL = "http://example.com/other_code_system";
+		private static final int MAXIMUM_EXPANSION_SIZE = 10;
+		private static final int INCLUDED_CODE_COUNT = MAXIMUM_EXPANSION_SIZE + 5;
+
+		@BeforeEach
+		void lowerTheMaximumExpansionSize() {
+			myStorageSettings.setMaximumExpansionSize(MAXIMUM_EXPANSION_SIZE);
+		}
+
+		@AfterEach
+		void resetThePageSize() {
+			SearchBuilder.setMaxPageSizeForTest(null);
+		}
+
+		@Test
+		void preExpansion_includedValueSetPreExpanded_storesEveryCodeOfTheIncludedValueSet() {
+			myStorageSettings.setPreExpandValueSets(true);
+			givenCodeSystemAndValueSetIncludingAllOfIt();
+			myBatch2JobHelper.awaitAllJobsOfJobDefinitionIdToComplete(JOB_ID_PRE_EXPAND_VALUESET);
+			assertThat(findTermValueSet(VS_URL).getExpansionStatus())
+				.isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED);
+
+			myValueSetDao.create(newValueSetIncluding(VS_URL), newSrd());
+			myBatch2JobHelper.awaitAllJobsOfJobDefinitionIdToComplete(JOB_ID_PRE_EXPAND_VALUESET);
+
+			assertThat(findTermValueSet(INCLUDING_VS_URL).getExpansionStatus())
+				.isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED);
+			assertThat(preExpandedCodes(INCLUDING_VS_URL)).containsExactlyInAnyOrderElementsOf(includedCodes());
+			assertThat(validateCode(INCLUDING_VS_URL, lastIncludedCode()).isOk()).isTrue();
+			assertExpandPagesThroughEveryIncludedCode();
+		}
+
+		@Test
+		void preExpansion_includedValueSetPreExpanded_readsTheIncludedValueSetOnePageAtATime() {
+			myStorageSettings.setPreExpandValueSets(true);
+			SearchBuilder.setMaxPageSizeForTest(50);
+			List<String> codes = codes(120);
+			givenCodeSystemAndValueSetIncluding(codes);
+			myBatch2JobHelper.awaitAllJobsOfJobDefinitionIdToComplete(JOB_ID_PRE_EXPAND_VALUESET);
+
+			myCaptureQueriesListener.clear();
+			myValueSetDao.create(newValueSetIncluding(VS_URL), newSrd());
+			myBatch2JobHelper.awaitAllJobsOfJobDefinitionIdToComplete(JOB_ID_PRE_EXPAND_VALUESET);
+
+			assertThat(myCaptureQueriesListener.getSelectQueries())
+				.extracting(query -> query.getSql(true, false).toLowerCase())
+				.filteredOn(sql -> sql.contains("trm_valueset_c_designation") && sql.contains("concept_valueset_order>="))
+				.as("120 codes read in pages of 50")
+				.hasSize(3);
+			assertThat(findTermValueSet(INCLUDING_VS_URL).getExpansionStatus())
+				.isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED);
+			assertThat(preExpandedCodes(INCLUDING_VS_URL)).containsExactlyInAnyOrderElementsOf(codes);
+		}
+
+		@Test
+		void preExpansion_includedValueSetNotPreExpanded_storesEveryCodeOfTheIncludedValueSet() {
+			myStorageSettings.setPreExpandValueSets(false);
+			givenCodeSystemAndValueSetIncludingAllOfIt();
+			myStorageSettings.setPreExpandValueSets(true);
+
+			myValueSetDao.create(newValueSetIncluding(VS_URL), newSrd());
+			myBatch2JobHelper.awaitAllJobsOfJobDefinitionIdToComplete(JOB_ID_PRE_EXPAND_VALUESET);
+
+			assertThat(runInTransaction(() -> myTermValueSetDao.findTermValueSetByUrlAndNullVersion(VS_URL)))
+				.as("The included ValueSet was stored with pre-expansion off, so it has no pre-expansion to read")
+				.isEmpty();
+			assertThat(findTermValueSet(INCLUDING_VS_URL).getExpansionStatus())
+				.isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED);
+			assertThat(preExpandedCodes(INCLUDING_VS_URL)).containsExactlyInAnyOrderElementsOf(includedCodes());
+			assertThat(validateCode(INCLUDING_VS_URL, lastIncludedCode()).isOk()).isTrue();
+			assertExpandPagesThroughEveryIncludedCode();
+		}
+
+		@Test
+		void preExpansion_excludedValueSetPreExpanded_storesNoCodeOfTheExcludedValueSet() {
+			myStorageSettings.setPreExpandValueSets(true);
+			givenCodeSystemAndValueSetIncludingAllOfIt();
+			List<String> otherCodes = List.of("other-1", "other-2");
+			givenOtherCodeSystem(otherCodes);
+			myBatch2JobHelper.awaitAllJobsOfJobDefinitionIdToComplete(JOB_ID_PRE_EXPAND_VALUESET);
+			assertThat(findTermValueSet(VS_URL).getExpansionStatus())
+				.isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED);
+
+			ValueSet vs = new ValueSet();
+			vs.setUrl(INCLUDING_VS_URL);
+			vs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+			vs.getCompose().addInclude().setSystem(CS_URL);
+			vs.getCompose().addInclude().setSystem(OTHER_CS_URL);
+			vs.getCompose().addExclude().addValueSet(VS_URL);
+			myValueSetDao.create(vs, newSrd());
+			myBatch2JobHelper.awaitAllJobsOfJobDefinitionIdToComplete(JOB_ID_PRE_EXPAND_VALUESET);
+
+			assertThat(findTermValueSet(INCLUDING_VS_URL).getExpansionStatus())
+				.isEqualTo(TermValueSetPreExpansionStatusEnum.EXPANDED);
+			assertThat(preExpandedCodes(INCLUDING_VS_URL)).containsExactlyInAnyOrderElementsOf(otherCodes);
+			assertThat(validateCode(INCLUDING_VS_URL, lastIncludedCode()).isOk()).isFalse();
+		}
+
+		/**
+		 * A request expands at most the maximum, so the codes past it are read as a second page.
+		 */
+		private void assertExpandPagesThroughEveryIncludedCode() {
+			ValueSetExpansionOptions secondPage = new ValueSetExpansionOptions()
+				.setOffset(MAXIMUM_EXPANSION_SIZE)
+				.setCount(MAXIMUM_EXPANSION_SIZE);
+			ValueSet expansion = myTermSvc.expandValueSet(secondPage, INCLUDING_VS_URL);
+			assertThat(expansion.getExpansion().getTotal()).isEqualTo(INCLUDED_CODE_COUNT);
+			assertThat(expansion.getExpansion().getContains())
+				.extracting(ValueSet.ValueSetExpansionContainsComponent::getCode)
+				.containsExactlyInAnyOrderElementsOf(includedCodes().subList(MAXIMUM_EXPANSION_SIZE, INCLUDED_CODE_COUNT));
+		}
+
+		private void givenCodeSystemAndValueSetIncludingAllOfIt() {
+			givenCodeSystemAndValueSetIncluding(includedCodes());
+		}
+
+		private void givenCodeSystemAndValueSetIncluding(List<String> theCodes) {
+			CodeSystem cs = new CodeSystem();
+			cs.setUrl(CS_URL);
+			cs.setContent(CodeSystem.CodeSystemContentMode.COMPLETE);
+			cs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+			theCodes.forEach(code -> cs.addConcept().setCode(code));
+			myCodeSystemDao.create(cs, newSrd());
+			myValueSetDao.create(newValueSetIncludingWholeCodeSystem(), newSrd());
+		}
+
+		private void givenOtherCodeSystem(List<String> theCodes) {
+			CodeSystem cs = new CodeSystem();
+			cs.setUrl(OTHER_CS_URL);
+			cs.setContent(CodeSystem.CodeSystemContentMode.COMPLETE);
+			cs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+			theCodes.forEach(code -> cs.addConcept().setCode(code));
+			myCodeSystemDao.create(cs, newSrd());
+		}
+
+		private ValueSet newValueSetIncluding(String theIncludedValueSetUrl) {
+			ValueSet vs = new ValueSet();
+			vs.setUrl(INCLUDING_VS_URL);
+			vs.setStatus(Enumerations.PublicationStatus.ACTIVE);
+			vs.getCompose().addInclude().addValueSet(theIncludedValueSetUrl);
+			return vs;
+		}
+
+		private List<String> includedCodes() {
+			return codes(INCLUDED_CODE_COUNT);
+		}
+
+		private List<String> codes(int theCount) {
+			return IntStream.rangeClosed(1, theCount).mapToObj(i -> "code-" + i).toList();
+		}
+
+		private String lastIncludedCode() {
+			return "code-" + INCLUDED_CODE_COUNT;
+		}
+
+		private TermValueSet findTermValueSet(String theUrl) {
+			return runInTransaction(() -> myTermValueSetDao
+				.findTermValueSetByUrlAndNullVersion(theUrl)
+				.orElseThrow(IllegalStateException::new));
+		}
+
+		private List<String> preExpandedCodes(String theUrl) {
+			return runInTransaction(() -> myTermValueSetConceptDao.findAll().stream()
+				.filter(concept -> theUrl.equals(concept.getValueSet().getUrl()))
+				.map(TermValueSetConcept::getCode)
+				.toList());
+		}
+
+		private IValidationSupport.CodeValidationResult validateCode(String theValueSetUrl, String theCode) {
+			return myValueSetDao.validateCode(
+				new CodeType(theValueSetUrl), null, new CodeType(theCode), new CodeType(CS_URL), null, null, null,
+				mySrd);
 		}
 	}
 }

@@ -109,6 +109,36 @@ public class RestfulServerUtilsTest {
 		assertTrue(header.getRespondAsync());
 	}
 
+	@ParameterizedTest
+	@CsvSource(delimiter = '|', nullValues = "NULL", textBlock = """
+		wait=5                     | 5
+		wait=120                   | 120
+		wait="30"                  | 30
+		respond-async; wait=30     | 30
+		return=minimal, wait = 7   | 7
+		wait=0                     | 0
+		wait=abc                   | abc
+		wait=-1                    | -1
+		wait=                      | NULL
+		return=minimal             | NULL
+		""")
+	void testParsePreferWait(String theHeader, String theExpectedWait) {
+		PreferHeader header = RestfulServerUtils.parsePreferHeader(null, theHeader);
+		assertThat(header.getWait()).isEqualTo(theExpectedWait);
+	}
+
+	@Test
+	void testParsePreferReturnQuoted() {
+		PreferHeader header = RestfulServerUtils.parsePreferHeader(null, "return=\"minimal\"");
+		assertThat(header.getReturn()).isEqualTo(PreferReturnEnum.MINIMAL);
+	}
+
+	@Test
+	void testParsePreferReturnWithSingleCharacterValueIsIgnored() {
+		PreferHeader header = RestfulServerUtils.parsePreferHeader(null, "return=x");
+		assertThat(header.getReturn()).isNull();
+	}
+
 	/**
 	 * DELETE is deliberately excluded from {@code ourOperationsWhichAllowPreferHeader}, which is why a DELETE
 	 * response body is never suppressed by a client-supplied {@code Prefer: return=minimal}. If DELETE is ever

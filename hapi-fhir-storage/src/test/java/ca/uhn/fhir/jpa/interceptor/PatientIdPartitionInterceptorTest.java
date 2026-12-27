@@ -22,6 +22,7 @@ import ca.uhn.fhir.interceptor.model.TransactionWriteAfterPrefetchDetails;
 import ca.uhn.fhir.rest.api.server.storage.TransactionDetails;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.MethodNotAllowedException;
+import ca.uhn.fhir.rest.server.provider.ProviderConstants;
 import ca.uhn.fhir.rest.server.servlet.ServletRequestDetails;
 import ca.uhn.fhir.rest.server.util.FhirContextSearchParamRegistry;
 import ca.uhn.fhir.rest.server.util.ISearchParamRegistry;
@@ -166,6 +167,19 @@ class PatientIdPartitionInterceptorTest {
 		// Verify
 		int expectedPartitionId = PatientIdPartitionInterceptor.defaultPartitionAlgorithm("p1");
 		assertThat(actual.getPartitionIds()).containsExactly(expectedPartitionId);
+	}
+
+	// Created by Claude Fable 5.2
+	@Test
+	void testIdentifyForRead_ServerLevelMeta_ReturnsAllPartitions() {
+		ReadPartitionIdRequestDetails readDetails =
+				ReadPartitionIdRequestDetails.forServerOperation(ProviderConstants.OPERATION_META);
+
+		RequestPartitionId actual = mySvc.identifyForRead(readDetails, new ServletRequestDetails());
+
+		// Meta information is spread over every patient partition, which means the default partition alone
+		// would give an incomplete answer
+		assertThat(actual.isAllPartitions()).isTrue();
 	}
 
 	@Test

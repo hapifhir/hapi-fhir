@@ -901,6 +901,60 @@ Content-Type: application/fhir+json
 This operation returns the job execution id of the Spring Batch job that will be run to remove all the links and their
 golden resources.
 
+### Clearing Synchronously
+
+To clear without a batch job, send the `Prefer: wait=n` header, where `n` is the number of seconds you are prepared to
+wait for the clear to finish. `n` may be quoted (`wait="60"`) and is capped at 300 seconds. With `wait=0` the operation
+starts a batch job, as it does without the header. The clear applies to the partition of the request.
+The whole clear runs in a single database transaction, so it either completes or leaves the partition unchanged.
+
+```http
+POST /$mdm-clear
+Content-Type: application/fhir+json
+Prefer: wait=60
+
+{
+  "resourceType": "Parameters",
+  "parameter": [ {
+    "name": "resourceType",
+    "valueString": "Patient"
+  } ]
+}
+```
+
+The server responds with:
+
+* **200 OK** when the clear finishes within `n` seconds. The response has a `status` of `COMPLETED` and a
+  `resourcesCleared` parameter with the number of golden resources that were deleted.
+* **202 Accepted** when the clear does not finish within `n` seconds. The response has a `status` of `IN_PROGRESS`
+  and a `message` parameter, and the clear continues in the background. The server log records when it completes.
+* **422 Unprocessable Entity** when the partition holds more MDM links than the
+  [Synchronous MDM clear max link count](/hapi-fhir/apidocs/hapi-fhir-server-mdm/ca/uhn/fhir/mdm/rules/config/MdmSettings.html#setSyncMdmClearMaxLinkCount(int))
+  setting (default 10,000). Send the request without the `Prefer` header to clear with a batch job instead.
+* **400 Bad Request** when `n` is not a whole number of seconds or is negative, or when the request also has a
+  `batchSize` parameter.
+* **503 Service Unavailable** when too many synchronous clears are already queued. Retry later, or send the request
+  without the `Prefer` header to clear with a batch job.
+
+```json
+{
+  "resourceType": "Parameters",
+  "parameter": [ {
+    "name": "status",
+    "valueString": "COMPLETED"
+  }, {
+    "name": "resourcesCleared",
+    "valueInteger": 42
+  } ]
+}
+```
+
+Only one synchronous clear runs for a partition at a time. A request for a partition whose clear is still running
+joins that clear rather than starting another, and gets its result. The joining request's `resourceType` parameters
+are ignored.
+
+The `MDM_CLEAR` pointcut is invoked for synchronous clears, as it is for batch clears.
+
 ## Batch-creating MDM Links
 
 Call the `$mdm-submit` operation to submit patients and practitioners for MDM processing. In the rules-tuning phase of your setup, you can use `$mdm-submit` to apply MDM rules across multiple Resources. An important thing to note is that this operation only submits the resources for processing. Actual MDM processing is run asynchronously, and depending on the size of the affected bundle of resources, may take some time to complete.

@@ -1,0 +1,8 @@
+---
+type: security
+issue: 9025
+title: "Previously, with partitioning enabled, a chained reference search such as `Observation?subject._type=Patient`,
+  `Observation?subject._lastUpdated=gt2026-01-01` or `Observation?subject._pid=123` matched resources in every
+  partition, not only in the partition of the request. In database partition mode, the same applied to a `_has` search
+  on `_lastUpdated`, such as `Patient?_has:Observation:subject:_lastUpdated=gt2026-01-01`. These searches now match only
+  resources in the partition of the request."
