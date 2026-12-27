@@ -594,6 +594,48 @@ public class FhirResourceDaoR4SearchNoFtTest extends BaseJpaR4Test {
 		assertThat(ids).isEmpty();
 	}
 
+	/**
+	 * ge and le with a year or month value match a period that the value contains, and a period that reaches past
+	 * it, but not a period that only overlaps its other edge (#8856).
+	 */
+	@ParameterizedTest
+	@CsvSource(delimiter = '|', value = {
+		"ge2026    | e2 e3 e5 e6 e7 e8 e9",
+		"le2026    | e1 e3 e4 e6 e7 e8 e9",
+		"gt2026    | e2 e5 e6",
+		"lt2026    | e1 e4 e6",
+		"ge2026-11 | e2 e5 e6 e8 e9",
+		"le2026-11 | e1 e2 e3 e4 e6 e7 e9",
+		"gt2026-11 | e2 e5 e6 e8",
+		"lt2026-11 | e1 e2 e3 e4 e6 e7"
+	})
+	void testSearchDatePeriodWithYearOrMonthValue(String theQuery, String theExpectedIds) {
+		String[][] periods = {
+			{"e1", "2025-12-01", "2026-06-30"},
+			{"e2", "2026-06-01", "2027-02-01"},
+			{"e3", "2026-03-01", "2026-04-30"},
+			{"e4", "2025-01-01", "2025-06-30"},
+			{"e5", "2027-03-01", "2027-04-01"},
+			{"e6", "2025-06-01", "2027-06-01"},
+			{"e7", "2026-10-15", "2026-11-10"},
+			{"e8", "2026-11-20", "2026-12-10"},
+			{"e9", "2026-11-05", "2026-11-25"}
+		};
+		for (String[] period : periods) {
+			Encounter encounter = new Encounter();
+			encounter.setId("Encounter/date-" + period[0]);
+			encounter.setStatus(Encounter.EncounterStatus.FINISHED);
+			encounter.getPeriod().setStartElement(new DateTimeType(period[1])).setEndElement(new DateTimeType(period[2]));
+			myEncounterDao.update(encounter, mySrd);
+		}
+
+		SearchParameterMap map = SearchParameterMap.newSynchronous(Encounter.SP_DATE, new DateParam(theQuery));
+		List<String> ids = toUnqualifiedVersionlessIdValues(myEncounterDao.search(map, mySrd));
+
+		assertThat(ids).containsExactlyInAnyOrderElementsOf(
+			Arrays.stream(theExpectedIds.split(" ")).map(id -> "Encounter/date-" + id).toList());
+	}
+
 	@Test
 	public void testChainOnType() {
 

@@ -79,8 +79,20 @@ public class DatePredicateBuilder extends BaseSearchParamPredicateBuilder {
 				if (theOperation == SearchFilterParser.CompareOperation.ne) {
 					date = new DateParam(ParamPrefixEnum.EQUAL, date.getValueAsString());
 				}
+				// new DateRangeParam(DateParam) completes a year or month value to one day of its period
+				String value = date.getValueAsString();
+				boolean partialPrecision = date.getPrecision().ordinal() <= TemporalPrecisionEnum.MONTH.ordinal();
 				DateRangeParam range = new DateRangeParam(date);
 				p = createPredicateDateFromRange(range, theOperation);
+				if (partialPrecision
+						&& (theOperation == SearchFilterParser.CompareOperation.ge
+								|| theOperation == SearchFilterParser.CompareOperation.le)) {
+					// ge and le also match a target that the search value's period fully contains
+					// (https://hl7.org/fhir/R4/search.html#prefix), which is what eq matches
+					DateRangeParam period = new DateRangeParam(new DateParam(ParamPrefixEnum.EQUAL, value));
+					p = ComboCondition.or(
+							p, createPredicateDateFromRange(period, SearchFilterParser.CompareOperation.eq));
+				}
 			} else {
 				// TODO: handle missing date param?
 				p = null;
