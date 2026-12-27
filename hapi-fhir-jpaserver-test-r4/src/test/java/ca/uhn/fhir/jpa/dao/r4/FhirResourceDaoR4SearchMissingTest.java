@@ -11,6 +11,7 @@ import ca.uhn.fhir.jpa.model.entity.StorageSettings;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import ca.uhn.fhir.jpa.test.BaseJpaR4Test;
 import ca.uhn.fhir.rest.api.server.IBundleProvider;
+import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.rest.param.DateParam;
 import ca.uhn.fhir.rest.param.QuantityParam;
 import ca.uhn.fhir.rest.param.ReferenceParam;
@@ -94,6 +95,38 @@ public class FhirResourceDaoR4SearchMissingTest {
 				assertThat(myResourceIndexedSearchParamQuantityDao.findAll()).isEmpty();
 			});
 
+		}
+
+		/**
+		 * The subscription matcher searches in the subscription's partition, which is the default partition when
+		 * partitioning is off. A :missing=true search in a single partition used to put the index table's partition
+		 * predicate outside the NOT EXISTS subquery that defines that table (HAPI-2223).
+		 */
+		@Test
+		public void testSearchWithMissingInDefaultPartition() {
+			Task task = new Task();
+			task.setStatus(Task.TaskStatus.READY);
+			task.setIntent(Task.TaskIntent.ORDER);
+			IIdType taskId = myTaskDao.create(task, mySrd).getId().toUnqualifiedVersionless();
+			Patient patient = new Patient();
+			patient.setActive(true);
+			IIdType patientId = myPatientDao.create(patient, mySrd).getId().toUnqualifiedVersionless();
+			SystemRequestDetails defaultPartition =
+					new SystemRequestDetails().setRequestPartitionId(RequestPartitionId.defaultPartition(myPartitionSettings));
+
+			SearchParameterMap byPartOf = SearchParameterMap.newSynchronous();
+			byPartOf.add(Task.SP_PART_OF, new ReferenceParam().setMissing(true));
+			SearchParameterMap byGender = SearchParameterMap.newSynchronous();
+			byGender.add(Patient.SP_GENDER, new TokenParam().setMissing(true));
+			SearchParameterMap byBirthDate = SearchParameterMap.newSynchronous();
+			byBirthDate.add(Patient.SP_BIRTHDATE, new DateParam().setMissing(true));
+
+			assertThat(toUnqualifiedVersionlessIds(myTaskDao.search(byPartOf, defaultPartition)))
+					.containsExactly(taskId);
+			assertThat(toUnqualifiedVersionlessIds(myPatientDao.search(byGender, defaultPartition)))
+					.containsExactly(patientId);
+			assertThat(toUnqualifiedVersionlessIds(myPatientDao.search(byBirthDate, defaultPartition)))
+					.containsExactly(patientId);
 		}
 	}
 

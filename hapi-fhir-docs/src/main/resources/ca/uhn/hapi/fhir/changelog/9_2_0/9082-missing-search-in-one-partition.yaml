@@ -1,0 +1,8 @@
+---
+type: fix
+issue: 9082
+title: "Previously, with missing-field indexing disabled (the default), a `:missing=true` search run in a single
+  partition, as the database subscription matcher does, failed with HAPI-2223 \"Columns used for unreferenced
+  tables\". The partition predicate was added outside the `NOT EXISTS` subquery on the index table. Subscriptions
+  with criteria such as `Task?part-of:missing=true` therefore sent no notifications. The predicate is now inside the
+  subquery."
