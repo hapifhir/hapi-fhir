@@ -56,11 +56,14 @@ public class TaskChunker<T> {
 			input = new ArrayList<>(theInput);
 		}
 
-		for (int i = 0; i < input.size(); i += theChunkSize) {
-			int to = i + theChunkSize;
-			to = Math.min(to, input.size());
-			List<T> batch = input.subList(i, to);
+		// The consumer may remove entries from its chunk, which removes them from the input as well,
+		// so advance past what is left of the chunk rather than by the chunk size.
+		int from = 0;
+		while (from < input.size()) {
+			int to = Math.min(from + theChunkSize, input.size());
+			List<T> batch = input.subList(from, to);
 			theBatchConsumer.accept(batch);
+			from += batch.size();
 		}
 	}
 

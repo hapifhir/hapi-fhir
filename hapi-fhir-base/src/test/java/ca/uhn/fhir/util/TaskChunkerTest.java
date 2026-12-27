@@ -19,6 +19,7 @@ import java.util.function.Consumer;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -46,6 +47,44 @@ public class TaskChunkerTest {
 		assertEquals(newIntRangeList(20, 30), myConsumerCaptor.getAllValues().get(2));
 		assertEquals(newIntRangeList(30, 35), myConsumerCaptor.getAllValues().get(3));
 
+	}
+
+	/**
+	 * A consumer can remove entries from its chunk, which removes them from the input list too.
+	 * Every entry must still be offered to the consumer exactly once.
+	 */
+	@Test
+	void testChunkOffersEveryEntryWhenTheConsumerRemovesEntries() {
+		// Setup
+		List<Integer> input = new ArrayList<>(newIntRangeList(0, 2500));
+		List<Integer> offered = new ArrayList<>();
+
+		// Execute: drop the even entries of each chunk, as a pre-access hook blocking resources would
+		TaskChunker.chunk(input, 500, chunk -> {
+			offered.addAll(chunk);
+			chunk.removeIf(i -> i % 2 == 0);
+		});
+
+		// Verify
+		assertThat(offered).isEqualTo(newIntRangeList(0, 2500));
+		assertThat(input).hasSize(1250).allMatch(i -> i % 2 == 1);
+	}
+
+	@Test
+	void testChunkOffersEveryEntryWhenTheConsumerClearsEachChunk() {
+		// Setup
+		List<Integer> input = new ArrayList<>(newIntRangeList(0, 2500));
+		List<Integer> offered = new ArrayList<>();
+
+		// Execute
+		TaskChunker.chunk(input, 500, chunk -> {
+			offered.addAll(chunk);
+			chunk.clear();
+		});
+
+		// Verify
+		assertThat(offered).isEqualTo(newIntRangeList(0, 2500));
+		assertThat(input).isEmpty();
 	}
 
 	@Nonnull

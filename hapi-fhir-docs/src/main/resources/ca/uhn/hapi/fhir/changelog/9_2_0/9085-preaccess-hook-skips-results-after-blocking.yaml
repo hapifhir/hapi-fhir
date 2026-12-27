@@ -1,0 +1,7 @@
+---
+type: fix
+issue: 9085
+title: "Previously, when an interceptor on the `STORAGE_PREACCESS_RESOURCES` pointcut (for example the `ConsentInterceptor`)
+  blocked resources and one search pass found more than 500 results, some of the other results were never offered to
+  the pointcut. `TaskChunker` advanced by the full chunk size after its consumer had removed entries from the chunk,
+  so the entries that moved up were skipped. Every search result is now offered to the pointcut."

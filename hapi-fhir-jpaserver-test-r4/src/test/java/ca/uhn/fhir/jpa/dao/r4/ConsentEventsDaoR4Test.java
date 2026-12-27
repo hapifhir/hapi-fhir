@@ -150,6 +150,35 @@ public class ConsentEventsDaoR4Test extends BaseJpaR4SystemTest {
 	}
 
 
+	/**
+	 * A search pass that finds more results than one load chunk (500) must offer every one of
+	 * them to STORAGE_PREACCESS_RESOURCES, also after resources of an earlier chunk were blocked.
+	 */
+	@Test
+	void testSearchAndBlockSome_MoreThanOneLoadChunkInSinglePass() {
+		myStorageSettings.setSearchPreFetchThresholds(List.of(-1));
+		List<String> observationIds = new ArrayList<>();
+		for (int i = 0; i < 1200; i++) {
+			Observation obs = new Observation();
+			obs.setStatus(Observation.ObservationStatus.FINAL);
+			observationIds.add(myObservationDao.create(obs).getId().toUnqualifiedVersionless().getValue());
+		}
+		List<String> evenObservationIds = observationIds.stream()
+			.filter(t -> new IdType(t).getIdPartAsLong() % 2 == 0)
+			.toList();
+
+		AtomicInteger hitCount = new AtomicInteger(0);
+		List<String> interceptedResourceIds = new ArrayList<>();
+		IAnonymousInterceptor interceptor = new PreAccessInterceptorCountingAndBlockOdd(hitCount, interceptedResourceIds);
+		mySrdInterceptorService.registerAnonymousInterceptor(Pointcut.STORAGE_PREACCESS_RESOURCES, interceptor);
+
+		IBundleProvider outcome = myObservationDao.search(new SearchParameterMap(), mySrd);
+		List<String> returnedIds = toUnqualifiedVersionlessIdValues(outcome.getResources(0, 1200));
+
+		assertThat(interceptedResourceIds).containsExactlyInAnyOrderElementsOf(observationIds);
+		assertThat(returnedIds).containsExactlyInAnyOrderElementsOf(evenObservationIds);
+	}
+
 	@Test
 	public void testSearchAndBlockSome_HitAndCrossThresholdInSinglePass() {
 		myStorageSettings.setSearchPreFetchThresholds(Arrays.asList(5, 10, 100));
