@@ -1,0 +1,7 @@
+---
+type: security
+issue: 9085
+title: "Previously, when an interceptor on `STORAGE_PREACCESS_RESOURCES` (such as the `ConsentInterceptor`) blocked
+  resources and a single search pass returned more than 500 results, some of the other results could be skipped past
+  the pointcut and returned to the client without ever being offered to it. The pre-access results are now processed
+  without removing entries from the batch being traversed, so every result is offered to the interceptor."

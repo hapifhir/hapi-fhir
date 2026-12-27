@@ -551,6 +551,46 @@ class BaseCacheAwareJpaSearchBundleProviderTest implements ITestDataBuilder {
 	}
 
 	@Test
+	void testGetResources_WithStoragePreAccessResourcesInterceptor_BlocksAcrossChunkBoundary() {
+		// #9085: when a STORAGE_PREACCESS hook blocks resources and a single pass has more than
+		// LOAD_RESOURCES_CHUNK_SIZE (500) results, the chunked removal used to shift later entries
+		// into an already-processed window, so some were never offered to the hook and leaked.
+		// Setup
+
+		myStorageSettings.setSearchPreFetchThresholds(List.of(-1));
+
+		int total = 1234; // spans several LOAD_RESOURCES_CHUNK_SIZE batches
+		mockPerformSearchForPids(total);
+		mockFetchNoIncludes();
+		mockSearchCacheStorage();
+		mockLoadResourcesByPid();
+
+		// Block every even-numbered Patient
+		IAnonymousInterceptor interceptor = (pointcut, args) -> {
+			IPreResourceAccessDetails accessDetails = args.get(IPreResourceAccessDetails.class);
+			for (int i = 0; i < accessDetails.size(); i++) {
+				if (Long.parseLong(accessDetails.getResource(i).getIdElement().getIdPart()) % 2 == 0) {
+					accessDetails.setDontReturnResourceAtIndex(i);
+				}
+			}
+		};
+		myInterceptorBroadcaster.registerAnonymousInterceptor(Pointcut.STORAGE_PREACCESS_RESOURCES, interceptor);
+
+		// Test
+
+		List<IBaseResource> resources = myBundleProvider.getResources(0, total);
+
+		// Verify: no even-numbered Patient may leak, and the counts must reflect every result
+
+		for (IBaseResource resource : resources) {
+			long id = Long.parseLong(resource.getIdElement().getIdPart());
+			assertThat(id % 2).as("blocked resource leaked: %s", resource.getIdElement()).isEqualTo(1L);
+		}
+		assertThat(mySearchEntity.getNumBlocked()).isEqualTo(total / 2);
+		assertThat(mySearchEntity.getNumFound()).isEqualTo(total / 2);
+	}
+
+	@Test
 	void testSearchThrowsException_MarksSearchAsFailedAndThrows() {
 		doAnswer(invocation -> {
 			throw new RuntimeException("Search failed in DB");

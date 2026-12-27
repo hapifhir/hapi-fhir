@@ -1006,8 +1006,15 @@ public abstract class BaseCacheAwareJpaSearchBundleProvider implements IBundlePr
 			// the user has a chance to know that they were in the results. We work in
 			// small batches to avoid loading too many resources into memory at once.
 			if (havePreAccessHooks() && !myNewPidsThisPass.isEmpty()) {
-				TaskChunker.chunk(myNewPidsThisPass, LOAD_RESOURCES_CHUNK_SIZE, chunk -> {
-					Set<JpaPid> blockedPids = new HashSet<>();
+				// TaskChunker hands each batch as a subList view of myNewPidsThisPass, so removing a
+				// blocked entry from the batch would shorten myNewPidsThisPass while the chunker is
+				// still striding over it: later entries shift into an already-processed window and are
+				// never offered to the pointcut (they leak past e.g. the ConsentInterceptor once a pass
+				// has more than LOAD_RESOURCES_CHUNK_SIZE results). So we never mutate the batch here;
+				// we collect the blocked PIDs and strip them from myNewPidsThisPass once, afterwards.
+				Set<JpaPid> blockedPids = new HashSet<>();
+				TaskChunker.chunk(myNewPidsThisPass, LOAD_RESOURCES_CHUNK_SIZE, batch -> {
+					List<JpaPid> chunk = new ArrayList<>(batch);
 
 					ArrayList<IBaseResource> newResources = new ArrayList<>();
 					mySearchBuilder.loadResourcesByPid(chunk, List.of(), newResources, false, myRequestDetails);
@@ -1028,10 +1035,6 @@ public abstract class BaseCacheAwareJpaSearchBundleProvider implements IBundlePr
 						}
 					}
 
-					if (!blockedPids.isEmpty()) {
-						myPidsToReturn.removeIf(blockedPids::contains);
-					}
-
 					for (int i = 0; i < chunk.size() && myNumToRetainInLocalCache.get() > 0; i++) {
 						JpaPid pid = chunk.get(i);
 						IBaseResource resource = newResources.get(i);
@@ -1039,6 +1042,11 @@ public abstract class BaseCacheAwareJpaSearchBundleProvider implements IBundlePr
 						myNumToRetainInLocalCache.decrement();
 					}
 				});
+
+				if (!blockedPids.isEmpty()) {
+					myNewPidsThisPass.removeIf(blockedPids::contains);
+					myPidsToReturn.removeIf(blockedPids::contains);
+				}
 			}
 		}
 
