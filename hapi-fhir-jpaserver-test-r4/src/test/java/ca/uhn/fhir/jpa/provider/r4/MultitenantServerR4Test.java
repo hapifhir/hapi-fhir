@@ -52,6 +52,7 @@ import org.hl7.fhir.r4.model.Encounter;
 import org.hl7.fhir.r4.model.IdType;
 import org.hl7.fhir.r4.model.IntegerType;
 import org.hl7.fhir.r4.model.Meta;
+import org.hl7.fhir.r4.model.Observation;
 import org.hl7.fhir.r4.model.Organization;
 import org.hl7.fhir.r4.model.Parameters;
 import org.hl7.fhir.r4.model.Patient;
@@ -852,6 +853,54 @@ public class MultitenantServerR4Test extends BaseMultitenantResourceProviderR4Te
             assertEquals(1, resourceTable.getPartitionId().getPartitionId());
 		});
 
+	}
+
+	@Test
+	void testTransactionCreate_withCrossPartitionReference_linksTargetInOtherPartition() {
+		// Arrange
+		myPartitionSettings.setAllowReferencesAcrossPartitions(PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
+		IIdType patientA = createPatient(withTenant(TENANT_A), withActiveTrue()).toUnqualifiedVersionless();
+		Bundle input = buildTransactionCreatingObservationFor(patientA);
+
+		// Act
+		myTenantClientInterceptor.setTenantId(TENANT_B);
+		Bundle response = myClient.transaction().withBundle(input).execute();
+
+		// Assert
+		String observationId = new IdType(response.getEntry().get(0).getResponse().getLocation()).toUnqualifiedVersionless().getValue();
+		Bundle observationsOfPatientA = myClient.search()
+			.forResource(Observation.class)
+			.where(Observation.SUBJECT.hasId(patientA))
+			.returnBundle(Bundle.class)
+			.execute();
+		assertThat(toUnqualifiedVersionlessIdValues(observationsOfPatientA)).containsExactly(observationId);
+	}
+
+	@Test
+	void testTransactionCreate_withCrossPartitionReferenceToDeletedTarget_isRejected() {
+		// Arrange
+		myPartitionSettings.setAllowReferencesAcrossPartitions(PartitionSettings.CrossPartitionReferenceMode.ALLOWED_UNQUALIFIED);
+		IIdType patientA = createPatient(withTenant(TENANT_A), withActiveTrue()).toUnqualifiedVersionless();
+		myTenantClientInterceptor.setTenantId(TENANT_A);
+		myClient.delete().resourceById(patientA).execute();
+		Bundle input = buildTransactionCreatingObservationFor(patientA);
+
+		// Act
+		myTenantClientInterceptor.setTenantId(TENANT_B);
+
+		// Assert
+		assertThatThrownBy(() -> myClient.transaction().withBundle(input).execute())
+			.isInstanceOf(InvalidRequestException.class)
+			.hasMessageContaining(Msg.code(1096) + "Resource " + patientA.getValue() + " is deleted");
+	}
+
+	private Bundle buildTransactionCreatingObservationFor(IIdType thePatientId) {
+		Observation observation = new Observation();
+		observation.setStatus(Observation.ObservationStatus.FINAL);
+		observation.getSubject().setReference(thePatientId.getValue());
+		BundleBuilder bundleBuilder = new BundleBuilder(myFhirContext);
+		bundleBuilder.addTransactionCreateEntry(observation);
+		return (Bundle) bundleBuilder.getBundle();
 	}
 
 	@Test

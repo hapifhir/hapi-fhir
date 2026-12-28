@@ -607,9 +607,18 @@ public class TransactionProcessor extends BaseTransactionProcessor {
 		}
 
 		// Any IDs that could not be resolved are presumably not there, so
-		// cache that fact so we don't look again later
+		// cache that fact so we don't look again later. When unqualified
+		// cross-partition references are allowed, a reference target that is
+		// not in the partition searched here can still be in another partition,
+		// so the reference resolver must be free to look it up there.
+		boolean referenceTargetsCanBeInOtherPartitions = myPartitionSettings.isAllowUnqualifiedCrossPartitionReference()
+				&& !theRequestPartitionId.isAllPartitions();
 		for (IIdType next : theInputIdsToPreFetch) {
 			if (!foundIds.contains(next.getValue())) {
+				if (referenceTargetsCanBeInOtherPartitions
+						&& theInputIdsToPreResolve.get(next) == PrefetchReasonEnum.REFERENCE_TARGET) {
+					continue;
+				}
 				theTransactionDetails.addResolvedResourceId(next.toUnqualifiedVersionless(), null);
 			}
 		}
