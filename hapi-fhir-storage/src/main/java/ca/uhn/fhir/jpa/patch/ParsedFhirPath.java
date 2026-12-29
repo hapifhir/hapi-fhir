@@ -480,6 +480,23 @@ public class ParsedFhirPath {
 	}
 
 	/**
+	 * Returns the name of the element that a trailing filter or index is applied to.
+	 * Unlike {@link #getLastElementName()}, this does not descend into a filter's own
+	 * expression, so it names the list being filtered rather than an element inside the filter.
+	 * Eg:
+	 * Patient.identifier.where(system='A')           -> returns "identifier"
+	 * Patient.identifier.where(period.end.exists())  -> returns "identifier"
+	 * Patient.identifier[0]                          -> returns "identifier"
+	 */
+	public String getListElementName() {
+		FhirPathNode end = getTail();
+		while (end != null && end.isFilter() && end.getPrevious() != null) {
+			end = end.getPrevious();
+		}
+		return end == null ? null : end.getValue();
+	}
+
+	/**
 	 * Retrieve a list of nodes that meet the given predicate.
 	 * These nodes may or may not be siblings, but it will not
 	 * include children of nodes (ie, only top-level nodes).
