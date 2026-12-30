@@ -65,11 +65,11 @@ public class VersionSpecificWorkerContextR4Test extends BaseResourceProviderR4Te
 			final String resourceUrl = createStructureDefinition();
 
 			// verify that the snapshot is generated
-			org.hl7.fhir.r5.model.StructureDefinition fetchedStructureDefinition1 = myWorkerContext.fetchResource(org.hl7.fhir.r5.model.StructureDefinition.class, resourceUrl);
+			org.hl7.fhir.model.core.StructureDefinition fetchedStructureDefinition1 = myWorkerContext.fetchResource(org.hl7.fhir.model.core.StructureDefinition.class, resourceUrl);
 			assertThat(fetchedStructureDefinition1.hasSnapshot()).isTrue();
 
 			// verify that the sub-subsequent fetchResource returns the same resource instance from the cache
-			org.hl7.fhir.r5.model.StructureDefinition fetchedStructureDefinition2 = myWorkerContext.fetchResource(org.hl7.fhir.r5.model.StructureDefinition.class, resourceUrl);
+			org.hl7.fhir.model.core.StructureDefinition fetchedStructureDefinition2 = myWorkerContext.fetchResource(org.hl7.fhir.model.core.StructureDefinition.class, resourceUrl);
 			assertThat(fetchedStructureDefinition2).isSameAs(fetchedStructureDefinition1);
 		}
 
@@ -83,10 +83,10 @@ public class VersionSpecificWorkerContextR4Test extends BaseResourceProviderR4Te
 
 			myCodeSystemDao.create(codeSystem, mySrd);
 
-			org.hl7.fhir.r5.model.CodeSystem fetchedCodeSystem1 = myWorkerContext.fetchResource(org.hl7.fhir.r5.model.CodeSystem.class, resourceUrl);
+			org.hl7.fhir.model.core.CodeSystem fetchedCodeSystem1 = myWorkerContext.fetchResource(org.hl7.fhir.model.core.CodeSystem.class, resourceUrl);
 
 			// verify that the sub-subsequent fetchResource returns the same resource instance from the cache
-			org.hl7.fhir.r5.model.CodeSystem fetchedCodeSystem2 = myWorkerContext.fetchResource(org.hl7.fhir.r5.model.CodeSystem.class, resourceUrl);
+			org.hl7.fhir.model.core.CodeSystem fetchedCodeSystem2 = myWorkerContext.fetchResource(org.hl7.fhir.model.core.CodeSystem.class, resourceUrl);
 			assertThat(fetchedCodeSystem2).isSameAs(fetchedCodeSystem1);
 		}
 
@@ -100,10 +100,10 @@ public class VersionSpecificWorkerContextR4Test extends BaseResourceProviderR4Te
 
 			myValueSetDao.create(valueSet, mySrd);
 
-			org.hl7.fhir.r5.model.ValueSet fetchedCodeSystem1 = myWorkerContext.fetchResource(org.hl7.fhir.r5.model.ValueSet.class, resourceUrl);
+			org.hl7.fhir.model.core.ValueSet fetchedCodeSystem1 = myWorkerContext.fetchResource(org.hl7.fhir.model.core.ValueSet.class, resourceUrl);
 
 			// verify that the sub-subsequent fetchResource returns the same resource instance from the cache
-			org.hl7.fhir.r5.model.ValueSet fetchedCodeSystem2 = myWorkerContext.fetchResource(org.hl7.fhir.r5.model.ValueSet.class, resourceUrl);
+			org.hl7.fhir.model.core.ValueSet fetchedCodeSystem2 = myWorkerContext.fetchResource(org.hl7.fhir.model.core.ValueSet.class, resourceUrl);
 			assertThat(fetchedCodeSystem2).isSameAs(fetchedCodeSystem1);
 		}
 
@@ -119,8 +119,8 @@ public class VersionSpecificWorkerContextR4Test extends BaseResourceProviderR4Te
 			myDaoRegistry.getResourceDao(Measure.class).create(measure, mySrd);
 
 			// execute
-			List<org.hl7.fhir.r5.model.Measure> results = myWorkerContext.fetchResourceVersions(
-				org.hl7.fhir.r5.model.Measure.class, measureUrl);
+			List<org.hl7.fhir.model.core.Measure> results = myWorkerContext.fetchResourceVersions(
+				org.hl7.fhir.model.core.Measure.class, measureUrl);
 
 			// validate
 			assertThat(results).hasSize(1);
@@ -130,8 +130,8 @@ public class VersionSpecificWorkerContextR4Test extends BaseResourceProviderR4Te
 		@Test
 		void fetchResourceVersions_withNonExistentResource_returnsEmptyList() {
 			// execute
-			List<org.hl7.fhir.r5.model.Measure> results = myWorkerContext.fetchResourceVersions(
-				org.hl7.fhir.r5.model.Measure.class, "http://example.com/Measure/non-existent");
+			List<org.hl7.fhir.model.core.Measure> results = myWorkerContext.fetchResourceVersions(
+				org.hl7.fhir.model.core.Measure.class, "http://example.com/Measure/non-existent");
 
 			// validate
 			assertThat(results).isEmpty();
@@ -141,13 +141,13 @@ public class VersionSpecificWorkerContextR4Test extends BaseResourceProviderR4Te
 		public void fetchResource_expireCache_cacheWorksAsExpected() {
 			final String resourceUrl = createStructureDefinition();
 
-			org.hl7.fhir.r5.model.StructureDefinition fetchedStructureDefinition1 = myWorkerContext.fetchResource(org.hl7.fhir.r5.model.StructureDefinition.class, resourceUrl);
+			org.hl7.fhir.model.core.StructureDefinition fetchedStructureDefinition1 = myWorkerContext.fetchResource(org.hl7.fhir.model.core.StructureDefinition.class, resourceUrl);
 
 			// simulate cache timeout by invalidating cache
 			myValidationSupport.invalidateCaches();
 
 			// verify that the sub-subsequent fetchResource returns a different resource instance from the cache
-			org.hl7.fhir.r5.model.StructureDefinition fetchedStructureDefinition3 = myWorkerContext.fetchResource(org.hl7.fhir.r5.model.StructureDefinition.class, resourceUrl);
+			org.hl7.fhir.model.core.StructureDefinition fetchedStructureDefinition3 = myWorkerContext.fetchResource(org.hl7.fhir.model.core.StructureDefinition.class, resourceUrl);
 			assertThat(fetchedStructureDefinition3).isNotSameAs(fetchedStructureDefinition1);
 		}
 	}

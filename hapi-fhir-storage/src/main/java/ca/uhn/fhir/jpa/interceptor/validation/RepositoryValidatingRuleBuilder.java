@@ -29,7 +29,7 @@ import ca.uhn.fhir.validation.ResultSeverityEnum;
 import jakarta.annotation.Nonnull;
 import org.apache.commons.lang3.Validate;
 import org.apache.commons.text.WordUtils;
-import org.hl7.fhir.r5.utils.validation.constants.BestPracticeWarningLevel;
+import org.hl7.fhir.services.validation.constants.BestPracticeWarningLevel;
 import org.springframework.beans.factory.annotation.Autowired;
 
 import java.util.ArrayList;
@@ -275,9 +275,9 @@ public final class RepositoryValidatingRuleBuilder implements IRuleRoot {
 			/**
 			 * Sets the "Best Practice Warning Level", which is the severity at which any "best practices" that
 			 * are specified in the FHIR specification will be added to the validation outcome. Set to
-			 * {@link org.hl7.fhir.r5.utils.validation.constants.BestPracticeWarningLevel#Error} to
+			 * {@link org.hl7.fhir.services.validation.constants.BestPracticeWarningLevel#Error} to
 			 * cause any best practice notices to result in a validation failure.
-			 * Set to {@link org.hl7.fhir.r5.utils.validation.constants.BestPracticeWarningLevel#Ignore}
+			 * Set to {@link org.hl7.fhir.services.validation.constants.BestPracticeWarningLevel#Ignore}
 			 * to not include any best practice notifications.
 			 */
 			@Nonnull

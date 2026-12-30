@@ -1,10 +1,12 @@
 package ca.uhn.hapi.converters.canonical;
 
+import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.context.FhirVersionEnum;
 import ca.uhn.fhir.model.dstu2.composite.CodingDt;
 import ca.uhn.fhir.model.dstu2.resource.Conformance;
 import ca.uhn.fhir.util.HapiExtensions;
 import org.hl7.fhir.instance.model.api.IBaseCoding;
+import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.r4.model.CodeType;
 import org.hl7.fhir.r4.model.Coding;
 import org.hl7.fhir.r4.model.Parameters;
@@ -14,6 +16,8 @@ import org.hl7.fhir.r5.model.SearchParameter;
 import org.hl7.fhir.r5.model.StructureDefinition;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.util.stream.Collectors;
 
@@ -115,5 +119,25 @@ class VersionCanonicalizerTest {
 			assertNotNull(parameters.getParameter());
 			assertEquals("paramA", parameters.getParameter().get(0).getName());
 		}
+	}
+
+	@ParameterizedTest
+	@EnumSource(
+			value = FhirVersionEnum.class,
+			names = {"DSTU2", "DSTU2_HL7ORG", "DSTU2_1", "DSTU3", "R4", "R5"})
+	void testValidatorModel_ValueSetRoundTrip_PreservesUrlAndVersionSpecificType(FhirVersionEnum theVersion) {
+		FhirContext ctx = FhirContext.forCached(theVersion);
+		VersionCanonicalizer canonicalizer = new VersionCanonicalizer(ctx);
+		IBaseResource input = ctx.newJsonParser()
+				.parseResource("{\"resourceType\":\"ValueSet\",\"id\":\"vs1\",\"url\":\"http://example.com/vs\"}");
+
+		org.hl7.fhir.model.core.Resource model = canonicalizer.resourceToValidatorModel(input);
+		IBaseResource roundTripped = canonicalizer.resourceFromValidatorModel(model);
+
+		assertThat(model).isInstanceOf(org.hl7.fhir.model.core.ValueSet.class);
+		assertThat(((org.hl7.fhir.model.core.ValueSet) model).getUrl()).isEqualTo("http://example.com/vs");
+		assertThat(roundTripped).isInstanceOf(input.getClass());
+		assertThat(ctx.newTerser().getSinglePrimitiveValueOrNull(roundTripped, "url"))
+				.isEqualTo("http://example.com/vs");
 	}
 }

@@ -585,9 +585,9 @@ public class QuestionnaireResponseValidatorR5Test  {
 		qa.addItem().setLinkId("link0").addAnswer().setValue(new Coding().setSystem("http://system").setCode(null));
 		errors = myVal.validateWithResult(qa);
 		ourLog.info(errors.toString());
-		// This is set in InstanceValidator#validateAnswerCode
-		assertThat(errors.toString()).contains("ValidationResult{messageCount=1, isSuccessful=false, description=");
-		assertThat(errors.toString()).contains("QuestionnaireResponse.item[0].answer[0]");
+		// As of org.hl7.fhir.core 7.0.0, an optionsOrType answer is not checked against the item's value set, and a
+		// coding without a code has nothing left to check against its code system
+		assertThat(errors.toString()).contains("ValidationResult{messageCount=0, isSuccessful=true, description=");
 
 		// Wrong type
 
@@ -610,7 +610,10 @@ public class QuestionnaireResponseValidatorR5Test  {
 		qa.addItem().setLinkId("link0").addAnswer().setValue(new StringType("Hello"));
 		errors = myVal.validateWithResult(qa);
 		ourLog.info(errors.toString());
-		assertThat(errors.getMessages().stream().filter(t -> t.getSeverity().ordinal() > ResultSeverityEnum.INFORMATION.ordinal()).collect(Collectors.toList())).isEmpty();
+		// As of org.hl7.fhir.core 7.0.0, only optionsOrString admits a bare string; optionsOrType admits values of the item's type
+		assertThat(errors.getMessages().stream().filter(t -> t.getSeverity().ordinal() > ResultSeverityEnum.INFORMATION.ordinal()).collect(Collectors.toList()))
+			.extracting(SingleValidationMessage::getMessageId)
+			.containsExactly("Questionnaire_QR_Item_StringNotAllowed");
 
 		// Missing String answer
 
