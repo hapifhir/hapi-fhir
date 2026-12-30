@@ -1,0 +1,5 @@
+---
+type: security
+issue: 9024
+title: "Subscription delivery now uses the partition a resource is stored in when deciding which partitioned
+  subscriptions receive it."

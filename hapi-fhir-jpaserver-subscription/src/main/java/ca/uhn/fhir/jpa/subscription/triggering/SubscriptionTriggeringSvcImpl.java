@@ -562,11 +562,16 @@ public class SubscriptionTriggeringSvcImpl implements ISubscriptionTriggeringSvc
 				theResourceToTrigger.getIdElement().toUnqualifiedVersionless().getValue(),
 				theSubscriptionId);
 
+		// Subscriptions only receive messages whose partition ID includes their own partition, so use the partition
+		// the resource was loaded from rather than the job's partitions, which can list several.
+		RequestPartitionId messagePartitionId = RequestPartitionId.getPartitionFromUserDataIfPresent(
+						theResourceToTrigger)
+				.orElse(theRequestPartitionId);
 		ResourceModifiedMessage msg = new ResourceModifiedMessage(
 				myFhirContext,
 				theResourceToTrigger,
 				ResourceModifiedMessage.OperationTypeEnum.MANUALLY_TRIGGERED,
-				theRequestPartitionId);
+				messagePartitionId);
 		msg.setSubscriptionId(theSubscriptionId);
 
 		for (int i = 0; ; i++) {
