@@ -1,0 +1,8 @@
+---
+type: fix
+issue: 8992
+title: "Previously, pre-expanding a ValueSet that includes another ValueSet that was not itself pre-expanded ignored
+  the included ValueSet's excludes, so the stored expansion held codes that the included ValueSet excludes, until the
+  next update or `$invalidate-expansion`. Pre-expansion now applies the included ValueSet's excludes, so the stored
+  expansion of the including ValueSet matches its `$expand` output regardless of whether the included ValueSet is
+  pre-expanded."
