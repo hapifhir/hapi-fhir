@@ -95,6 +95,22 @@ public class ParsedFhirPathTest {
 		assertEquals(theExpected, actual);
 	}
 
+	@ParameterizedTest
+	@CsvSource(textBlock = """
+		Patient.identifier.where(system='A')                     ,   identifier
+		Patient.identifier.where(period.end.exists())            ,   identifier
+		Patient.identifier.where(system='A').where(value='B')    ,   identifier
+		Patient.identifier[0]                                    ,   identifier
+		Patient.name.where(family='A').given.last()              ,   given
+		Observation.code.coding.where(system='http://loinc.org') ,   coding
+		Patient                                                  ,   Patient
+		""")
+	public void testGetListElementName(String theInput, String theExpected) {
+		ParsedFhirPath parsedFhirPath = ParsedFhirPath.parse(theInput);
+		String actual = parsedFhirPath.getListElementName();
+		assertEquals(theExpected, actual);
+	}
+
 
 	@Test
 	public void parseWithIndexOnFilter() {

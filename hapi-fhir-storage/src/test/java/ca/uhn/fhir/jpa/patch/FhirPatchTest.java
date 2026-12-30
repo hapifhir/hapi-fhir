@@ -21,6 +21,7 @@ import org.hl7.fhir.r4.model.Identifier;
 import org.hl7.fhir.r4.model.Observation;
 import org.hl7.fhir.r4.model.Parameters;
 import org.hl7.fhir.r4.model.Patient;
+import org.hl7.fhir.r4.model.Period;
 import org.hl7.fhir.r4.model.Reference;
 import org.hl7.fhir.r4.model.Specimen;
 import org.hl7.fhir.r4.model.StringType;
@@ -359,6 +360,27 @@ public class FhirPatchTest implements ITestDataBuilder {
 		assertThatThrownBy(()->myPatch.apply(patient, patch)).hasMessageContaining(
 			"Multiple elements found at Patient.identifier.where(system='http://system0') when deleting"
 		);
+	}
+
+	@Test
+	void testDelete_PathEndingInFilterWithNestedPath() {
+		// https://github.com/hapifhir/hapi-fhir/issues/9102
+		// The list name must come from the element before where(), not from a path inside the filter.
+		IBaseParameters patch = new FhirPatchBuilder(myFhirContext)
+			.delete()
+			.path("Patient.identifier.where(period.end.exists())")
+			.andThen()
+			.build();
+
+		Patient patient = new Patient();
+		patient.addIdentifier().setSystem("http://example.org/a").setValue("1")
+			.setPeriod(new Period().setEndElement(new DateTimeType("2020-01-01")));
+		patient.addIdentifier().setSystem("http://example.org/a").setValue("2");
+
+		myPatch.apply(patient, patch);
+
+		assertEquals(1, patient.getIdentifier().size());
+		assertEquals("2", patient.getIdentifier().get(0).getValue());
 	}
 
 	@Test

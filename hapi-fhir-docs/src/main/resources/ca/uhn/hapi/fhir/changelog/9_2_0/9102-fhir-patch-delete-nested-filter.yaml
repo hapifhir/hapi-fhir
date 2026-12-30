@@ -1,0 +1,7 @@
+---
+type: fix
+issue: 9102
+title: "A FHIR Patch `delete` whose path ended in a `where()` filter that contained a nested path (for example
+  `Patient.identifier.where(period.end.exists())`) failed with `HAPI-2930: Unknown child element`, because HAPI took
+  the list name from inside the filter instead of from the element the filter is applied to. It now uses the filtered
+  element, so the matching entry is deleted."

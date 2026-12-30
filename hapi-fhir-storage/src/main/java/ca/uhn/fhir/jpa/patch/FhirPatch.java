@@ -269,7 +269,7 @@ public class FhirPatch {
 		for (IBase nextElement : containingElements) {
 			if (parsedPath.endsWithFilterOrIndex()) {
 				// if the path ends with a filter or index, we must be dealing with a list
-				count += deleteFromList(theResource, nextElement, parsedPath.getLastElementName(), path);
+				count += deleteFromList(theResource, nextElement, parsedPath.getListElementName(), path);
 			} else {
 				count += deleteSingleElement(nextElement);
 			}
