@@ -1045,7 +1045,7 @@
 	</licenses>
 
 	<properties>
-		<fhir_core_version>6.10.4</fhir_core_version>
+		<fhir_core_version>7.0.9</fhir_core_version>
 		<spotless_version>2.41.1</spotless_version>
 		<spotless.exclude.pattern>**/test/**/*.java</spotless.exclude.pattern>
 		<surefire_jvm_args>-Dfile.encoding=UTF-8 -Xmx2048m -Dspring.test.extension.context.scope=test_class</surefire_jvm_args>
@@ -1137,8 +1137,9 @@
 		-->
 		<otel_instrumentation.version>2.28.0</otel_instrumentation.version>
 		<otel_agent_for_testing.version>${otel_instrumentation.version}-alpha</otel_agent_for_testing.version>
-		<poi_version>4.1.2</poi_version>
+		<poi_version>5.4.1</poi_version>
 		<poi_ooxml_schemas_version>1.4</poi_ooxml_schemas_version>
+		<xmlbeans_version>5.3.0</xmlbeans_version>
 		<resteasy_version>6.2.10.Final</resteasy_version>
 		<ph_schematron_version>7.1.2</ph_schematron_version>
 		<ph_commons_version>9.5.4</ph_commons_version>
@@ -1264,10 +1265,11 @@
 		<xerces_version>2.12.2</xerces_version>
 		<xml_patch_version>0.3.1</xml_patch_version>
 		<xmlunit_version>2.10.0</xmlunit_version>
-		<xpp3_version>1.1.6</xpp3_version>
 		<zjsonpatch_version>0.6.2</zjsonpatch_version>
 		<!-- only required for third party libraries when generating JavaDoc. Not to be used internally. -->
 		<spotbugs_annotations_version>4.9.8</spotbugs_annotations_version>
+		<!-- JavaDoc only. Must match the org.codelibs:xpp3 version managed by org.hl7.fhir.core -->
+		<xpp3_javadoc_version>1.1.4c.0</xpp3_javadoc_version>
 
 		<!-- Site properties -->
 		<fontawesomeVersion>5.4.1</fontawesomeVersion>
@@ -1299,10 +1301,6 @@
 				<version>${fhir_core_version}</version>
 				<exclusions>
 					<!-- Excluded because no HAPI FHIR class uses these jars, not because of a CVE -->
-					<exclusion>
-						<groupId>ca.uhn.hapi.fhir</groupId>
-						<artifactId>org.hl7.fhir.model</artifactId>
-					</exclusion>
 					<exclusion>
 						<groupId>ca.uhn.hapi.fhir</groupId>
 						<artifactId>org.hl7.fhir.support</artifactId>
@@ -1375,10 +1373,6 @@
 				<version>${fhir_core_version}</version>
 				<exclusions>
 					<!-- Excluded because no HAPI FHIR class uses these jars, not because of a CVE -->
-					<exclusion>
-						<groupId>ca.uhn.hapi.fhir</groupId>
-						<artifactId>org.hl7.fhir.model</artifactId>
-					</exclusion>
 					<exclusion>
 						<groupId>ca.uhn.hapi.fhir</groupId>
 						<artifactId>org.hl7.fhir.support</artifactId>
@@ -2145,11 +2139,23 @@
 				<groupId>org.apache.poi</groupId>
 				<artifactId>poi-ooxml</artifactId>
 				<version>${poi_version}</version>
+				<exclusions>
+					<exclusion>
+						<groupId>org.apache.poi</groupId>
+						<artifactId>poi-ooxml-lite</artifactId>
+					</exclusion>
+				</exclusions>
 			</dependency>
 			<dependency>
 				<groupId>org.apache.poi</groupId>
-				<artifactId>poi-ooxml-schemas</artifactId>
+				<artifactId>poi-ooxml-full</artifactId>
 				<version>${poi_version}</version>
+			</dependency>
+			<dependency>
+				<!-- POI 5.x needs xmlbeans 5.x. Without this, ooxml-schemas 1.4 pulls in xmlbeans 3.0.1. -->
+				<groupId>org.apache.xmlbeans</groupId>
+				<artifactId>xmlbeans</artifactId>
+				<version>${xmlbeans_version}</version>
 			</dependency>
 			<dependency>
 				<groupId>org.apache.velocity</groupId>
@@ -2765,17 +2771,6 @@
 				<groupId>org.xmlunit</groupId>
 				<artifactId>xmlunit-core</artifactId>
 				<version>${xmlunit_version}</version>
-			</dependency>
-			<dependency>
-				<groupId>org.ogce</groupId>
-				<artifactId>xpp3</artifactId>
-				<version>${xpp3_version}</version>
-				<exclusions>
-					<exclusion>
-						<groupId>junit</groupId>
-						<artifactId>junit</artifactId>
-					</exclusion>
-				</exclusions>
 			</dependency>
 			<dependency>
 				<groupId>org.flywaydb</groupId>

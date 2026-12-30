@@ -112,7 +112,7 @@ import org.hl7.fhir.r4b.model.Subscription;
 import org.hl7.fhir.r4b.model.Substance;
 import org.hl7.fhir.r4b.model.Task;
 import org.hl7.fhir.r4b.model.ValueSet;
-import org.hl7.fhir.r5.utils.validation.constants.BestPracticeWarningLevel;
+import org.hl7.fhir.services.validation.constants.BestPracticeWarningLevel;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.extension.ExtendWith;

@@ -56,10 +56,10 @@ import org.apache.commons.io.output.StringBuilderWriter;
 import org.apache.commons.lang3.Validate;
 import org.hl7.fhir.common.hapi.validation.validator.WorkerContextValidationSupportAdapter;
 import org.hl7.fhir.instance.model.api.IIdType;
-import org.hl7.fhir.r5.model.Enumerations;
-import org.hl7.fhir.r5.model.SearchParameter;
-import org.hl7.fhir.r5.model.StructureDefinition;
-import org.hl7.fhir.r5.utils.GraphQLSchemaGenerator;
+import org.hl7.fhir.model.core.Enumerations;
+import org.hl7.fhir.model.core.SearchParameter;
+import org.hl7.fhir.model.core.StructureDefinition;
+import org.hl7.fhir.services.utilities.GraphQLSchemaGenerator;
 import org.hl7.fhir.utilities.graphql.IGraphQLStorageServices;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -174,7 +174,7 @@ public class GraphQLProviderWithIntrospection extends GraphQLProvider {
 			// Generate schemas for the resource types
 			for (String nextResourceType : theResourceTypes) {
 				StructureDefinition sd = fetchStructureDefinition(nextResourceType);
-				List<SearchParameter> parameters = toR5SearchParams(mySearchParamRegistry
+				List<SearchParameter> parameters = toModelSearchParams(mySearchParamRegistry
 						.getActiveSearchParams(
 								nextResourceType, ISearchParamRegistry.SearchParamLookupContextEnum.SEARCH)
 						.values());
@@ -192,7 +192,7 @@ public class GraphQLProviderWithIntrospection extends GraphQLProvider {
 							.append("\n");
 				}
 				if (theOperations.contains(GraphQLSchemaGenerator.FHIROperationType.SEARCH)) {
-					List<SearchParameter> parameters = toR5SearchParams(mySearchParamRegistry
+					List<SearchParameter> parameters = toModelSearchParams(mySearchParamRegistry
 							.getActiveSearchParams(
 									nextResourceType, ISearchParamRegistry.SearchParamLookupContextEnum.SEARCH)
 							.values());
@@ -258,10 +258,10 @@ public class GraphQLProviderWithIntrospection extends GraphQLProvider {
 	}
 
 	@Nonnull
-	private List<SearchParameter> toR5SearchParams(Collection<RuntimeSearchParam> searchParams) {
+	private List<SearchParameter> toModelSearchParams(Collection<RuntimeSearchParam> searchParams) {
 		List<SearchParameter> parameters = new ArrayList<>();
 		for (RuntimeSearchParam next : searchParams) {
-			SearchParameter sp = toR5SearchParam(next);
+			SearchParameter sp = toModelSearchParam(next);
 			if (sp != null) {
 				parameters.add(sp);
 			}
@@ -270,7 +270,7 @@ public class GraphQLProviderWithIntrospection extends GraphQLProvider {
 	}
 
 	@Nullable
-	private SearchParameter toR5SearchParam(RuntimeSearchParam next) {
+	private SearchParameter toModelSearchParam(RuntimeSearchParam next) {
 		SearchParameter sp = new SearchParameter();
 		sp.setUrl(next.getUri());
 		sp.setCode(next.getName());

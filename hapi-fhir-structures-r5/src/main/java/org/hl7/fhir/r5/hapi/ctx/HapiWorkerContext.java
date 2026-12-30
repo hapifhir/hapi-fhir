@@ -271,7 +271,7 @@ public final class HapiWorkerContext extends I18nBase implements IWorkerContext 
 	}
 
 	@Override
-	public org.hl7.fhir.r5.context.ILoggingService getLogger() {
+	public org.hl7.fhir.utilities.logging.ILoggingService getLogger() {
 		throw new UnsupportedOperationException(Msg.code(213));
 	}
 
@@ -282,10 +282,10 @@ public final class HapiWorkerContext extends I18nBase implements IWorkerContext 
 
 	@Override
 	public long getDefinitionsVersion() {
-		/* 	This is not called in 6.8.2 of org.hl7.fhir.core except within implementations of
-		storeAnalysis/retrieveAnalysis, which we do not implement in HAPI -dotasek
+		/* org.hl7.fhir.core reads this before building an analysis and hands it back to storeAnalysis, which HAPI
+		does not implement. A constant is therefore safe: nothing is cached against it.
 		*/
-		throw new UnsupportedOperationException(Msg.code(2861));
+		return 0;
 	}
 
 	@Override
