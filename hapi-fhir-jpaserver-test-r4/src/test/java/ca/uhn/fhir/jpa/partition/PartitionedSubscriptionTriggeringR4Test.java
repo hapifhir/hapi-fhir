@@ -461,6 +461,58 @@ public class PartitionedSubscriptionTriggeringR4Test extends BaseSubscriptionsR4
 		assertThat(getDeliveringSubscriptionPartitions()).containsExactly("2");
 	}
 
+	@Test
+	void testTriggerAllSubscriptionsWithMultiPartitionHeader_deliversOnlyToSubscriptionInStoragePartition() throws Exception {
+		// Given: RequestHeaderPartitionInterceptor is registered, and partitions 1 and 2 each have a Patient subscription
+		useRequestHeaderPartitioning();
+		createPatientSubscriptionInPartition(1, false);
+		createPatientSubscriptionInPartition(2, false);
+		waitForActivatedSubscriptionCount(2);
+
+		// Given: a Patient stored in partition 1
+		IIdType patientId = createPatientInPartitionAndAwaitDelivery("1");
+
+		// When: $trigger-subscription is called for the Patient without a subscription ID, with
+		// X-Request-Partition-IDs "1,2"
+		List<IPrimitiveType<String>> resourceIds = List.of(new StringDt(patientId.getValue()));
+		mySubscriptionTriggeringSvc.triggerSubscription(
+			resourceIds, null, null, createRequestDetailsWithPartitionHeader("1,2"));
+		mySubscriptionTriggeringSvc.runDeliveryPass();
+
+		// Then: only the partition 1 subscription receives it
+		awaitDeliveriesAndDrain();
+		assertThat(getDeliveringSubscriptionPartitions()).containsExactly("1");
+	}
+
+	@Test
+	void testTriggerSubscriptionWithMultiPartitionHeader_deliversOnlyResourcesInSubscriptionPartition() throws Exception {
+		// Given: RequestHeaderPartitionInterceptor is registered, and partitions 1 and 2 each have a Patient subscription
+		useRequestHeaderPartitioning();
+		IIdType subscriptionId = createPatientSubscriptionInPartition(1, false);
+		createPatientSubscriptionInPartition(2, false);
+		waitForActivatedSubscriptionCount(2);
+
+		// Given: a Patient stored in each partition
+		IIdType patientInPartition1 = createPatientInPartitionAndAwaitDelivery("1");
+		createPatientInPartitionAndAwaitDelivery("2");
+		int updateCountBeforeTrigger = BaseSubscriptionsR4Test.ourPatientProvider.getResourceUpdates().size();
+
+		// When: the partition 1 subscription is triggered for "Patient?" with X-Request-Partition-IDs "1,2", so the
+		// triggering search finds the Patients in both partitions
+		List<IPrimitiveType<String>> searchUrls = List.of(new StringDt("Patient?"));
+		mySubscriptionTriggeringSvc.triggerSubscription(
+			null, searchUrls, subscriptionId, createRequestDetailsWithPartitionHeader("1,2"));
+		mySubscriptionTriggeringSvc.runDeliveryPass();
+
+		// Then: the partition 1 subscription receives only the partition 1 Patient
+		awaitDeliveriesAndDrain();
+		assertThat(getDeliveringSubscriptionPartitions()).containsExactly("1");
+		List<Patient> updates = BaseSubscriptionsR4Test.ourPatientProvider.getResourceUpdates();
+		assertThat(updates.subList(updateCountBeforeTrigger, updates.size()))
+			.extracting(patient -> patient.getIdElement().getIdPart())
+			.containsExactly(patientInPartition1.getIdPart());
+	}
+
 	/**
 	 * Replaces this class's fixed-partition interceptor with {@link RequestHeaderPartitionInterceptor}, which stores
 	 * a resource in the first partition of the {@code X-Request-Partition-IDs} header but reads from all of them.
@@ -471,13 +523,15 @@ public class PartitionedSubscriptionTriggeringR4Test extends BaseSubscriptionsR4
 		registerInterceptor(myRequestHeaderPartitionInterceptor);
 	}
 
-	private void createPatientSubscriptionInPartition(int thePartitionId, boolean theSendDeleteMessages) {
+	private IIdType createPatientSubscriptionInPartition(int thePartitionId, boolean theSendDeleteMessages) {
 		Subscription subscription = newSubscription("Patient?", "application/fhir+json");
 		subscription.getChannel().addHeader(SUBSCRIPTION_PARTITION_HEADER + ": " + thePartitionId);
 		if (theSendDeleteMessages) {
 			subscription.getChannel().addExtension(HapiExtensions.EX_SEND_DELETE_MESSAGES, new BooleanType(true));
 		}
-		mySubscriptionDao.create(subscription, createRequestDetailsWithPartitionHeader(Integer.toString(thePartitionId)));
+		return mySubscriptionDao
+			.create(subscription, createRequestDetailsWithPartitionHeader(Integer.toString(thePartitionId)))
+			.getId();
 	}
 
 	private IIdType createPatientInPartitionAndAwaitDelivery(String thePartitionHeader) throws InterruptedException {
