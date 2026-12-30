@@ -1,0 +1,6 @@
+---
+type: fix
+issue: 9067
+title: "Previously, if a JPA server limited its supported resource types, transaction and batch Bundles could still
+  create, update, delete or patch resources of other types. These entries are now rejected with HAPI-0544. This was a
+  regression in 8.12.0; see the upgrade notes."
