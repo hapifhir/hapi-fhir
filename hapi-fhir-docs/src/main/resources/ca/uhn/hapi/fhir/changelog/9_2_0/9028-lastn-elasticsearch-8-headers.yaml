@@ -1,0 +1,6 @@
+---
+type: fix
+issue: 9028
+title: "Previously, the Elasticsearch client for `$lastn` sent a fixed `Content-Type: application/json` header, and
+  Elasticsearch 8 and newer rejected its requests with a `media_type_header_exception`, so the `$lastn` indexes could
+  not be created. The client now sends only the headers of the Elasticsearch Java client."

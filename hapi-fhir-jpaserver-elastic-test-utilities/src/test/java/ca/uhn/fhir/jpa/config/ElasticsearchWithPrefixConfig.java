@@ -135,7 +135,11 @@ public class ElasticsearchWithPrefixConfig {
 				.indices()
 				.putTemplate(b -> b
 					.name("ngram-template")
-					.indexPatterns("*resourcetable-*", "*termconcept-*")
+					// Patterns with a leading wildcard overlap the built-in templates of Elasticsearch 8+,
+					// which then rejects the legacy template, so match only the prefixed indexes.
+					.indexPatterns(
+						ElasticsearchPrefixTest.ELASTIC_PREFIX + "-resourcetable-*",
+						ElasticsearchPrefixTest.ELASTIC_PREFIX + "-termconcept-*")
 					.settings(new IndexSettings.Builder().maxNgramDiff(50).build()));
 			assert acknowledgedResponse.acknowledged();
 		} catch (IOException theE) {

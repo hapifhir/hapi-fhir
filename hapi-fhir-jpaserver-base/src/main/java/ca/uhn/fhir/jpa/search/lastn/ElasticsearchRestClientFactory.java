@@ -27,13 +27,11 @@ import co.elastic.clients.transport.ElasticsearchTransport;
 import co.elastic.clients.transport.rest_client.RestClientTransport;
 import jakarta.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.http.Header;
 import org.apache.http.HttpHost;
 import org.apache.http.auth.AuthScope;
 import org.apache.http.auth.UsernamePasswordCredentials;
 import org.apache.http.client.CredentialsProvider;
 import org.apache.http.impl.client.BasicCredentialsProvider;
-import org.apache.http.message.BasicHeader;
 import org.elasticsearch.client.Node;
 import org.elasticsearch.client.RestClient;
 import org.elasticsearch.client.RestClientBuilder;
@@ -78,9 +76,8 @@ public class ElasticsearchRestClientFactory {
 					httpClientBuilder -> httpClientBuilder.setDefaultCredentialsProvider(credentialsProvider));
 		}
 
-		Header[] defaultHeaders = new Header[] {new BasicHeader("Content-Type", "application/json")};
-		clientBuilder.setDefaultHeaders(defaultHeaders);
-
+		// No default Content-Type header: the Java client sends matching versioned Accept and Content-Type
+		// headers itself, and Elasticsearch 8+ rejects a request where only one of them is versioned.
 		RestClient restClient = clientBuilder.build();
 
 		// Create the transport with a Jackson mapper
