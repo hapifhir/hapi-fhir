@@ -575,6 +575,35 @@ public class FhirResourceDaoR4SearchOptimizedTest extends BaseJpaR4Test {
 
 
 	@Test
+	void search_PagesPastLastPreFetchThresholdWithMaximumFetchSize() {
+		Integer originalMaximum = myStorageSettings.getFetchSizeDefaultMaximum();
+		myStorageSettings.setFetchSizeDefaultMaximum(Integer.MAX_VALUE);
+		myStorageSettings.setSearchPreFetchThresholds(List.of(3, 5, -1));
+		try {
+			runInTransaction(() -> {
+				for (int i = 0; i < 10; i++) {
+					Patient patient = new Patient();
+					patient.addName().setFamily("PageTest" + i);
+					myPatientDao.create(patient);
+				}
+			});
+
+			SearchParameterMap map = new SearchParameterMap();
+			map.setCount(2);
+			map.setSort(new SortSpec(Patient.SP_FAMILY));
+			IBundleProvider results = myPatientDao.search(map, null);
+
+			List<String> ids = new ArrayList<>();
+			for (int offset = 0; offset < 10; offset += 2) {
+				ids.addAll(toUnqualifiedVersionlessIdValues(results, offset, offset + 2, true));
+			}
+			assertThat(ids).hasSize(10).doesNotHaveDuplicates();
+		} finally {
+			myStorageSettings.setFetchSizeDefaultMaximum(originalMaximum);
+		}
+	}
+
+	@Test
 	void search_InitialWantedCountExceedsFinalThreshold() {
 		// setup
 		create200Patients();
