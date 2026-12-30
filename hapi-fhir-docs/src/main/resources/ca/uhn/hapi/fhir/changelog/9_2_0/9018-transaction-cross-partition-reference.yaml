@@ -1,0 +1,8 @@
+---
+type: fix
+issue: 9018
+title: "Previously, with unqualified cross-partition references allowed, a transaction that referenced a resource
+  in another partition failed with HAPI-1096 \"Resource ... is deleted\", although the same resource could be created
+  with a plain POST. The transaction pre-fetch only searched the request partition and cached the target as not
+  found, so the reference was not resolved across partitions. The pre-fetch no longer caches such reference targets
+  as not found, and the transaction resolves them like a plain create."
