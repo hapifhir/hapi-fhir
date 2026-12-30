@@ -34,26 +34,22 @@ import static org.apache.commons.lang3.StringUtils.isNotBlank;
 
 public class ExpansionFilter {
 
-	public static final ExpansionFilter NO_FILTER = new ExpansionFilter(null, null);
+	public static final ExpansionFilter NO_FILTER = new ExpansionFilter(null, null, Collections.emptyList());
 	private final String myCode;
 	private final String mySystem;
 	private final List<ValueSet.ConceptSetFilterComponent> myFilters;
-	private final Integer myMaxCount;
 	/**
 	 * Constructor
 	 */
 	ExpansionFilter(String theSystem, String theCode) {
-		this(theSystem, theCode, Collections.emptyList(), null);
+		this(theSystem, theCode, Collections.emptyList());
 	}
 
 	/**
 	 * Constructor
 	 */
-	ExpansionFilter(
-			ExpansionFilter theExpansionFilter,
-			List<ValueSet.ConceptSetFilterComponent> theFilters,
-			Integer theMaxCount) {
-		this(theExpansionFilter.getSystem(), theExpansionFilter.getCode(), theFilters, theMaxCount);
+	ExpansionFilter(ExpansionFilter theExpansionFilter, List<ValueSet.ConceptSetFilterComponent> theFilters) {
+		this(theExpansionFilter.getSystem(), theExpansionFilter.getCode(), theFilters);
 	}
 
 	/**
@@ -62,15 +58,13 @@ public class ExpansionFilter {
 	ExpansionFilter(
 			@Nullable String theSystem,
 			@Nullable String theCode,
-			@Nonnull List<ValueSet.ConceptSetFilterComponent> theFilters,
-			Integer theMaxCount) {
+			@Nonnull List<ValueSet.ConceptSetFilterComponent> theFilters) {
 		Validate.isTrue(isNotBlank(theSystem) == isNotBlank(theCode));
 		Validate.notNull(theFilters);
 
 		mySystem = theSystem;
 		myCode = theCode;
 		myFilters = theFilters;
-		myMaxCount = theMaxCount;
 	}
 
 	public List<ValueSet.ConceptSetFilterComponent> getFilters() {
@@ -100,10 +94,6 @@ public class ExpansionFilter {
 		return new FhirVersionIndependentConcept(mySystem, myCode);
 	}
 
-	public Integer getMaxCount() {
-		return myMaxCount;
-	}
-
 	@Nonnull
 	public static ExpansionFilter fromFilterString(@Nullable String theFilter) {
 		ExpansionFilter filter;
@@ -113,7 +103,7 @@ public class ExpansionFilter {
 							.setProperty(JpaConstants.VALUESET_FILTER_DISPLAY)
 							.setOp(ValueSet.FilterOperator.EQUAL)
 							.setValue(theFilter));
-			filter = new ExpansionFilter(null, null, filters, null);
+			filter = new ExpansionFilter(null, null, filters);
 		} else {
 			filter = ExpansionFilter.NO_FILTER;
 		}

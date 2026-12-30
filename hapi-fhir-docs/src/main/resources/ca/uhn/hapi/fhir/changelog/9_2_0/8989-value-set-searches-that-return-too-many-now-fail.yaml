@@ -1,0 +1,8 @@
+---
+type: fix
+issue: 8989
+title: "Previously, `:in` and `:not-in` searches over a ValueSet with more codes than the maximum expansion size used
+  only some of its codes, so they could return wrong results. `SearchNarrowingInterceptor` could also add such searches
+  for a ValueSet over its threshold when the ValueSet had excluded codes, and failed with HTTP 500 when its threshold
+  was above the maximum expansion size. This has been fixed: these searches now fail with HTTP 501, and the
+  interceptor leaves such ValueSets to `SearchNarrowingConsentService`."

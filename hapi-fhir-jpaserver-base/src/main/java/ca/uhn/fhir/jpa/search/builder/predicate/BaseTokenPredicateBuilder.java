@@ -36,6 +36,7 @@ import ca.uhn.fhir.jpa.dao.predicate.SearchFilterParser;
 import ca.uhn.fhir.jpa.model.entity.ResourceIndexedSearchParamToken;
 import ca.uhn.fhir.jpa.search.builder.sql.SearchQueryBuilder;
 import ca.uhn.fhir.jpa.term.api.ITermReadSvc;
+import ca.uhn.fhir.jpa.term.ex.ExpansionTooCostlyException;
 import ca.uhn.fhir.jpa.util.QueryParameterUtils;
 import ca.uhn.fhir.model.api.IQueryParameterType;
 import ca.uhn.fhir.model.base.composite.BaseCodingDt;
@@ -46,6 +47,7 @@ import ca.uhn.fhir.rest.param.TokenParam;
 import ca.uhn.fhir.rest.param.TokenParamModifier;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.MethodNotAllowedException;
+import ca.uhn.fhir.rest.server.exceptions.NotImplementedOperationException;
 import ca.uhn.fhir.util.FhirVersionIndependentConcept;
 import com.google.common.collect.Sets;
 import com.healthmarketscience.sqlbuilder.Condition;
@@ -185,11 +187,7 @@ public abstract class BaseTokenPredicateBuilder extends BaseSearchParamPredicate
 			// process token modifiers (:in, :not-in, :above, :below, :of-type, :not)
 			if (modifier == TokenParamModifier.IN || modifier == TokenParamModifier.NOT_IN) {
 				if (myContext.getVersion().getVersion().isNewerThan(FhirVersionEnum.DSTU2)) {
-					ValueSetExpansionOptions valueSetExpansionOptions = new ValueSetExpansionOptions();
-					valueSetExpansionOptions.setCount(myStorageSettings.getMaximumExpansionSize());
-					IValidationSupport.ValueSetExpansionOutcome expanded = myValidationSupport.expandValueSet(
-							new ValidationSupportContext(myValidationSupport), valueSetExpansionOptions, code);
-					codes.addAll(extractValueSetCodes(expanded.getValueSet()));
+					codes.addAll(expandValueSetOrFailIfIncomplete(modifier, code));
 				} else {
 					codes.addAll(myTerminologySvc.expandValueSetIntoConceptList(null, code));
 				}
@@ -256,6 +254,37 @@ public abstract class BaseTokenPredicateBuilder extends BaseSearchParamPredicate
 			predicate = QueryParameterUtils.toAndPredicate(optionalHashIdentity, predicate);
 		}
 		return predicate;
+	}
+
+	/**
+	 * Expands the ValueSet of an {@code :in} or {@code :not-in} search, which needs every code to give right results.
+	 */
+	private List<FhirVersionIndependentConcept> expandValueSetOrFailIfIncomplete(
+			TokenParamModifier theModifier, String theValueSetUrl) {
+		int maxLimit = myStorageSettings.getMaximumExpansionSize();
+		ValueSetExpansionOptions options =
+				new ValueSetExpansionOptions().setCount(maxLimit).setFailIfMoreCodesThanCount(true);
+
+		IValidationSupport.ValueSetExpansionOutcome expanded;
+		try {
+			expanded = myValidationSupport.expandValueSet(
+					new ValidationSupportContext(myValidationSupport), options, theValueSetUrl);
+		} catch (ExpansionTooCostlyException e) {
+			String msg = String.format(
+					"Unable to perform \"%s\" search on ValueSet \"%s\"; its expansion includes more than %d codes (the server's maximum expansion size). Searching with an incomplete set would give wrong results.",
+					theModifier.getValue(), defaultIfBlank(theValueSetUrl, "<unknown>"), maxLimit);
+			throw new NotImplementedOperationException(Msg.code(3102) + msg, e);
+		}
+
+		// An outcome with no ValueSet means the expansion failed; fail the search with the expansion's error, if any
+		if (expanded == null || expanded.getValueSet() == null) {
+			String msg = "Could not service request. Expansion returned no valid results.";
+			if (expanded != null && isNotBlank(expanded.getError())) {
+				msg += " " + expanded.getError();
+			}
+			throw new InvalidRequestException(Msg.code(3101) + msg);
+		}
+		return extractValueSetCodes(expanded.getValueSet());
 	}
 
 	/**

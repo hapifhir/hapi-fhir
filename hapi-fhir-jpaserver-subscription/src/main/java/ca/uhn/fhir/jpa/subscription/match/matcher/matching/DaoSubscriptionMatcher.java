@@ -30,6 +30,7 @@ import ca.uhn.fhir.jpa.subscription.model.CanonicalSubscription;
 import ca.uhn.fhir.jpa.subscription.model.ResourceModifiedMessage;
 import ca.uhn.fhir.jpa.subscription.util.SubscriptionUtil;
 import ca.uhn.fhir.rest.api.server.IBundleProvider;
+import ca.uhn.fhir.rest.server.exceptions.NotImplementedOperationException;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.slf4j.Logger;
@@ -57,7 +58,18 @@ public class DaoSubscriptionMatcher implements ISubscriptionMatcher {
 		// of previous resources rather than the recent resource
 		criteria += "&_id=" + id.toUnqualifiedVersionless().getValue();
 
-		IBundleProvider results = performSearch(criteria, theSubscription);
+		IBundleProvider results;
+		try {
+			results = performSearch(criteria, theSubscription);
+		} catch (NotImplementedOperationException e) {
+			// Retrying can't help, and throwing would stop the remaining subscriptions from being matched
+			ourLog.error(
+					"Subscription {} was not matched against {} because the search for its criteria is not supported: {}",
+					theSubscription.getIdElementString(),
+					id.toUnqualifiedVersionless().getValue(),
+					e.getMessage());
+			return InMemoryMatchResult.unsupportedFromReason(e.getMessage());
+		}
 
 		ourLog.debug("Subscription check found {} results for query: {}", results.size(), criteria);
 

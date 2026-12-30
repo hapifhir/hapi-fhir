@@ -47,6 +47,19 @@ public class NotImplementedOperationException extends BaseServerResponseExceptio
 	 *
 	 * @param theMessage
 	 *            The message
+	 * @param theCause
+	 *            The underlying cause exception
+	 * @since 9.2.0
+	 */
+	public NotImplementedOperationException(String theMessage, Throwable theCause) {
+		super(STATUS_CODE, theMessage, theCause);
+	}
+
+	/**
+	 * Constructor
+	 *
+	 * @param theMessage
+	 *            The message
 	 * @param theOperationOutcome
 	 *            The OperationOutcome resource to return to the client
 	 */

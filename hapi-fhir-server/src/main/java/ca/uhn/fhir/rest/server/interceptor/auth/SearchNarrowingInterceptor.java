@@ -28,6 +28,7 @@ import ca.uhn.fhir.context.support.ValueSetExpansionOptions;
 import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.interceptor.api.Hook;
 import ca.uhn.fhir.interceptor.api.Pointcut;
+import ca.uhn.fhir.jpa.term.ex.ExpansionTooCostlyException;
 import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.QualifiedParamList;
 import ca.uhn.fhir.rest.api.RequestTypeEnum;
@@ -112,16 +113,12 @@ public class SearchNarrowingInterceptor {
 	}
 
 	/**
-	 * Supplies a threshold over which any ValueSet-based rules will be applied by
+	 * Sets the minimum number of codes a ValueSet must have for its rules to be enforced by
+	 * {@link SearchNarrowingConsentService} checking each returned resource, instead of by an {@code :in} or
+	 * {@code :not-in} search parameter. The default is 500.
+	 * Has no effect unless {@link #setValidationSupport(IValidationSupport)} is also called.
 	 *
-	 *
-	 * <p>
-	 * Note that this setting will have no effect if {@link #setValidationSupport(IValidationSupport)}
-	 * has not also been called in order to supply a validation support module for
-	 * testing ValueSet membership.
-	 * </p>
-	 *
-	 * @param thePostFilterLargeValueSetThreshold The threshold
+	 * @param thePostFilterLargeValueSetThreshold the code count; must be positive
 	 * @see #setValidationSupport(IValidationSupport)
 	 */
 	public void setPostFilterLargeValueSetThreshold(int thePostFilterLargeValueSetThreshold) {
@@ -132,7 +129,8 @@ public class SearchNarrowingInterceptor {
 	}
 
 	/**
-	 * Supplies a validation support module that will be used to apply the
+	 * Sets the validation support module used to expand ValueSets and count their codes against the
+	 * {@link #setPostFilterLargeValueSetThreshold(int) post-filter threshold}.
 	 *
 	 * @see #setPostFilterLargeValueSetThreshold(int)
 	 * @since 6.0.0
@@ -550,23 +548,36 @@ public class SearchNarrowingInterceptor {
 	}
 
 	/**
-	 * For a given ValueSet URL, expand the valueset and check if the number of
-	 * codes present is larger than the post filter threshold.
+	 * Returns {@literal true} if the ValueSet is too large for an {@code :in} or {@code :not-in} parameter, so its rule
+	 * is left to {@link SearchNarrowingConsentService}. That is the case if its expansion has at least as many codes as
+	 * the post filter threshold, or has more codes than the threshold before excludes are applied. The excludes of a
+	 * pre-expanded ValueSet are already applied. Always {@literal false} if no validation support is set.
 	 */
 	private boolean shouldHandleThroughConsentService(String theValueSetUrl) {
-		if (myValidationSupport != null && myPostFilterLargeValueSetThreshold != -1) {
-			ValidationSupportContext ctx = new ValidationSupportContext(myValidationSupport);
-			ValueSetExpansionOptions options = new ValueSetExpansionOptions();
-			options.setCount(myPostFilterLargeValueSetThreshold);
-			options.setIncludeHierarchy(false);
-			IValidationSupport.ValueSetExpansionOutcome outcome =
-					myValidationSupport.expandValueSet(ctx, options, theValueSetUrl);
-			if (outcome != null && outcome.getValueSet() != null) {
-				FhirTerser terser = myValidationSupport.getFhirContext().newTerser();
-				List<IBase> contains = terser.getValues(outcome.getValueSet(), "ValueSet.expansion.contains");
-				int codeCount = contains.size();
-				return codeCount >= myPostFilterLargeValueSetThreshold;
-			}
+		if (myValidationSupport == null) {
+			return false;
+		}
+		try {
+			// The second check alone would be enough, but its exception is not cached
+			return expandsToThreshold(theValueSetUrl, false) || expandsToThreshold(theValueSetUrl, true);
+		} catch (ExpansionTooCostlyException e) {
+			return true;
+		}
+	}
+
+	private boolean expandsToThreshold(String theValueSetUrl, boolean theFailIfMoreCodesThanThreshold) {
+		ValidationSupportContext ctx = new ValidationSupportContext(myValidationSupport);
+		ValueSetExpansionOptions options = new ValueSetExpansionOptions();
+		options.setCount(myPostFilterLargeValueSetThreshold);
+		options.setFailIfMoreCodesThanCount(theFailIfMoreCodesThanThreshold);
+		options.setIncludeHierarchy(false);
+		IValidationSupport.ValueSetExpansionOutcome outcome =
+				myValidationSupport.expandValueSet(ctx, options, theValueSetUrl);
+		if (outcome != null && outcome.getValueSet() != null) {
+			FhirTerser terser = myValidationSupport.getFhirContext().newTerser();
+			List<IBase> contains = terser.getValues(outcome.getValueSet(), "ValueSet.expansion.contains");
+			int codeCount = contains.size();
+			return codeCount >= myPostFilterLargeValueSetThreshold;
 		}
 		return false;
 	}
