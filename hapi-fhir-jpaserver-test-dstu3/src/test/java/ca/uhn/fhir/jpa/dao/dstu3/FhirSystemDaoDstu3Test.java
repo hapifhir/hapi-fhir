@@ -25,6 +25,7 @@ import ca.uhn.fhir.rest.server.exceptions.ResourceGoneException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceVersionConflictException;
 import ca.uhn.fhir.rest.server.exceptions.UnprocessableEntityException;
+import ca.uhn.fhir.util.BundleBuilder;
 import ca.uhn.fhir.util.ClasspathUtil;
 import ca.uhn.fhir.util.StopWatch;
 import com.google.common.base.Charsets;
@@ -230,6 +231,32 @@ public class FhirSystemDaoDstu3Test extends BaseJpaDstu3SystemTest {
 
 	private Bundle loadBundle(String theFileName) throws IOException {
 		return loadResourceFromClasspath(Bundle.class, theFileName);
+	}
+
+	@Test
+	void testTransactionWithResourceReferencingItself() {
+		Patient patient = new Patient();
+		patient.setId("self-ref");
+		patient.setActive(true);
+		patient.addLink()
+			.setType(Patient.LinkType.REPLACES)
+			.setOther(new Reference("Patient/self-ref"));
+
+		BundleBuilder bb = new BundleBuilder(myFhirContext);
+		bb.addTransactionCreateEntry(patient);
+		// Round-trip through the parser, as a transaction received over HTTP is
+		String encoded = myFhirContext.newJsonParser().encodeResourceToString(bb.getBundle());
+		Bundle request = myFhirContext.newJsonParser().parseResource(Bundle.class, encoded);
+
+		// Test
+		Bundle response = mySystemDao.transaction(mySrd, request);
+
+		// Verify
+		assertThat(response.getEntry().get(0).getResponse().getStatus()).startsWith("201");
+		IdType patientId = new IdType(response.getEntry().get(0).getResponse().getLocation()).toUnqualifiedVersionless();
+		Patient actual = myPatientDao.read(patientId, mySrd);
+		assertThat(actual.getContained()).isEmpty();
+		assertThat(actual.getLinkFirstRep().getOther().getReference()).isEqualTo(patientId.getValue());
 	}
 
 	@Test
