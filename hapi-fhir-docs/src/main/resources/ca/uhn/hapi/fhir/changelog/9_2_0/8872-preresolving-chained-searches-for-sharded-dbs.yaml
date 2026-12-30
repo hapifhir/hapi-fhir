@@ -1,6 +1,7 @@
 ---
 type: perf
 issue: 8872
+backport: 8.12.2
 title: "
     Previously PreResolveChainedSearchesInterceptor skipped pre-resolution
     for single chained search parameters.
