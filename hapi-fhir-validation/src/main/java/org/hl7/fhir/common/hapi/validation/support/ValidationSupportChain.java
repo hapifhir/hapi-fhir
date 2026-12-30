@@ -121,6 +121,11 @@ import static org.apache.commons.lang3.StringUtils.isNotBlank;
  */
 public class ValidationSupportChain implements IValidationSupport {
 	public static final ValueSetExpansionOptions EMPTY_EXPANSION_OPTIONS = new ValueSetExpansionOptions();
+
+	private static final List<FetchAllKey> SEARCHPARAMETER_AND_STRUCTUREDEFINITION_KEYS = List.of(
+			new FetchAllKey(FetchAllKey.TypeEnum.ALL_SEARCHPARAMETERS),
+			new FetchAllKey(FetchAllKey.TypeEnum.ALL_NON_BASE_STRUCTUREDEFINITIONS));
+
 	static Logger ourLog = Logs.getTerminologyTroubleshootingLog();
 	private final List<IValidationSupport> myChain = new CopyOnWriteArrayList<>();
 
@@ -364,20 +369,51 @@ public class ValidationSupportChain implements IValidationSupport {
 	}
 
 	@Override
+	public void invalidateTerminologyCachesOnly() {
+		doInvalidateCaches(false);
+	}
+
+	@Override
 	public void invalidateCaches() {
+		doInvalidateCaches(true);
+	}
+
+	private void doInvalidateCaches(boolean theIncludeStructureDefinitionsBool) {
 		ourLog.debug("Invalidating caches in {} validation support modules", myChain.size());
-		myHaveFetchedAllStructureDefinitions = false;
 		for (IValidationSupport next : myChain) {
-			next.invalidateCaches();
+			if (theIncludeStructureDefinitionsBool) {
+				next.invalidateCaches();
+			} else {
+				next.invalidateTerminologyCachesOnly();
+			}
 		}
+
 		if (myNonExpiringCache != null) {
-			myNonExpiringCache.clear();
+			if (!theIncludeStructureDefinitionsBool) {
+				// ALL contains everything, including ValueSets and CodeSystems
+				// the other 2 keys (ALL_NON_BASE_STRUCTUREDEFINITIONS and ALL_SEARCHPARAMETERS)
+				// hold SearchParameters and StructureDefinitions (profiles) so we won't toss them
+				// (on this path)
+				myNonExpiringCache.remove(new FetchAllKey(FetchAllKey.TypeEnum.ALL));
+			} else {
+				myNonExpiringCache.clear();
+			}
 		}
+
 		if (myExpiringCache != null) {
+			Map<BaseKey<?>, Object> toKeep = new HashMap<>();
+			if (!theIncludeStructureDefinitionsBool) {
+				toKeep = myExpiringCache.getAllPresent(SEARCHPARAMETER_AND_STRUCTUREDEFINITION_KEYS);
+			}
 			myExpiringCache.invalidateAll();
+			myExpiringCache.putAll(toKeep);
 		}
-		synchronized (myStructureDefinitionsByUrl) {
-			myStructureDefinitionsByUrl.clear();
+
+		if (theIncludeStructureDefinitionsBool) {
+			myHaveFetchedAllStructureDefinitions = false;
+			synchronized (myStructureDefinitionsByUrl) {
+				myStructureDefinitionsByUrl.clear();
+			}
 		}
 	}
 

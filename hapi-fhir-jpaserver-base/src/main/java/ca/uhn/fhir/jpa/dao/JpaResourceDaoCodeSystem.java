@@ -255,7 +255,7 @@ public class JpaResourceDaoCodeSystem<T extends IBaseResource> extends BaseHapiF
 		// expansion, and never on delete.
 		if (!retVal.isUnchangedInCurrentOperation()) {
 			HapiTransactionService.executeAfterCommitOrExecuteNowIfNoTransactionIsActive(
-					myValidationSupport::invalidateCaches);
+					myValidationSupport::invalidateTerminologyCachesOnly);
 		}
 		if (thePerformIndexing) {
 			if (!retVal.isUnchangedInCurrentOperation()) {
