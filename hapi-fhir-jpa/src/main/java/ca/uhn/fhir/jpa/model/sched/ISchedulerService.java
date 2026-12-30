@@ -52,16 +52,18 @@ public interface ISchedulerService {
 	 * This job will fire immediately and repeat at theIntervalMillis forever.
 	 * @param theIntervalMillis How many milliseconds between passes should this job run
 	 * @param theJobDefinition  The Job to fire
+	 * @return The trigger key used to schedule/unschedule this job
 	 */
-	void scheduleLocalJob(long theIntervalMillis, ScheduledJobDefinition theJobDefinition);
+	TriggerKey scheduleLocalJob(long theIntervalMillis, ScheduledJobDefinition theJobDefinition);
 
 	/**
 	 * Only one instance of this task will fire across the whole cluster (when running in a clustered environment).
 	 * This job will fire immediately and repeat at theIntervalMillis forever.
 	 * @param theIntervalMillis How many milliseconds between passes should this job run
 	 * @param theJobDefinition  The Job to fire
+	 * @return The trigger key used to schedule/unschedule this job
 	 */
-	void scheduleClusteredJob(long theIntervalMillis, ScheduledJobDefinition theJobDefinition);
+	TriggerKey scheduleClusteredJob(long theIntervalMillis, ScheduledJobDefinition theJobDefinition);
 
 	/**
 	 * Unschedules local job(s) by their TriggerKey
@@ -80,16 +82,18 @@ public interface ISchedulerService {
 	 * This job will *not* fire immediately, but only whenever the cron expression matches.
 	 * @param theCronExpression The Quartz cron expression (see <a href="https://www.quartz-scheduler.net/documentation/quartz-2.x/tutorial/crontriggers.html">Quartz documentation</a>) to use for scheduling
 	 * @param theJobDefinition The job to fire
+	 * @return The trigger key used to schedule/unschedule this job
 	 */
-	void scheduleLocalJob(String theCronExpression, ScheduledJobDefinition theJobDefinition);
+	TriggerKey scheduleLocalJob(String theCronExpression, ScheduledJobDefinition theJobDefinition);
 
 	/**
 	 * This task will fire across the whole cluster (in a clustered environment).
 	 * This job will *not* fire immediately, but only whenever the cron expression matches.
 	 * @param theCronExpression The Quartz cron expression (see <a href="https://www.quartz-scheduler.net/documentation/quartz-2.x/tutorial/crontriggers.html">Quartz documentation</a>) to use for scheduling.
 	 * @param theJobDefinition The job to fire
+	 * @return The trigger key used to schedule/unschedule this job
 	 */
-	void scheduleClusteredJob(String theCronExpression, ScheduledJobDefinition theJobDefinition);
+	TriggerKey scheduleClusteredJob(String theCronExpression, ScheduledJobDefinition theJobDefinition);
 
 	@VisibleForTesting
 	Set<JobKey> getLocalJobKeysForUnitTest() throws SchedulerException;

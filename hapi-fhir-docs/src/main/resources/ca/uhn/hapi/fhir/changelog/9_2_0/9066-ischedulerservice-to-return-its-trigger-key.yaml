@@ -1,0 +1,8 @@
+---
+type: change
+issue: 9066
+title: "The `scheduleLocalJob` and `scheduleClusteredJob` methods of `ISchedulerService`, and the `scheduleJob` and
+  `scheduleCronJob` methods of `IHapiScheduler`, now return the `TriggerKey` of the scheduled job, which can be passed
+  to `unscheduleLocalJobs` or `unscheduleClusteredJobs`.
+  A key is returned even when scheduling is disabled.
+  Custom implementations of these interfaces must be updated to return the correct key."

@@ -251,20 +251,20 @@ public abstract class BaseHapiScheduler implements IHapiScheduler {
 	}
 
 	@Override
-	public void scheduleCronJob(String theCronExpression, ScheduledJobDefinition theJobDefinition) {
+	public TriggerKey scheduleCronJob(String theCronExpression, ScheduledJobDefinition theJobDefinition) {
 		Validate.isTrue(isNotBlank(theCronExpression));
 
-		scheduleJob(null, theCronExpression, theJobDefinition);
+		return scheduleJob(null, theCronExpression, theJobDefinition);
 	}
 
 	@Override
-	public void scheduleJob(long theIntervalMillis, ScheduledJobDefinition theJobDefinition) {
+	public TriggerKey scheduleJob(long theIntervalMillis, ScheduledJobDefinition theJobDefinition) {
 		Validate.isTrue(theIntervalMillis >= 100);
 
-		scheduleJob(theIntervalMillis, null, theJobDefinition);
+		return scheduleJob(theIntervalMillis, null, theJobDefinition);
 	}
 
-	private void scheduleJob(
+	private TriggerKey scheduleJob(
 			Long theIntervalMillis, String theCronExpression, ScheduledJobDefinition theJobDefinition) {
 		Validate.isTrue(theIntervalMillis != null || isNotBlank(theCronExpression));
 		Objects.requireNonNull(theJobDefinition);
@@ -315,6 +315,7 @@ public abstract class BaseHapiScheduler implements IHapiScheduler {
 
 		try {
 			myScheduler.scheduleJob(jobDetail, triggers, true);
+			return triggerKey;
 		} catch (SchedulerException e) {
 			ourLog.error("Failed to schedule job", e);
 			throw new InternalErrorException(Msg.code(1638) + e);

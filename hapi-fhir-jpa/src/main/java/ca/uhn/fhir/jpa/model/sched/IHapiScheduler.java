@@ -49,7 +49,13 @@ public interface IHapiScheduler {
 	 */
 	void unpause();
 
-	void scheduleJob(long theIntervalMillis, ScheduledJobDefinition theJobDefinition);
+	/**
+	 *
+	 * @param theIntervalMillis the time interval at which the job should run (in ms)
+	 * @param theJobDefinition the job definition to run
+	 * @return the trigger key used to schedule/unschedule the job
+	 */
+	TriggerKey scheduleJob(long theIntervalMillis, ScheduledJobDefinition theJobDefinition);
 
 	/**
 	 * Unschedules job(s) by their trigger keys (usually group + id, but this is provided
@@ -63,8 +69,9 @@ public interface IHapiScheduler {
 	 * cron expression.
 	 * @param theCronExpression The Quartz cron expression
 	 * @param theJobDefinition the JobDefinition to run
+	 * @return the trigger key used to schedule/unschedule this job
 	 */
-	void scheduleCronJob(String theCronExpression, ScheduledJobDefinition theJobDefinition);
+	TriggerKey scheduleCronJob(String theCronExpression, ScheduledJobDefinition theJobDefinition);
 
 	Set<JobKey> getJobKeysForUnitTest() throws SchedulerException;
 
