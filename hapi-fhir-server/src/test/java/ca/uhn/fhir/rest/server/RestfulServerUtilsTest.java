@@ -328,7 +328,10 @@ public class RestfulServerUtilsTest {
 			Arguments.of("http://localhost:8000","","","http://localhost:8000"),
 			Arguments.of("", "","",""),
 			Arguments.of("http://localhost:8000","Patient","","http://localhost:8000/Patient"),
-			Arguments.of("http://localhost:8000/Patient","","","http://localhost:8000/Patient")
+			Arguments.of("http://localhost:8000/Patient","","","http://localhost:8000/Patient"),
+			Arguments.of("http://localhost:8000","Patient","DEFAULT","http://localhost:8000/Patient"),
+			Arguments.of("http://localhost:8000","Patient/123","P","http://localhost:8000/Patient/123"),
+			Arguments.of("http://localhost:8000","Patient/DEFAULT","DEFAULT","http://localhost:8000/Patient/DEFAULT")
 		);
 	}
 }
