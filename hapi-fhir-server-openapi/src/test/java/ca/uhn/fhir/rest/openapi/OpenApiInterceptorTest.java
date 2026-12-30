@@ -121,6 +121,18 @@ public class OpenApiInterceptorTest {
 			String resp = fetchSwaggerUi(url);
 		}
 
+		@Test
+		void testConditionalUpdateNotSupported() throws IOException {
+			myServer.getRestfulServer().registerInterceptor(new OpenApiInterceptor());
+			myServer.registerInterceptor(new CapabilityStatementEnhancingInterceptor(cs -> findPatientResource(cs).setConditionalUpdate(false)));
+
+			String resp = myServer.fhirRequest("/api-docs").get().getBody();
+			OpenAPI parsed = Yaml.mapper().readValue(resp, OpenAPI.class);
+
+			assertThat(parsed.getPaths().get("/Patient").getPut()).isNull();
+			assertThat(parsed.getPaths().get("/Patient/{id}").getPut()).isNotNull();
+		}
+
 
 	}
 
@@ -236,6 +248,19 @@ public class OpenApiInterceptorTest {
 			assertNotNull(searchObservationMediaType);
 			assertThat(searchObservationMediaType.getExample()).isInstanceOf(String.class);
 			assertThat((String) searchObservationMediaType.getExample()).contains("\"resourceType\": \"Bundle\"");
+		}
+
+		@Test
+		void testConditionalUpdate() throws IOException {
+			myServer.getRestfulServer().registerInterceptor(new OpenApiInterceptor());
+
+			String resp = myServer.fhirRequest("/api-docs").get().getBody();
+			OpenAPI parsed = Yaml.mapper().readValue(resp, OpenAPI.class);
+
+			PathItem patientPath = parsed.getPaths().get("/Patient");
+			assertThat(patientPath.getPut()).isNotNull();
+			assertThat(patientPath.getPut().getSummary()).startsWith("conditional-update-type:");
+			assertThat(patientPath.getPut().getRequestBody()).isNotNull();
 		}
 
 		@Test
