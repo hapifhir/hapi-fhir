@@ -17,8 +17,17 @@ jobs:
         with:
           java-version: '21'
           distribution: 'temurin'
+      # Restore only: the shared cache is saved by the Maven Cache workflow. Without it, every run downloads the imported
+      # BOMs from Maven Central, which can fail with HTTP 429.
+      - name: Restore Maven Cache
+        uses: ./.github/actions/caching-handler
+        with:
+          key: maven-${{ hashFiles('**/pom.xml') }}
+          restore-keys: maven-
       - name: spotless:check
-        run: mvn spotless:check
+        env:
+          MAVEN_CACHE_FOLDER: $HOME/.m2/repository
+        run: mvn spotless:check -Dmaven.repo.local="$MAVEN_CACHE_FOLDER"
       - uses: mshick/add-pr-comment@v2
         if: always()
         with:
