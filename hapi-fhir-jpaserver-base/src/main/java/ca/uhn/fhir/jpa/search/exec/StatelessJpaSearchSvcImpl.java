@@ -225,6 +225,13 @@ public class StatelessJpaSearchSvcImpl implements IStatelessJpaSearchSvc {
 						pids = pids.subList(originalOffset, Math.min(pids.size(), originalOffset + originalCount));
 						loadedResources = loadedResources.subList(
 								originalOffset, Math.min(loadedResources.size(), originalOffset + originalCount));
+
+						// Restore the requested page; paging links and total are built from theParams
+						theParams.setOffset(originalOffset);
+						theParams.setCount(originalCount);
+						if (receivedResourceCount.get() >= 0) {
+							receivedResourceCount.set(Math.max(0, receivedResourceCount.get() - originalOffset));
+						}
 					}
 
 					if (theParams.getCount() != null) {
