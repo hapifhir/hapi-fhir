@@ -165,8 +165,10 @@ public class SubscriptionMatcherInterceptor {
 			IBaseResource theNewResource,
 			BaseResourceMessage.OperationTypeEnum theOperationType,
 			RequestDetails theRequest) {
-		// Subscriptions only receive messages whose partition ID includes their own partition, so this must be
-		// the partition the resource is stored in. For existing resources this is the partition they were loaded from.
+		// The message's partition ID is used to reload the resource and to decide which subscriptions receive it.
+		// So it must be the partition the resource is stored in, not the partitions the request reads.
+		// For a created resource, determineCreatePartitionForRequest returns the partition the DAO wrote it to. For an
+		// updated, patched or deleted one, it returns the partition the resource was loaded from.
 		RequestPartitionId requestPartitionId = myRequestPartitionHelperSvc.determineCreatePartitionForRequest(
 				theRequest, theNewResource, myFhirContext.getResourceType(theNewResource));
 		return new ResourceModifiedMessage(
