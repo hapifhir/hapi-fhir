@@ -6,3 +6,12 @@
 1965-08-09, ne gt ge,   1918-11-11
 1965-08-09, eq le ge,   1965-08-09
 1965-08-09, ne lt le,   2020-12-08
+# ge and le with a year or month value also match a target that the period contains (#8856)
+2020-06-15, eq ge le, 2020
+2020-11, eq ge le, 2020
+2020-11-15, eq ge le, 2020-11
+2020-06-15T12:00:00Z, eq ge le, 2020
+2020-12-31, eq ge le, 2020
+2020-01-01, eq ge le, 2020
+2019-12-31, ne lt le, 2020-01
+2021-01-01, ne gt ge, 2020-12

@@ -1,0 +1,6 @@
+---
+type: fix
+issue: 8856
+title: "Previously, a date search with the `ge` or `le` prefix and a value of year or month precision, such as
+  `date=ge2026-11`, did not match a target that lies inside that year or month, such as `2026-11-15`. As the FHIR
+  search specification requires, such a target now matches, with and without full-text indexing."

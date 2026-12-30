@@ -497,30 +497,46 @@ public class ExtendedHSearchClauseBuilder {
 		lowerBoundAsOrdinal = upperBoundAsOrdinal = DateUtils.convertDateToDayInteger(theDateParam.getValue());
 		TemporalPrecisionEnum precision = theDateParam.getPrecision();
 		// complete the date from 'YYYY' and 'YYYY-MM' temporal types
-		if (precision == TemporalPrecisionEnum.YEAR || precision == TemporalPrecisionEnum.MONTH) {
+		boolean partialPrecision = precision == TemporalPrecisionEnum.YEAR || precision == TemporalPrecisionEnum.MONTH;
+		if (partialPrecision) {
 			Pair<String, String> completedDate = DateUtils.getCompletedDate(theDateParam.getValueAsString());
 			lowerBoundAsOrdinal = Integer.parseInt(completedDate.getLeft().replace("-", ""));
 			upperBoundAsOrdinal = Integer.parseInt(completedDate.getRight().replace("-", ""));
 		}
 
 		if (Objects.isNull(prefix) || prefix == ParamPrefixEnum.EQUAL) {
-			// For equality prefix we would like the date to fall between the lower and upper bound
-			List<? extends PredicateFinalStep> predicateSteps = Arrays.asList(
-					theSpContext.range().field(lowerOrdinalField).atLeast(lowerBoundAsOrdinal),
-					theSpContext.range().field(upperOrdinalField).atMost(upperBoundAsOrdinal));
-			BooleanPredicateClausesStep<?, ?> booleanStep = theSpContext.bool();
-			predicateSteps.forEach(booleanStep::must);
-			return booleanStep;
+			return containedInOrdinalRange(
+					theSpContext, lowerOrdinalField, upperOrdinalField, lowerBoundAsOrdinal, upperBoundAsOrdinal);
 		} else if (ParamPrefixEnum.GREATERTHAN == prefix || ParamPrefixEnum.STARTS_AFTER == prefix) {
 			// TODO JB: more fine tuning needed for STARTS_AFTER
 			return theSpContext.range().field(upperOrdinalField).greaterThan(upperBoundAsOrdinal);
 		} else if (ParamPrefixEnum.GREATERTHAN_OR_EQUALS == prefix) {
-			return theSpContext.range().field(upperOrdinalField).atLeast(upperBoundAsOrdinal);
+			PredicateFinalStep after =
+					theSpContext.range().field(upperOrdinalField).atLeast(upperBoundAsOrdinal);
+			return partialPrecision
+					? orContainedInOrdinalRange(
+							theSpContext,
+							after,
+							lowerOrdinalField,
+							upperOrdinalField,
+							lowerBoundAsOrdinal,
+							upperBoundAsOrdinal)
+					: after;
 		} else if (ParamPrefixEnum.LESSTHAN == prefix || ParamPrefixEnum.ENDS_BEFORE == prefix) {
 			// TODO JB: more fine tuning needed for END_BEFORE
 			return theSpContext.range().field(lowerOrdinalField).lessThan(lowerBoundAsOrdinal);
 		} else if (ParamPrefixEnum.LESSTHAN_OR_EQUALS == prefix) {
-			return theSpContext.range().field(lowerOrdinalField).atMost(lowerBoundAsOrdinal);
+			PredicateFinalStep before =
+					theSpContext.range().field(lowerOrdinalField).atMost(lowerBoundAsOrdinal);
+			return partialPrecision
+					? orContainedInOrdinalRange(
+							theSpContext,
+							before,
+							lowerOrdinalField,
+							upperOrdinalField,
+							lowerBoundAsOrdinal,
+							upperBoundAsOrdinal)
+					: before;
 		} else if (ParamPrefixEnum.NOT_EQUAL == prefix) {
 			List<? extends PredicateFinalStep> predicateSteps = Arrays.asList(
 					theSpContext.range().field(upperOrdinalField).lessThan(lowerBoundAsOrdinal),
@@ -532,6 +548,33 @@ public class ExtendedHSearchClauseBuilder {
 		}
 		throw new IllegalArgumentException(
 				Msg.code(2255) + "Date search param does not support prefix of type: " + prefix);
+	}
+
+	/** The target lies within the bounds, which is what an equality prefix matches. */
+	private PredicateFinalStep containedInOrdinalRange(
+			PathContext theSpContext, String theLowerField, String theUpperField, int theLower, int theUpper) {
+		BooleanPredicateClausesStep<?, ?> booleanStep = theSpContext.bool();
+		booleanStep.must(theSpContext.range().field(theLowerField).atLeast(theLower));
+		booleanStep.must(theSpContext.range().field(theUpperField).atMost(theUpper));
+		return booleanStep;
+	}
+
+	/**
+	 * ge and le with a year or month value also match a target that the value's period fully contains
+	 * (https://hl7.org/fhir/R4/search.html#prefix).
+	 */
+	private PredicateFinalStep orContainedInOrdinalRange(
+			PathContext theSpContext,
+			PredicateFinalStep theClause,
+			String theLowerField,
+			String theUpperField,
+			int theLower,
+			int theUpper) {
+		BooleanPredicateClausesStep<?, ?> booleanStep = theSpContext.bool();
+		booleanStep.should(theClause);
+		booleanStep.should(containedInOrdinalRange(theSpContext, theLowerField, theUpperField, theLower, theUpper));
+		booleanStep.minimumShouldMatchNumber(1);
+		return booleanStep;
 	}
 
 	private PredicateFinalStep generateDateInstantSearchTerms(DateParam theDateParam, PathContext theSpContext) {
