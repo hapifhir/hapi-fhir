@@ -1164,14 +1164,16 @@ public class ResourceLinkPredicateBuilder extends BaseJoiningPredicateBuilder im
 						.map(path -> BinaryCondition.equalTo(getColumnSourcePath(), generatePlaceholder(path)))
 						.toArray(BinaryCondition[]::new)));
 
-		subquery.addCondition(subQueryCondition);
+		// The partition predicate is on this table, so it must go inside the subquery that selects from it
+		subquery.addCondition(
+				combineWithRequestPartitionIdPredicate(theParams.getRequestPartitionId(), subQueryCondition));
 
 		Condition unaryCondition = UnaryCondition.exists(subquery);
 		if (theParams.isMissing()) {
 			unaryCondition = new NotCondition(unaryCondition);
 		}
 
-		return combineWithRequestPartitionIdPredicate(theParams.getRequestPartitionId(), unaryCondition);
+		return unaryCondition;
 	}
 
 	@VisibleForTesting
