@@ -21,6 +21,7 @@ package ca.uhn.fhir.jpa.config;
 
 import ca.uhn.fhir.batch2.api.IJobCoordinator;
 import ca.uhn.fhir.batch2.api.IJobPersistence;
+import ca.uhn.fhir.batch2.api.IJobStepExecutionServices;
 import ca.uhn.fhir.batch2.jobs.export.BulkDataExportProvider;
 import ca.uhn.fhir.batch2.jobs.expunge.DeleteExpungeJobSubmitterImpl;
 import ca.uhn.fhir.batch2.util.Batch2TaskHelper;
@@ -672,9 +673,16 @@ public class JpaConfig {
 			PlatformTransactionManager theTxManager,
 			JpaStorageSettings theStorageSettings,
 			BulkExportHelperService theBulkExportHelperSvc,
-			IJobPersistence theJpaJobPersistence) {
+			IJobPersistence theJpaJobPersistence,
+			IJobStepExecutionServices theJobStepExecutionServices) {
 		return new BulkDataExportJobSchedulingHelperImpl(
-				theDaoRegistry, theTxManager, theStorageSettings, theBulkExportHelperSvc, theJpaJobPersistence, null);
+				theDaoRegistry,
+				theTxManager,
+				theStorageSettings,
+				theBulkExportHelperSvc,
+				theJpaJobPersistence,
+				null,
+				theJobStepExecutionServices);
 	}
 
 	@Bean

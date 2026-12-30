@@ -7,6 +7,7 @@ import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.api.model.BulkExportJobResults;
+import ca.uhn.fhir.jpa.bulk.export.api.IBulkDataExportJobSchedulingHelper;
 import ca.uhn.fhir.jpa.dao.r4.FhirResourceDaoR4ConcurrentWriteTest;
 import ca.uhn.fhir.jpa.entity.PartitionEntity;
 import ca.uhn.fhir.jpa.interceptor.TransactionConcurrencySemaphoreInterceptor;
@@ -31,6 +32,7 @@ import ca.uhn.fhir.rest.server.exceptions.BaseServerResponseException;
 import ca.uhn.fhir.rest.server.exceptions.InternalErrorException;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.MethodNotAllowedException;
+import ca.uhn.fhir.rest.server.exceptions.ResourceGoneException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
 import ca.uhn.fhir.rest.server.interceptor.auth.SearchNarrowingInterceptor;
 import ca.uhn.fhir.rest.server.provider.ProviderConstants;
@@ -41,6 +43,7 @@ import ca.uhn.fhir.util.JsonUtil;
 import jakarta.annotation.Nonnull;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.instance.model.api.IIdType;
+import org.hl7.fhir.r4.model.Binary;
 import org.hl7.fhir.r4.model.Bundle;
 import org.hl7.fhir.r4.model.CanonicalType;
 import org.hl7.fhir.r4.model.CapabilityStatement;
@@ -1285,6 +1288,8 @@ public class MultitenantServerR4Test extends BaseMultitenantResourceProviderR4Te
 
 		@Autowired
 		private BulkDataExportProvider myProvider;
+		@Autowired
+		private IBulkDataExportJobSchedulingHelper myBulkDataExportJobSchedulingHelper;
 
 		@ParameterizedTest
 		@ValueSource(strings = {
@@ -1329,6 +1334,45 @@ public class MultitenantServerR4Test extends BaseMultitenantResourceProviderR4Te
 			assertThat(fetchedResults.getResourceIdPartsForType("Patient")).containsExactlyInAnyOrder("A");
 			assertThat(fetchedResults.getResourceIdPartsForType("Observation")).containsExactlyInAnyOrder("AO");
 
+		}
+
+		@ParameterizedTest
+		@ValueSource(strings = {"DEFAULT", "TENANT-A"})
+		void purgeExpiredFiles_exportInPartition_deletesBinariesAndJob(String theTenantId) {
+			// setup
+			createPatient(withTenant(theTenantId), withId("A"));
+			myTenantClientInterceptor.setTenantId(theTenantId);
+
+			Parameters parameters = new Parameters();
+			parameters.addParameter(JpaConstants.PARAM_EXPORT_OUTPUT_FORMAT, new StringType(CT_FHIR_NDJSON));
+			parameters.addParameter(JpaConstants.PARAM_EXPORT_TYPE, new StringType("Patient"));
+			MethodOutcome outcome = myClient
+				.operation()
+				.onServer()
+				.named(OPERATION_EXPORT)
+				.withParameters(parameters)
+				.withAdditionalHeader(HEADER_PREFER, HEADER_PREFER_RESPOND_ASYNC)
+				.returnMethodOutcome()
+				.execute();
+			String jobInstanceId = Batch2JobHelper.getJobIdFromPollingLocation(outcome);
+			JobInstance jobInstance = myBatch2JobHelper.awaitJobCompletion(jobInstanceId, 60);
+			BulkExportJobResults results = JsonUtil.deserialize(jobInstance.getReport(), BulkExportJobResults.class);
+			String binaryId = new IdType(results.getResourceTypeToBinaryIds().get("Patient").get(0)).getIdPart();
+			assertThat(myClient.read().resource(Binary.class).withId(binaryId).execute().getContent()).isNotEmpty();
+
+			// execute
+			// A negative retention period puts the cutoff in the future, so the job that just ended has expired
+			myStorageSettings.setBulkExportFileRetentionPeriodHours(-1);
+			try {
+				myBulkDataExportJobSchedulingHelper.purgeExpiredFiles();
+			} finally {
+				myStorageSettings.setBulkExportFileRetentionPeriodHours(new JpaStorageSettings().getBulkExportFileRetentionPeriodHours());
+			}
+
+			// verify
+			assertThat(myJobPersistence.fetchInstance(jobInstanceId)).isEmpty();
+			assertThatThrownBy(() -> myClient.read().resource(Binary.class).withId(binaryId).execute())
+				.isInstanceOf(ResourceGoneException.class);
 		}
 
 		@BeforeEach
