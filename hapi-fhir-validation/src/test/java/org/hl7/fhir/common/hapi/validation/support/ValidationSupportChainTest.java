@@ -271,6 +271,322 @@ public class ValidationSupportChainTest extends BaseTest {
 	}
 
 
+	/**
+	 * A structure definition that has been modified is fetched again on the next request.
+	 */
+	@Test
+	void evictFromCache_cachedStructureDefinition_nextFetchReloadsIt() {
+		//set up
+		prepareMock(myValidationSupport0);
+		StructureDefinition original = new StructureDefinition().setUrl(STRUCTURE_DEFINITION_URL_0);
+		StructureDefinition replacement = new StructureDefinition().setUrl(STRUCTURE_DEFINITION_URL_0);
+		when(myValidationSupport0.fetchStructureDefinition(eq(STRUCTURE_DEFINITION_URL_0), isNull()))
+			.thenReturn(original, replacement);
+		ValidationSupportChain chain = new ValidationSupportChain(newCacheConfiguration(true), myValidationSupport0);
+		assertThat(chain.fetchStructureDefinition(STRUCTURE_DEFINITION_URL_0)).isSameAs(original);
+
+		//execute
+		chain.evictFromCache(replacement);
+
+		//validate
+		assertThat(chain.fetchStructureDefinition(STRUCTURE_DEFINITION_URL_0)).isSameAs(replacement);
+		verify(myValidationSupport0, times(2)).fetchStructureDefinition(eq(STRUCTURE_DEFINITION_URL_0), isNull());
+	}
+
+	/**
+	 * A structure definition that was cached as not found is found on the next request once it is created.
+	 */
+	@Test
+	void evictFromCache_structureDefinitionPreviouslyNotFound_nextFetchFindsIt() {
+		//set up
+		prepareMock(myValidationSupport0);
+		StructureDefinition created = new StructureDefinition().setUrl(STRUCTURE_DEFINITION_URL_0);
+		when(myValidationSupport0.fetchStructureDefinition(eq(STRUCTURE_DEFINITION_URL_0), isNull()))
+			.thenReturn(null, created);
+		ValidationSupportChain chain = new ValidationSupportChain(newCacheConfiguration(true), myValidationSupport0);
+		assertThat(chain.fetchStructureDefinition(STRUCTURE_DEFINITION_URL_0)).isNull();
+
+		//execute
+		chain.evictFromCache(created);
+
+		//validate
+		assertThat(chain.fetchStructureDefinition(STRUCTURE_DEFINITION_URL_0)).isSameAs(created);
+	}
+
+	/**
+	 * Evicting one version of a structure definition evicts only the entries that could hold it: its own
+	 * version and the versionless URL. Other cached versions keep their instances, because callers can rely on
+	 * getting the same instance back.
+	 */
+	@Test
+	void evictFromCache_versionedStructureDefinition_evictsOnlyItsVersionAndTheVersionlessUrl() {
+		//set up
+		prepareMock(myValidationSupport0);
+		StructureDefinition version1 = new StructureDefinition().setUrl(STRUCTURE_DEFINITION_URL_0).setVersion("1");
+		StructureDefinition version2 = new StructureDefinition().setUrl(STRUCTURE_DEFINITION_URL_0).setVersion("2");
+		StructureDefinition version2Replacement =
+			new StructureDefinition().setUrl(STRUCTURE_DEFINITION_URL_0).setVersion("2");
+		when(myValidationSupport0.fetchStructureDefinition(eq(STRUCTURE_DEFINITION_URL_0), isNull()))
+			.thenReturn(version2, version2Replacement);
+		when(myValidationSupport0.fetchStructureDefinition(eq(STRUCTURE_DEFINITION_URL_0), eq("1")))
+			.thenReturn(version1);
+		when(myValidationSupport0.fetchStructureDefinition(eq(STRUCTURE_DEFINITION_URL_0), eq("2")))
+			.thenReturn(version2, version2Replacement);
+		ValidationSupportChain chain = new ValidationSupportChain(newCacheConfiguration(true), myValidationSupport0);
+		assertThat(chain.fetchStructureDefinition(STRUCTURE_DEFINITION_URL_0)).isSameAs(version2);
+		assertThat(chain.fetchStructureDefinition(STRUCTURE_DEFINITION_URL_0, "1")).isSameAs(version1);
+		assertThat(chain.fetchStructureDefinition(STRUCTURE_DEFINITION_URL_0, "2")).isSameAs(version2);
+
+		//execute
+		chain.evictFromCache(version2Replacement);
+
+		//validate
+		assertThat(chain.fetchStructureDefinition(STRUCTURE_DEFINITION_URL_0)).isSameAs(version2Replacement);
+		assertThat(chain.fetchStructureDefinition(STRUCTURE_DEFINITION_URL_0, "2")).isSameAs(version2Replacement);
+		assertThat(chain.fetchStructureDefinition(STRUCTURE_DEFINITION_URL_0, "1")).isSameAs(version1);
+		verify(myValidationSupport0, times(2)).fetchStructureDefinition(eq(STRUCTURE_DEFINITION_URL_0), isNull());
+		verify(myValidationSupport0, times(2)).fetchStructureDefinition(eq(STRUCTURE_DEFINITION_URL_0), eq("2"));
+		verify(myValidationSupport0, times(1)).fetchStructureDefinition(eq(STRUCTURE_DEFINITION_URL_0), eq("1"));
+	}
+
+	/**
+	 * Evicting one structure definition leaves structure definitions with other URLs in the cache.
+	 */
+	@Test
+	void evictFromCache_structureDefinition_keepsStructureDefinitionsWithOtherUrlsCached() {
+		//set up
+		prepareMock(myValidationSupport0);
+		String otherUrl = "http://structure-definition-url-1";
+		StructureDefinition evicted = new StructureDefinition().setUrl(STRUCTURE_DEFINITION_URL_0);
+		StructureDefinition other = new StructureDefinition().setUrl(otherUrl);
+		when(myValidationSupport0.fetchStructureDefinition(eq(STRUCTURE_DEFINITION_URL_0), isNull()))
+			.thenReturn(evicted);
+		when(myValidationSupport0.fetchStructureDefinition(eq(otherUrl), isNull())).thenReturn(other);
+		ValidationSupportChain chain = new ValidationSupportChain(newCacheConfiguration(true), myValidationSupport0);
+		chain.fetchStructureDefinition(STRUCTURE_DEFINITION_URL_0);
+		chain.fetchStructureDefinition(otherUrl);
+
+		//execute
+		chain.evictFromCache(evicted);
+
+		//validate
+		assertThat(chain.fetchStructureDefinition(otherUrl)).isSameAs(other);
+		verify(myValidationSupport0, times(1)).fetchStructureDefinition(eq(otherUrl), isNull());
+	}
+
+	/**
+	 * Once every structure definition has been listed, the list comes from the non-expiring cache, so an
+	 * evicted structure definition must be replaced in that list too.
+	 */
+	@Test
+	void evictFromCache_structureDefinition_fetchAllStructureDefinitionsListsTheReplacement() {
+		//set up
+		prepareMock(myValidationSupport0);
+		StructureDefinition original = new StructureDefinition().setUrl(STRUCTURE_DEFINITION_URL_0);
+		StructureDefinition replacement = new StructureDefinition().setUrl(STRUCTURE_DEFINITION_URL_0);
+		StructureDefinition other = new StructureDefinition().setUrl("http://structure-definition-url-1");
+		when(myValidationSupport0.fetchAllStructureDefinitions())
+			.thenReturn(List.of(original, other), List.of(replacement, other));
+		when(myValidationSupport0.fetchStructureDefinition(eq(STRUCTURE_DEFINITION_URL_0), isNull()))
+			.thenReturn(replacement);
+		ValidationSupportChain chain = new ValidationSupportChain(newCacheConfiguration(true), myValidationSupport0);
+		assertThat(chain.fetchAllStructureDefinitions()).containsExactlyInAnyOrder(original, other);
+
+		//execute
+		chain.evictFromCache(replacement);
+
+		//validate
+		assertThat(chain.fetchAllStructureDefinitions()).containsExactlyInAnyOrder(replacement, other);
+	}
+
+	/**
+	 * The list of non-base structure definitions is cached, so once a structure definition in it has been
+	 * modified the list is reloaded. The cached list may still be served while it reloads in the background.
+	 */
+	@Test
+	void evictFromCache_structureDefinition_fetchAllNonBaseStructureDefinitionsListsTheReplacement() {
+		//set up
+		prepareMock(myValidationSupport0);
+		StructureDefinition original = new StructureDefinition().setUrl(STRUCTURE_DEFINITION_URL_0);
+		StructureDefinition replacement = new StructureDefinition().setUrl(STRUCTURE_DEFINITION_URL_0);
+		StructureDefinition other = new StructureDefinition().setUrl("http://structure-definition-url-1");
+		when(myValidationSupport0.fetchAllNonBaseStructureDefinitions())
+			.thenReturn(List.of(original, other), List.of(replacement, other));
+		ValidationSupportChain chain = new ValidationSupportChain(newCacheConfiguration(true), myValidationSupport0);
+		assertThat(chain.<IBaseResource>fetchAllNonBaseStructureDefinitions()).containsExactlyInAnyOrder(original, other);
+
+		//execute
+		chain.evictFromCache(replacement);
+
+		//validate
+		await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+			assertThat(chain.<IBaseResource>fetchAllNonBaseStructureDefinitions()).containsExactlyInAnyOrder(replacement, other));
+	}
+
+	/**
+	 * The list of all conformance resources is cached, so once a resource in it has been modified the list is
+	 * reloaded. The cached list may still be served while it reloads in the background.
+	 */
+	@Test
+	void evictFromCache_structureDefinition_fetchAllConformanceResourcesListsTheReplacement() {
+		//set up
+		prepareMock(myValidationSupport0);
+		StructureDefinition original = new StructureDefinition().setUrl(STRUCTURE_DEFINITION_URL_0);
+		StructureDefinition replacement = new StructureDefinition().setUrl(STRUCTURE_DEFINITION_URL_0);
+		ValueSet other = new ValueSet().setUrl(VALUE_SET_URL_0);
+		when(myValidationSupport0.fetchAllConformanceResources())
+			.thenReturn(List.of(original, other), List.of(replacement, other));
+		ValidationSupportChain chain = new ValidationSupportChain(newCacheConfiguration(true), myValidationSupport0);
+		assertThat(chain.fetchAllConformanceResources()).containsExactlyInAnyOrder(original, other);
+
+		//execute
+		chain.evictFromCache(replacement);
+
+		//validate
+		await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+			assertThat(chain.fetchAllConformanceResources()).containsExactlyInAnyOrder(replacement, other));
+	}
+
+	/**
+	 * The list of search parameters is cached, so once a search parameter in it has been modified the list is
+	 * reloaded. The cached list may still be served while it reloads in the background.
+	 */
+	@Test
+	void evictFromCache_searchParameter_fetchAllSearchParametersListsTheReplacement() {
+		//set up
+		prepareMock(myValidationSupport0);
+		String url = "http://search-parameter-url-0";
+		SearchParameter original = new SearchParameter().setUrl(url);
+		SearchParameter replacement = new SearchParameter().setUrl(url);
+		SearchParameter other = new SearchParameter().setUrl("http://search-parameter-url-1");
+		when(myValidationSupport0.fetchAllSearchParameters())
+			.thenReturn(List.of(original, other), List.of(replacement, other));
+		ValidationSupportChain chain = new ValidationSupportChain(newCacheConfiguration(true), myValidationSupport0);
+		assertThat(chain.<IBaseResource>fetchAllSearchParameters()).containsExactlyInAnyOrder(original, other);
+
+		//execute
+		chain.evictFromCache(replacement);
+
+		//validate
+		await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+			assertThat(chain.<IBaseResource>fetchAllSearchParameters()).containsExactlyInAnyOrder(replacement, other));
+	}
+
+	/**
+	 * A versionless value set that has been modified is fetched again on the next request, whether it is asked
+	 * for as a value set or as a resource. Cached versions of the same URL keep their instances.
+	 */
+	@Test
+	void evictFromCache_versionlessValueSet_reloadsItAndKeepsOtherVersionsCached() {
+		//set up
+		prepareMock(myValidationSupport0);
+		ValueSet original = new ValueSet().setUrl(VALUE_SET_URL_0);
+		ValueSet replacement = new ValueSet().setUrl(VALUE_SET_URL_0);
+		ValueSet versioned = new ValueSet().setUrl(VALUE_SET_URL_0).setVersion(VALUE_SET_VERSION_0);
+		when(myValidationSupport0.fetchValueSet(eq(VALUE_SET_URL_0), isNull())).thenReturn(original, replacement);
+		when(myValidationSupport0.fetchValueSet(eq(VALUE_SET_URL_0), eq(VALUE_SET_VERSION_0))).thenReturn(versioned);
+		ValidationSupportChain chain = new ValidationSupportChain(newCacheConfiguration(true), myValidationSupport0);
+		assertThat(chain.fetchValueSet(VALUE_SET_URL_0)).isSameAs(original);
+		assertThat(chain.fetchValueSet(VALUE_SET_URL_0, VALUE_SET_VERSION_0)).isSameAs(versioned);
+
+		//execute
+		chain.evictFromCache(replacement);
+
+		//validate
+		assertThat(chain.fetchResource(ValueSet.class, VALUE_SET_URL_0)).isSameAs(replacement);
+		assertThat(chain.fetchValueSet(VALUE_SET_URL_0, VALUE_SET_VERSION_0)).isSameAs(versioned);
+		verify(myValidationSupport0, times(2)).fetchValueSet(eq(VALUE_SET_URL_0), isNull());
+		verify(myValidationSupport0, times(1)).fetchValueSet(eq(VALUE_SET_URL_0), eq(VALUE_SET_VERSION_0));
+	}
+
+	/**
+	 * A code system that has been modified is fetched again on the next request.
+	 */
+	@Test
+	void evictFromCache_cachedCodeSystem_nextFetchReloadsIt() {
+		//set up
+		prepareMock(myValidationSupport0);
+		CodeSystem original = new CodeSystem().setUrl(CODE_SYSTEM_URL_0);
+		CodeSystem replacement = new CodeSystem().setUrl(CODE_SYSTEM_URL_0);
+		when(myValidationSupport0.fetchCodeSystem(eq(CODE_SYSTEM_URL_0), isNull())).thenReturn(original, replacement);
+		ValidationSupportChain chain = new ValidationSupportChain(newCacheConfiguration(true), myValidationSupport0);
+		assertThat(chain.fetchCodeSystem(CODE_SYSTEM_URL_0)).isSameAs(original);
+
+		//execute
+		chain.evictFromCache(replacement);
+
+		//validate
+		assertThat(chain.fetchCodeSystem(CODE_SYSTEM_URL_0)).isSameAs(replacement);
+		verify(myValidationSupport0, times(2)).fetchCodeSystem(eq(CODE_SYSTEM_URL_0), isNull());
+	}
+
+	/**
+	 * A resource of a type without a dedicated fetch method is fetched again on the next request once it has
+	 * been modified.
+	 */
+	@Test
+	void evictFromCache_cachedResourceOfOtherType_nextFetchReloadsIt() {
+		//set up
+		prepareMock(myValidationSupport0);
+		String url = "http://search-parameter-url-0";
+		SearchParameter original = new SearchParameter().setUrl(url);
+		SearchParameter replacement = new SearchParameter().setUrl(url);
+		when(myValidationSupport0.fetchResource(eq(SearchParameter.class), eq(url), isNull()))
+			.thenReturn(original, replacement);
+		ValidationSupportChain chain = new ValidationSupportChain(newCacheConfiguration(true), myValidationSupport0);
+		assertThat(chain.fetchResource(SearchParameter.class, url)).isSameAs(original);
+
+		//execute
+		chain.evictFromCache(replacement);
+
+		//validate
+		assertThat(chain.fetchResource(SearchParameter.class, url)).isSameAs(replacement);
+		verify(myValidationSupport0, times(2)).fetchResource(eq(SearchParameter.class), eq(url), isNull());
+	}
+
+	/**
+	 * A resource without a URL cannot be in a cache keyed by URL, so evicting it leaves the cache untouched.
+	 */
+	@Test
+	void evictFromCache_resourceWithoutUrl_keepsCachedResources() {
+		//set up
+		prepareMock(myValidationSupport0);
+		StructureDefinition structureDefinition = new StructureDefinition().setUrl(STRUCTURE_DEFINITION_URL_0);
+		when(myValidationSupport0.fetchStructureDefinition(eq(STRUCTURE_DEFINITION_URL_0), isNull()))
+			.thenReturn(structureDefinition);
+		ValidationSupportChain chain = new ValidationSupportChain(newCacheConfiguration(true), myValidationSupport0);
+		chain.fetchStructureDefinition(STRUCTURE_DEFINITION_URL_0);
+
+		//execute
+		chain.evictFromCache(new StructureDefinition());
+
+		//validate
+		assertThat(chain.fetchStructureDefinition(STRUCTURE_DEFINITION_URL_0)).isSameAs(structureDefinition);
+		verify(myValidationSupport0, times(1)).fetchStructureDefinition(eq(STRUCTURE_DEFINITION_URL_0), isNull());
+	}
+
+	/**
+	 * Modules in the chain can keep caches of their own, so each one is asked to evict the resource, whether
+	 * or not the chain itself caches.
+	 */
+	@ParameterizedTest
+	@ValueSource(booleans = {true, false})
+	void evictFromCache_anyCacheConfiguration_evictsFromEveryModuleInTheChain(boolean theUseCache) {
+		//set up
+		prepareMock(myValidationSupport0, myValidationSupport1, myValidationSupport2);
+		ValidationSupportChain chain = new ValidationSupportChain(
+			newCacheConfiguration(theUseCache), myValidationSupport0, myValidationSupport1, myValidationSupport2);
+		StructureDefinition structureDefinition = new StructureDefinition().setUrl(STRUCTURE_DEFINITION_URL_0);
+
+		//execute
+		chain.evictFromCache(structureDefinition);
+
+		//validate
+		verify(myValidationSupport0, times(1)).evictFromCache(structureDefinition);
+		verify(myValidationSupport1, times(1)).evictFromCache(structureDefinition);
+		verify(myValidationSupport2, times(1)).evictFromCache(structureDefinition);
+	}
+
 	@Test
 	public void testMissingContext() {
 		when(myValidationSupport0.getFhirContext()).thenReturn(null);
