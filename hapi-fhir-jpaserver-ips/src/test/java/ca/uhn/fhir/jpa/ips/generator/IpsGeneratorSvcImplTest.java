@@ -31,6 +31,7 @@ import org.hl7.fhir.r4.model.Composition;
 import org.hl7.fhir.r4.model.Condition;
 import org.hl7.fhir.r4.model.Consent;
 import org.hl7.fhir.r4.model.DateTimeType;
+import org.hl7.fhir.r4.model.DecimalType;
 import org.hl7.fhir.r4.model.Device;
 import org.hl7.fhir.r4.model.DeviceUseStatement;
 import org.hl7.fhir.r4.model.DiagnosticReport;
@@ -48,6 +49,7 @@ import org.hl7.fhir.r4.model.Patient;
 import org.hl7.fhir.r4.model.PositiveIntType;
 import org.hl7.fhir.r4.model.Procedure;
 import org.hl7.fhir.r4.model.Quantity;
+import org.hl7.fhir.r4.model.Range;
 import org.hl7.fhir.r4.model.Reference;
 import org.hl7.fhir.r4.model.Resource;
 import org.hl7.fhir.r4.model.StringType;
@@ -64,6 +66,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
@@ -756,6 +759,167 @@ public class IpsGeneratorSvcImplTest {
 		assertEquals("Blood pressure panel with all children optional", table.getBodies().get(0).getRows().get(0).getCell(0).asNormalizedText());
 		assertEquals("Component(s)", table.getHeader().getRows().get(0).getCell(4).asNormalizedText());
 		assertEquals("Systolic blood pressure 125 , Diastolic blood pressure 75", table.getBodies().get(0).getRows().get(0).getCell(4).asNormalizedText());
+	}
+
+	@Test
+	void testAllergyIntolerance_OnsetRange() {
+		// Setup
+		initializeGenerationStrategy();
+		registerPatientDaoWithRead();
+
+		AllergyIntolerance bothBounds = createPrimaryAllergyIntolerance("AllergyIntolerance/1");
+		bothBounds.setOnset(new Range().setLow(years(10)).setHigh(years(20)));
+		AllergyIntolerance lowOnly = createPrimaryAllergyIntolerance("AllergyIntolerance/2");
+		lowOnly.setOnset(new Range().setLow(years(10)));
+		AllergyIntolerance highOnly = createPrimaryAllergyIntolerance("AllergyIntolerance/3");
+		highOnly.setOnset(new Range().setHigh(years(20)));
+		IFhirResourceDao<AllergyIntolerance> allergyDao = registerResourceDaoWithNoData(AllergyIntolerance.class);
+		when(allergyDao.search(any(), any())).thenReturn(new SimpleBundleProvider(Lists.newArrayList(bothBounds, lowOnly, highOnly)));
+
+		registerRemainingResourceDaos();
+
+		// Test
+		Bundle outcome = (Bundle) mySvc.generateIps(new SystemRequestDetails(), new IdType(PATIENT_ID), null);
+
+		// Verify
+		HtmlTable table = findOnlyNarrativeTable(outcome, DefaultJpaIpsGenerationStrategy.SECTION_CODE_ALLERGY_INTOLERANCE);
+		int onsetIndex = 6;
+		assertThat(table.getHeader().getRows().get(0).getCell(onsetIndex).asNormalizedText()).isEqualTo("Onset");
+		assertThat(table.getBodies().get(0).getRows().get(0).getCell(onsetIndex).asNormalizedText()).isEqualTo("10 - 20");
+		assertThat(table.getBodies().get(0).getRows().get(1).getCell(onsetIndex).asNormalizedText()).isEqualTo("10 -");
+		assertThat(table.getBodies().get(0).getRows().get(2).getCell(onsetIndex).asNormalizedText()).isEqualTo("- 20");
+	}
+
+	@Test
+	void testProblemList_OnsetRange() {
+		// Setup
+		initializeGenerationStrategy();
+		registerPatientDaoWithRead();
+
+		Condition condition = new Condition();
+		condition.setId("Condition/1");
+		condition.getCode().addCoding().setCode("123").setDisplay("Some Problem");
+		condition.getClinicalStatus().addCoding()
+			.setSystem("http://terminology.hl7.org/CodeSystem/condition-clinical")
+			.setCode("active");
+		condition.setSubject(new Reference(PATIENT_ID));
+		condition.setOnset(new Range().setLow(years(10)).setHigh(years(20)));
+		ResourceMetadataKeyEnum.ENTRY_SEARCH_MODE.put(condition, BundleEntrySearchModeEnum.MATCH);
+		IFhirResourceDao<Condition> conditionDao = registerResourceDaoWithNoData(Condition.class);
+		when(conditionDao.search(any(), any())).thenReturn(new SimpleBundleProvider(Lists.newArrayList(condition)));
+
+		registerRemainingResourceDaos();
+
+		// Test
+		Bundle outcome = (Bundle) mySvc.generateIps(new SystemRequestDetails(), new IdType(PATIENT_ID), null);
+
+		// Verify
+		HtmlTable table = findOnlyNarrativeTable(outcome, DefaultJpaIpsGenerationStrategy.SECTION_CODE_PROBLEM_LIST);
+		int onsetIndex = 3;
+		assertThat(table.getHeader().getRows().get(0).getCell(onsetIndex).asNormalizedText()).isEqualTo("Onset Date");
+		assertThat(table.getBodies().get(0).getRows().get(0).getCell(onsetIndex).asNormalizedText()).isEqualTo("10 - 20");
+	}
+
+	@Test
+	void testProcedures_PerformedRange() {
+		// Setup
+		initializeGenerationStrategy();
+		registerPatientDaoWithRead();
+
+		Procedure procedure = new Procedure();
+		procedure.setId("Procedure/1");
+		procedure.setStatus(Procedure.ProcedureStatus.COMPLETED);
+		procedure.getCode().addCoding().setCode("123").setDisplay("Some Procedure");
+		procedure.setSubject(new Reference(PATIENT_ID));
+		procedure.setPerformed(new Range().setLow(years(10)).setHigh(years(20)));
+		ResourceMetadataKeyEnum.ENTRY_SEARCH_MODE.put(procedure, BundleEntrySearchModeEnum.MATCH);
+		IFhirResourceDao<Procedure> procedureDao = registerResourceDaoWithNoData(Procedure.class);
+		when(procedureDao.search(any(), any())).thenReturn(new SimpleBundleProvider(Lists.newArrayList(procedure)));
+
+		registerRemainingResourceDaos();
+
+		// Test
+		Bundle outcome = (Bundle) mySvc.generateIps(new SystemRequestDetails(), new IdType(PATIENT_ID), null);
+
+		// Verify
+		HtmlTable table = findOnlyNarrativeTable(outcome, DefaultJpaIpsGenerationStrategy.SECTION_CODE_PROCEDURES);
+		int dateIndex = 2;
+		assertThat(table.getHeader().getRows().get(0).getCell(dateIndex).asNormalizedText()).isEqualTo("Date");
+		assertThat(table.getBodies().get(0).getRows().get(0).getCell(dateIndex).asNormalizedText()).isEqualTo("10 - 20");
+	}
+
+	@Test
+	void testDiagnosticResults_ValueQuantityComparator() {
+		// Setup
+		initializeGenerationStrategy();
+		registerPatientDaoWithRead();
+
+		Observation observation = new Observation();
+		observation.setId("Observation/1");
+		observation.setStatus(Observation.ObservationStatus.FINAL);
+		observation.addCategory().addCoding()
+			.setSystem("http://terminology.hl7.org/CodeSystem/observation-category")
+			.setCode("laboratory");
+		observation.getCode().setText("Colony count").addCoding(
+			new Coding("http://loinc.org", "19090-0", "Colony count [#/volume] in Urine"));
+		observation.setSubject(new Reference(PATIENT_ID));
+		observation.setValue(new Quantity()
+			.setValueElement(new DecimalType("1e8"))
+			.setComparator(Quantity.QuantityComparator.GREATER_THAN)
+			.setSystem("http://unitsofmeasure.org")
+			.setCode("/mL"));
+		ResourceMetadataKeyEnum.ENTRY_SEARCH_MODE.put(observation, BundleEntrySearchModeEnum.MATCH);
+		IFhirResourceDao<Observation> observationDao = registerResourceDaoWithNoData(Observation.class);
+		when(observationDao.search(any(), any())).thenReturn(new SimpleBundleProvider(Lists.newArrayList(observation)));
+
+		registerRemainingResourceDaos();
+
+		// Test
+		Bundle outcome = (Bundle) mySvc.generateIps(new SystemRequestDetails(), new IdType(PATIENT_ID), null);
+
+		// Verify
+		HtmlTable table = findOnlyNarrativeTable(outcome, DefaultJpaIpsGenerationStrategy.SECTION_CODE_DIAGNOSTIC_RESULTS);
+		HtmlTableRow headerRow = table.getHeader().getRows().get(0);
+		HtmlTableRow row = table.getBodies().get(0).getRows().get(0);
+		assertThat(headerRow.getCell(1).asNormalizedText()).isEqualTo("Result");
+		assertThat(row.getCell(1).asNormalizedText()).isEqualTo(">1e8");
+		assertThat(headerRow.getCell(2).asNormalizedText()).isEqualTo("Unit");
+		assertThat(row.getCell(2).asNormalizedText()).isEqualTo("/mL");
+	}
+
+	@Nonnull
+	private HtmlTable findOnlyNarrativeTable(Bundle theOutcome, String theSectionCode) {
+		Composition composition = (Composition) theOutcome.getEntry().get(0).getResource();
+		Composition.SectionComponent section = findSection(composition, theSectionCode);
+		HtmlPage narrativeHtml;
+		try {
+			narrativeHtml = HtmlUtil.parseAsHtml(section.getText().getDivAsString());
+		} catch (IOException e) {
+			throw new UncheckedIOException(e);
+		}
+		ourLog.info("Narrative:\n{}", narrativeHtml.asXml());
+		DomNodeList<DomElement> tables = narrativeHtml.getElementsByTagName("table");
+		assertThat(tables).hasSize(1);
+		return (HtmlTable) tables.get(0);
+	}
+
+	@Nonnull
+	private static AllergyIntolerance createPrimaryAllergyIntolerance(String theId) {
+		AllergyIntolerance allergy = new AllergyIntolerance();
+		allergy.setId(theId);
+		allergy.getCode().addCoding().setCode("123").setDisplay("Some Code");
+		allergy.setPatient(new Reference(PATIENT_ID));
+		ResourceMetadataKeyEnum.ENTRY_SEARCH_MODE.put(allergy, BundleEntrySearchModeEnum.MATCH);
+		return allergy;
+	}
+
+	@Nonnull
+	private static Quantity years(long theValue) {
+		return new Quantity()
+			.setValue(theValue)
+			.setUnit("years")
+			.setSystem("http://unitsofmeasure.org")
+			.setCode("a");
 	}
 
 	@Nonnull

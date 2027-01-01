@@ -1,0 +1,5 @@
+---
+type: fix
+issue: 8952
+title: "IPS $summary throws on Condition.onsetRange, AllergyIntolerance.onsetRange and Procedure.performedRange,
+  now fixed."
