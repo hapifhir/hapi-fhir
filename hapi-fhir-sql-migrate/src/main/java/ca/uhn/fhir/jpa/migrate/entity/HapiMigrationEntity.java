@@ -21,11 +21,15 @@ package ca.uhn.fhir.jpa.migrate.entity;
 
 import ca.uhn.fhir.jpa.migrate.taskdef.BaseTask;
 import ca.uhn.fhir.util.VersionEnum;
+import ca.uhn.fhir.util.VersionUtil;
+import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import org.apache.commons.lang3.EnumUtils;
 import org.hibernate.annotations.GenericGenerator;
 import org.springframework.jdbc.core.PreparedStatementSetter;
 import org.springframework.jdbc.core.RowMapper;
@@ -90,11 +94,31 @@ public class HapiMigrationEntity {
 		retVal.setDescription(INITIAL_RECORD_DESCRIPTION);
 		retVal.setType("TABLE");
 		retVal.setScript(INITIAL_RECORD_SCRIPT);
-		retVal.setInstalledBy(VersionEnum.latestVersion().name());
+		retVal.setInstalledBy(getInstalledByOfThisVersion());
 		retVal.setInstalledOn(new Date());
 		retVal.setExecutionTime(0);
 		retVal.setSuccess(true);
 		return retVal;
+	}
+
+	/**
+	 * @return the value of the installed_by column: the HAPI FHIR release that runs the migration, e.g. V8_10_1
+	 */
+	@Nonnull
+	public static String getInstalledByOfThisVersion() {
+		return toInstalledBy(VersionUtil.getVersion());
+	}
+
+	/**
+	 * Some patch releases already list later versions in {@link VersionEnum}, e.g. 8.10.1 lists V8_12_0, so the latest
+	 * version is not their release. A snapshot, a version that VersionEnum doesn't list, or an unknown version (null if
+	 * the build properties couldn't be read) gets the latest version, as before.
+	 */
+	@Nonnull
+	static String toInstalledBy(@Nullable String theVersion) {
+		VersionEnum version =
+				theVersion != null ? EnumUtils.getEnum(VersionEnum.class, "V" + theVersion.replace('.', '_')) : null;
+		return version != null ? version.name() : VersionEnum.latestVersion().name();
 	}
 
 	public Integer getPid() {
