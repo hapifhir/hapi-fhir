@@ -1026,7 +1026,10 @@ public class HapiFhirJpaMigrationTasks extends BaseMigrationTasks<VersionEnum> {
 						.nullable()
 						.type(ColumnTypeEnum.DATE_ONLY);
 
-				version.executeRawSql("20240618.4", "UPDATE HFJ_RES_SEARCH_URL SET PARTITION_ID = -1");
+				// Only the rows without a partition, as this can run on rows that a newer version wrote with their
+				// partition
+				version.executeRawSql(
+						"20240618.4", "UPDATE HFJ_RES_SEARCH_URL SET PARTITION_ID = -1 WHERE PARTITION_ID IS NULL");
 
 				version.onTable("HFJ_RES_SEARCH_URL")
 						.modifyColumn("20240618.5", "PARTITION_ID")
@@ -1639,9 +1642,12 @@ public class HapiFhirJpaMigrationTasks extends BaseMigrationTasks<VersionEnum> {
 				.onlyAppliesToPlatforms(NON_AUTOMATIC_FK_INDEX_PLATFORMS);
 
 		// add warning message to batch job instance using limited varchar column to store
+		// These can run on columns that a newer version already created with the new type, e.g. through
+		// hibernate.hbm2ddl.auto, so keep those columns and their data
 		version.onTable("BT2_WORK_CHUNK")
 				.dropColumn("20230622.1", "WARNING_MSG")
-				.failureAllowed();
+				.failureAllowed()
+				.onlyIfColumnTypeIsNot(ColumnTypeEnum.STRING, 4000L, "WARNING_MSG already is a varchar(4000)");
 
 		version.onTable("BT2_WORK_CHUNK")
 				.addColumn("20230622.2", "WARNING_MSG")
@@ -1650,7 +1656,8 @@ public class HapiFhirJpaMigrationTasks extends BaseMigrationTasks<VersionEnum> {
 
 		version.onTable("BT2_JOB_INSTANCE")
 				.dropColumn("20230622.3", "WARNING_MSG")
-				.failureAllowed();
+				.failureAllowed()
+				.onlyIfColumnTypeIsNot(ColumnTypeEnum.STRING, 4000L, "WARNING_MSG already is a varchar(4000)");
 
 		version.onTable("BT2_JOB_INSTANCE")
 				.addColumn("20230622.4", "WARNING_MSG")
@@ -1819,7 +1826,11 @@ public class HapiFhirJpaMigrationTasks extends BaseMigrationTasks<VersionEnum> {
 			// error:
 			// column "revtstmp" cannot be cast automatically to type timestamp without time zone Hint: You might need
 			// to specify "USING revtstmp::timestamp without time zone".
-			version.onTable(enversRevisionTable).dropColumn("20230316.1", revTstmpColumnName);
+			// This can run on a column that a newer version already created with the new type, e.g. through
+			// hibernate.hbm2ddl.auto, so keep that column and its data
+			version.onTable(enversRevisionTable)
+					.dropColumn("20230316.1", revTstmpColumnName)
+					.onlyIfColumnTypeIsNot(ColumnTypeEnum.DATE_TIMESTAMP, null, "REVTSTMP already is a timestamp");
 
 			version.onTable(enversRevisionTable)
 					.addColumn("20230316.2", revTstmpColumnName)
