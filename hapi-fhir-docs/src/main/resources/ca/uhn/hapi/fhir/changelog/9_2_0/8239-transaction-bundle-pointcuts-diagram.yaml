@@ -1,0 +1,7 @@
+---
+type: add
+issue: 8239
+title: "Documentation for FHIR transaction Bundle processing now includes a Mermaid diagram of the
+  STORAGE_TRANSACTION_* pointcut sequence on the server pointcuts page, covering processing,
+  pre-partition, write-after-prefetch, write operations, processed, response assembled, and
+  response finalized hooks."
