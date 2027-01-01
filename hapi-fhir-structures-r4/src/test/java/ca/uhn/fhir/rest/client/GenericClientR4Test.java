@@ -2416,6 +2416,40 @@ public class GenericClientR4Test extends BaseGenericClientR4Test {
 	}
 
 	@Test
+	public void testCreateConditionalIfNoneExistContainsOnlySearchParams() throws Exception {
+		Patient p1 = createPatientP1();
+
+		ArgumentCaptor<HttpUriRequest> capt = ArgumentCaptor.forClass(HttpUriRequest.class);
+		when(myHttpClient.execute(capt.capture())).thenReturn(myHttpResponse);
+		when(myHttpResponse.getStatusLine()).thenReturn(new BasicStatusLine(new ProtocolVersion("HTTP", 1, 1), 201, "Created"));
+		when(myHttpResponse.getAllHeaders()).thenReturn(new Header[]{new BasicHeader(Constants.HEADER_LOCATION, "/Patient/44/_history/22")});
+		when(myHttpResponse.getEntity().getContentType()).thenReturn(new BasicHeader("content-type", Constants.CT_FHIR_JSON + "; charset=UTF-8"));
+		when(myHttpResponse.getEntity().getContent()).thenReturn(getReaderInputStreamUtf8(""));
+
+		IGenericClient client = ourCtx.newRestfulGenericClient("http://example.com/fhir");
+
+		client.create()
+			.resource(p1)
+			.conditional()
+			.where(Patient.NAME.matches().value("TEST"))
+			.and(Patient.FAMILY.matches().value("TEST2"))
+			.execute();
+
+		HttpUriRequest request = capt.getAllValues().get(0);
+		assertEquals("http://example.com/fhir/Patient", request.getURI().toString());
+		assertEquals("name=TEST&family=TEST2", request.getFirstHeader(Constants.HEADER_IF_NONE_EXIST).getValue());
+
+		when(myHttpResponse.getEntity().getContent()).thenReturn(getReaderInputStreamUtf8(""));
+		client.create()
+			.resource(p1)
+			.conditionalByUrl("Patient?name=TEST")
+			.execute();
+
+		request = capt.getAllValues().get(1);
+		assertEquals("name=TEST", request.getFirstHeader(Constants.HEADER_IF_NONE_EXIST).getValue());
+	}
+
+	@Test
 	public void testCreateWithTagNonFluent() throws Exception {
 
 		Patient p1 = createPatientP1();

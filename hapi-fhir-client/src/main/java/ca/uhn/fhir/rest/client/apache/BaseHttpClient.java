@@ -60,16 +60,15 @@ public abstract class BaseHttpClient implements IHttpClient {
 
 	private void addHeaderIfNoneExist(IHttpRequest result) {
 		if (myIfNoneExistParams != null) {
-			StringBuilder b = newHeaderBuilder(myUrl);
-			BaseHttpClientInvocation.appendExtraParamsWithQuestionMark(myIfNoneExistParams, b, b.indexOf("?") == -1);
+			StringBuilder b = new StringBuilder();
+			BaseHttpClientInvocation.appendExtraParamsWithQuestionMark(myIfNoneExistParams, b, false);
 			result.addHeader(Constants.HEADER_IF_NONE_EXIST, b.toString());
 		}
 
 		if (myIfNoneExistString != null) {
-			StringBuilder b = newHeaderBuilder(myUrl);
-			b.append(b.indexOf("?") == -1 ? '?' : '&');
-			b.append(myIfNoneExistString.substring(myIfNoneExistString.indexOf('?') + 1));
-			result.addHeader(Constants.HEADER_IF_NONE_EXIST, b.toString());
+			int questionMark = myIfNoneExistString.indexOf('?');
+			String query = questionMark == -1 ? myIfNoneExistString : myIfNoneExistString.substring(questionMark + 1);
+			result.addHeader(Constants.HEADER_IF_NONE_EXIST, query);
 		}
 	}
 
@@ -127,14 +126,5 @@ public abstract class BaseHttpClient implements IHttpClient {
 		IHttpRequest retVal = createHttpRequest(theParams);
 		addHeadersToRequest(retVal, theEncoding, theContext);
 		return retVal;
-	}
-
-	private StringBuilder newHeaderBuilder(StringBuilder theUrlBase) {
-		StringBuilder b = new StringBuilder();
-		b.append(theUrlBase);
-		if (theUrlBase.length() > 0 && theUrlBase.charAt(theUrlBase.length() - 1) == '/') {
-			b.deleteCharAt(b.length() - 1);
-		}
-		return b;
 	}
 }
