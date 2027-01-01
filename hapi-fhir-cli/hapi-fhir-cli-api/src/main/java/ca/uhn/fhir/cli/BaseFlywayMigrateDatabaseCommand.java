@@ -42,6 +42,7 @@ public abstract class BaseFlywayMigrateDatabaseCommand<T extends Enum> extends B
 	public static final String MIGRATE_DATABASE = "migrate-database";
 	public static final String NO_COLUMN_SHRINK = "no-column-shrink";
 	public static final String SKIP_VERSIONS = "skip-versions";
+	public static final String BASELINE_VERSION = "baseline-version";
 	public static final String ENABLE_HEAVYWEIGHT_MIGRATIONS = "enable-heavyweight-migrations";
 
 	private Set<String> myFlags;
@@ -101,6 +102,15 @@ public abstract class BaseFlywayMigrateDatabaseCommand<T extends Enum> extends B
 		addOptionalOption(
 				retVal,
 				null,
+				BASELINE_VERSION,
+				"Version",
+				"Only needed once, for an existing HAPI FHIR schema without migration history: the HAPI FHIR version that "
+						+ "created the schema, i.e. for hibernate.hbm2ddl.auto the version of the first server that ran "
+						+ "against the database, or the version of the DDL script that created it. The schema is then "
+						+ "migrated like a fresh installation of that version. Example: 8.4.0.");
+		addOptionalOption(
+				retVal,
+				null,
 				ENABLE_HEAVYWEIGHT_MIGRATIONS,
 				false,
 				"If this flag is set, additional migration tasks will be executed that are considered unnecessary to execute on a database with a significant amount of data loaded. This option is not generally necessary.");
@@ -146,6 +156,8 @@ public abstract class BaseFlywayMigrateDatabaseCommand<T extends Enum> extends B
 			migrator.setDryRun(dryRun);
 			migrator.setRunHeavyweightSkippableTasks(runHeavyweight);
 			migrator.setNoColumnShrink(noColumnShrink);
+			migrator.setBaselineVersion(
+					theCommandLine.getOptionValue(BaseFlywayMigrateDatabaseCommand.BASELINE_VERSION));
 			String skipVersions = theCommandLine.getOptionValue(BaseFlywayMigrateDatabaseCommand.SKIP_VERSIONS);
 			addTasks(migrator, skipVersions);
 			migrator.migrate();

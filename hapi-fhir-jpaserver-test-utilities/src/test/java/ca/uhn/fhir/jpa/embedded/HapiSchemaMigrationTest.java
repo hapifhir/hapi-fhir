@@ -498,6 +498,9 @@ public class HapiSchemaMigrationTest {
 		DataSource dataSource = theDatabase.getDataSource();
 		SchemaMigrator schemaMigrator = new SchemaMigrator(TEST_SCHEMA_NAME, HAPI_FHIR_MIGRATION_TABLENAME, dataSource, new Properties(), theMigrationTasks, hapiMigrationStorageSvc);
 		schemaMigrator.setDriverType(theDatabase.getDriverType());
+		// The data of each release contains only that release's migration history, without the schema
+		// initialization. As before, the existing schema counts as initialized.
+		schemaMigrator.setExistingSchemaFromCurrentDdl(true);
 		schemaMigrator.createMigrationTableIfRequired();
 		schemaMigrator.migrate();
 	}

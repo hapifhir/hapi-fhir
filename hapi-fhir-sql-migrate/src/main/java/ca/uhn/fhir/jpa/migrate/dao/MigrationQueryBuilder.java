@@ -30,11 +30,13 @@ import com.healthmarketscience.sqlbuilder.CreateTableQuery;
 import com.healthmarketscience.sqlbuilder.DeleteQuery;
 import com.healthmarketscience.sqlbuilder.FunctionCall;
 import com.healthmarketscience.sqlbuilder.InsertQuery;
+import com.healthmarketscience.sqlbuilder.QueryPreparer;
 import com.healthmarketscience.sqlbuilder.SelectQuery;
 import com.healthmarketscience.sqlbuilder.dbspec.basic.DbColumn;
 import com.healthmarketscience.sqlbuilder.dbspec.basic.DbSchema;
 import com.healthmarketscience.sqlbuilder.dbspec.basic.DbSpec;
 import com.healthmarketscience.sqlbuilder.dbspec.basic.DbTable;
+import jakarta.annotation.Nonnull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -112,6 +114,17 @@ public class MigrationQueryBuilder {
 
 	public String deleteAll() {
 		return myDeleteAll;
+	}
+
+	/**
+	 * @return a prepared statement that deletes the entry with the installed rank given as its only parameter
+	 */
+	@Nonnull
+	public String deleteByInstalledRankPreparedStatement() {
+		return new DeleteQuery(myTable)
+				.addCondition(BinaryCondition.equalTo(myInstalledRankCol, new QueryPreparer().getNewPlaceHolder()))
+				.validate()
+				.toString();
 	}
 
 	public String getHighestKeyQuery() {
